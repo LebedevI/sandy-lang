@@ -452,6 +452,99 @@ fn lhs_is_self(e: &Expr, name: &str) -> bool {
     }
 }
 
+/// Мнемоника элемент-в-элемент векторной операции (VEX: dst = src1 op src2).
+/// `Ty::Vec4i` — целочисленные (paddd/pand), иначе ps/pd.
+fn vec_mnemonic(op: &str, ty: Ty) -> Option<&'static str> {
+    let name = op.split('.').nth(1).unwrap_or("");
+    if ty == Ty::Vec4i {
+        Some(match name {
+            "add_epi32" => "vpaddd",
+            "sub_epi32" => "vpsubd",
+            "mul_epi32" => "vpmulld",
+            "xor_si128" => "vpxor",
+            _ => return None,
+        })
+    } else {
+        Some(match name {
+            "add_ps" => "vaddps",
+            "sub_ps" => "vsubps",
+            "mul_ps" => "vmulps",
+            "div_ps" => "vdivps",
+            "max_ps" => "vmaxps",
+            "min_ps" => "vminps",
+            "and_ps" => "vandps",
+            "cmp_lt_ps" | "cmp_gt_ps" => "vcmpps",
+            "hadd_ps" => "vhaddps",
+            "add_pd" => "vaddpd",
+            "sub_pd" => "vsubpd",
+            "mul_pd" => "vmulpd",
+            "div_pd" => "vdivpd",
+            "and_pd" => "vandpd",
+            "cmp_lt_pd" => "vcmppd",
+            "hadd_pd" => "vhaddpd",
+            _ => return None,
+        })
+    }
+}
+
+/// Операции, которые `vec_bin` умеет считать на месте (dst = первый операнд).
+fn is_vec_bin_op(op: &str) -> bool {
+    vec_mnemonic(op, Ty::Vec4i).is_some() || vec_mnemonic(op, Ty::Vec8f).is_some()
+}
+
+/// Коммутативные операции: `(set v (op w v))` эквивалентно `(op v w)`,
+/// поэтому переменную можно оставить приёмником. `hadd` сюда НЕ входит:
+/// `vhaddps` складывает соседние пары внутри каждого операнда, порядок важен.
+fn vec_commutative(op: &str) -> bool {
+    matches!(
+        op.split('.').nth(1).unwrap_or(""),
+        "add_ps"
+            | "mul_ps"
+            | "min_ps"
+            | "max_ps"
+            | "and_ps"
+            | "add_pd"
+            | "mul_pd"
+            | "and_pd"
+            | "add_epi32"
+            | "mul_epi32"
+            | "xor_si128"
+    )
+}
+
+/// Переменная встречается только по «левой цепочке»: `(op (op (op v a) b) c)`.
+/// Такое выражение можно считать прямо в регистр `v` — каждый шаг читает
+/// старое значение до перезаписи. Правая ветка любой операции не должна
+/// упоминать `v`: иначе она прочитает уже испорченное значение.
+fn left_spine_only(e: &Expr, name: &str) -> bool {
+    if !expr_mentions(e, name) {
+        return true;
+    }
+    match e {
+        Expr::Ident { name: n, .. } => n == name,
+        Expr::Call { op, args, .. } if args.len() == 2 && is_vec_bin_op(op) => {
+            !expr_mentions(&args[1], name) && left_spine_only(&args[0], name)
+        }
+        _ => false,
+    }
+}
+
+/// `(op w v)` для коммутативной `op`, где `w` не трогает `v`:
+/// приёмником можно оставить сам `v`.
+fn vec_swap<'a>(e: &'a Expr, name: &str) -> Option<(&'a str, &'a Expr)> {
+    if let Expr::Call { op, args, .. } = e {
+        if args.len() == 2
+            && is_vec_bin_op(op)
+            && vec_commutative(op)
+            && matches!(&args[1], Expr::Ident { name: n, .. } if n == name)
+            && !expr_mentions(&args[0], name)
+        {
+            return Some((op.as_str(), &args[0]));
+        }
+    }
+    None
+}
+
 /// Имена, объявленные через `let` внутри тела, рекурсивно.
 fn collect_declared<'a>(body: &'a [Stmt], out: &mut Vec<&'a str>) {
     for s in body {
@@ -1140,7 +1233,36 @@ impl Codegen {
                         None => self.stmt_alloc(ty, s.span())?,
                     },
                 };
-                if self_read && !lhs_is_self(value, name) {
+                // Векторная аккумуляция на месте: `(set acc (op ... acc ...))`
+                // можно считать прямо в регистр acc. Иначе получается копия
+                // через темп — лишний 256-битный vmovaps, который на Sandy
+                // Bridge занимает порт и удваивает время горячего цикла.
+                let vec_left = cls_of(ty) != Cls::Int && left_spine_only(value, name);
+                if !self_read || lhs_is_self(value, name) || vec_left {
+                    self.eval(value, idx, ty)?;
+                } else if let Some((op, lhs)) = vec_swap(value, name) {
+                    // коммутативная операция, переменная во втором операнде:
+                    // приёмник остаётся v, lhs берём как есть (регистр или темп)
+                    let mnem = vec_mnemonic(op, ty).unwrap_or("vmovaps");
+                    let rd = self.rn(ty, idx);
+                    let known = match lhs {
+                        Expr::Ident { name: ln, .. } => self.reg_of_var(ln, ty),
+                        _ => None,
+                    };
+                    match known {
+                        Some(i) => {
+                            let rt = self.rn(ty, i);
+                            self.ins(&format!("{mnem} {rd}, {rd}, {rt}"));
+                        }
+                        None => {
+                            let t = self.alloc_or(ty, value.span())?;
+                            self.eval(lhs, t, ty)?;
+                            let rt = self.rn(ty, t);
+                            self.ins(&format!("{mnem} {rd}, {rd}, {rt}"));
+                            self.free(ty, t);
+                        }
+                    }
+                } else {
                     let t = self.alloc_or(ty, s.span())?;
                     self.eval(value, t, ty)?;
                     let (src, dst) = (self.rn(ty, t), self.rn(ty, idx));
@@ -1149,8 +1271,6 @@ impl Codegen {
                         _ => self.ins(&format!("vmovaps {dst}, {src}")),
                     }
                     self.free(ty, t);
-                } else {
-                    self.eval(value, idx, ty)?;
                 }
                 // Промотированную переменную не прижимаем: иначе flush_pins
                 // освободит её регистр, а промоция продолжит в него писать.
@@ -2285,44 +2405,16 @@ impl Codegen {
         dst: usize,
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ...)"));
-        let mnem = if ty == Ty::Vec4i {
-            match op.split('.').nth(1).unwrap_or("") {
-                "add_epi32" => "vpaddd",
-                "sub_epi32" => "vpsubd",
-                "mul_epi32" => "vpmulld",
-                "xor_si128" => "vpxor",
-                other => {
-                    return Err(CodegenError {
-                        msg: format!("неизвестная целочисленная векторная операция `{other}`"),
-                        span: Span::default(),
-                    });
-                }
-            }
-        } else {
-            match op.split('.').nth(1).unwrap_or("") {
-                "add_ps" => "vaddps",
-                "sub_ps" => "vsubps",
-                "mul_ps" => "vmulps",
-                "div_ps" => "vdivps",
-                "max_ps" => "vmaxps",
-                "cmp_lt_ps" => "vcmpps",
-                "and_ps" => "vandps",
-                "cmp_lt_pd" => "vcmppd",
-                "and_pd" => "vandpd",
-                "min_ps" => "vminps",
-                "cmp_gt_ps" => "vcmpps",
-                "hadd_ps" => "vhaddps",
-                "hadd_pd" => "vhaddpd",
-                "add_pd" => "vaddpd",
-                "sub_pd" => "vsubpd",
-                "mul_pd" => "vmulpd",
-                "div_pd" => "vdivpd",
-                other => {
-                    return Err(CodegenError {
-                        msg: format!("неизвестная векторная операция `{other}`"),
-                        span: Span::default(),
-                    });
-                }
+        let mnem = match vec_mnemonic(op, ty) {
+            Some(m) => m,
+            None => {
+                return Err(CodegenError {
+                    msg: format!(
+                        "неизвестная векторная операция `{}`",
+                        op.split('.').nth(1).unwrap_or("")
+                    ),
+                    span: Span::default(),
+                });
             }
         };
 
@@ -2335,20 +2427,33 @@ impl Codegen {
             ""
         };
 
-        self.eval(lhs, dst, ty)?;
+        // VEX трёхоперандный: src1 не обязан совпадать с dst. Если левый
+        // операнд уже лежит в регистре (промоция/прижатие), копию
+        // `vmovaps dst, lhs` делать не нужно — просто подставляем его как src1.
+        let lhs_promoted = match lhs {
+            Expr::Ident { name, .. } => self.reg_of_var(name, ty),
+            _ => None,
+        };
         let rd = self.rn(ty, dst);
+        let s1 = match lhs_promoted {
+            Some(i) => self.rn(ty, i),
+            None => {
+                self.eval(lhs, dst, ty)?;
+                rd.clone()
+            }
+        };
 
         if let Expr::Ident { name, .. } = rhs {
             let src = match self.promoted.get(name).copied() {
                 Some((pidx, pty)) => self.rn(pty, pidx),
                 None => self.slot_or_pin(name),
             };
-            self.ins(&format!("{mnem} {rd}, {rd}, {src}{imm}"));
+            self.ins(&format!("{mnem} {rd}, {s1}, {src}{imm}"));
             return Ok(());
         }
 
         if let Some(m) = self.mem_of(rhs) {
-            self.ins(&format!("{mnem} {rd}, {rd}, {m}{imm}"));
+            self.ins(&format!("{mnem} {rd}, {s1}, {m}{imm}"));
             return Ok(());
         }
 
@@ -2356,13 +2461,19 @@ impl Codegen {
             Some(t) => {
                 self.eval(rhs, t, ty)?;
                 let rt = self.rn(ty, t);
-                self.ins(&format!("{mnem} {rd}, {rd}, {rt}{imm}"));
+                self.ins(&format!("{mnem} {rd}, {s1}, {rt}{imm}"));
                 self.free(ty, t);
             }
             None => {
                 // Пул исчерпан. VEX-форма: src1 обязан быть регистром,
                 // src2 может быть памятью. Кладём lhs и rhs в стек, lhs
                 // возвращаем в dst, rhs остаётся операндом памяти.
+                // lhs не копировали в dst — копируем сейчас, иначе стековый
+                // путь запишет результат в регистр живой переменной
+                let d = self.rn(ty, dst);
+                if lhs_promoted.is_some() && s1 != d {
+                    self.ins(&format!("vmovaps {d}, {s1}"));
+                }
                 let sz = ty.size_bytes();
                 let m = if ty == Ty::Vec4i {
                     "vmovdqu"
@@ -2372,8 +2483,8 @@ impl Codegen {
                 self.spill_reg(ty, dst);
                 self.eval(rhs, dst, ty)?;
                 self.spill_reg(ty, dst);
-                self.ins(&format!("{m} {rd}, [rsp+{sz}]"));
-                self.ins(&format!("{mnem} {rd}, {rd}, [rsp]{imm}"));
+                self.ins(&format!("{m} {d}, [rsp+{sz}]"));
+                self.ins(&format!("{mnem} {d}, {d}, [rsp]{imm}"));
                 self.ins(&format!("add rsp, {}", sz * 2));
                 self.depth -= sz * 2;
             }
@@ -2651,6 +2762,24 @@ impl Codegen {
     /// Сохранить живые регистры пула на стек (кроме `skip` и dst результата).
     /// `skip` типизирован: индексы целочисленного и векторного пулов считаются
     /// независимо, поэтому сравнивать их без класса типа нельзя.
+    /// Регистр, в котором значение переменной уже лежит (промоция или
+    /// прижатие). Позволяет не копировать операнд в темп.
+    fn reg_of_var(&self, name: &str, ty: Ty) -> Option<usize> {
+        if let Some((i, t)) = self.promoted.get(name).copied() {
+            if t == ty {
+                return Some(i);
+            }
+        }
+        if let Some((off, t)) = self.slots.get(name).copied() {
+            if t == ty {
+                if let Some((i, _)) = self.pinned.get(&off).copied() {
+                    return Some(i);
+                }
+            }
+        }
+        None
+    }
+
     fn save_live_for_call(
         &mut self,
         skip: &[(Ty, usize)],
