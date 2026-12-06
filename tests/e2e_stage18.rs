@@ -81,10 +81,7 @@ fn setsockopt_bind_listen_port_zero() {
     assert_eq!(out, "0\n0\n0\n0\n");
     let asm = std::fs::read_to_string(d.join("prog.asm")).unwrap();
     for nr in ["54", "49", "50"] {
-        assert!(
-            asm.contains(&format!("mov eax, {nr}")),
-            "нет syscall {nr}"
-        );
+        assert!(asm.contains(&format!("mov eax, {nr}")), "нет syscall {nr}");
     }
 }
 

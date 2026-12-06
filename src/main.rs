@@ -17,20 +17,20 @@ struct Options {
     output: Option<PathBuf>,
     asm_only: bool,
     verbose: bool,
+    bounds_check: bool,
 }
 
 fn usage() -> ! {
     eprintln!(
-        "sandyc — компилятор SandyLang v1.0.0 (x86-64 / Sandy Bridge)\n\
-         \n\
-         Использование:\n  \
-         sandyc <файл.sl> [-o <исполняемый>] [-S] [-v]\n\
-         \n\
+        "sandyc — компилятор SandyLang v1.0.0 (x86-64 / Sandy Bridge)\n\n\
+         Использование:\n  sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--bounds-check]\n\n\
          Опции:\n  \
-         -o <path>  имя выходного ELF-бинарника (по умолчанию — имя файла без .sl)\n  \
-         -S         только сгенерировать .asm, не вызывать nasm и ld\n  \
-         -v         подробный вывод по этапам\n  \
-         -h         эта справка"
+         -o <path>       имя выходного ELF-бинарника (по умолчанию — имя файла без .sl)\n  \
+         -S              только сгенерировать .asm, не вызывать nasm и ld\n  \
+         -v              подробный вывод по этапам\n  \
+         --bounds-check  проверять границы всех обращений к памяти: переполнение буфера\n                  \
+                         даёт PANIC в stderr и код 101 вместо тихой порчи данных\n  \
+         -h              эта справка"
     );
     std::process::exit(2)
 }
@@ -41,12 +41,14 @@ fn parse_args() -> Options {
     let mut output: Option<PathBuf> = None;
     let mut asm_only = false;
     let mut verbose = false;
+    let mut bounds_check = false;
 
     while let Some(a) = args.next() {
         match a.as_str() {
             "-h" | "--help" => usage(),
             "-S" | "--asm-only" => asm_only = true,
             "-v" | "--verbose" => verbose = true,
+            "--bounds-check" => bounds_check = true,
             "-o" | "--output" => {
                 let Some(p) = args.next() else {
                     eprintln!("ошибка: после `-o` требуется путь");
@@ -78,6 +80,7 @@ fn parse_args() -> Options {
         output,
         asm_only,
         verbose,
+        bounds_check,
     }
 }
 
@@ -147,7 +150,10 @@ fn run() -> Result<(), String> {
             prog.fns.len()
         );
     }
-    let asm = match codegen::generate(&prog) {
+    let cfg = codegen::CodegenConfig {
+        bounds_check: opts.bounds_check,
+    };
+    let asm = match codegen::generate_with(&prog, cfg) {
         Ok(a) => a,
         Err(errs) => {
             for e in &errs {

@@ -85,6 +85,71 @@ const VEC_POOL: usize = 16;
 
 /// Рантайм: печать знакового i64 с переводом строки (значение в rdi).
 /// Только caller-saved регистры, поэтому хелперу нечего сохранять.
+/// Рантайм проверки границ (`--bounds-check`): `__rt_check_bounds` получает
+/// эффективный адрес в `rdi` и размер доступа в `rsi`, ищет буфер в таблице
+/// `__rt_bufs` (пары «адрес, размер» из `alloc_aligned`) и, если диапазон
+/// `[addr, addr+bytes)` не лежит целиком ни в одном буфере, печатает в stderr
+/// `[sandyc] PANIC: memory out-of-bounds access` и делает `exit(101)`.
+///
+/// Хелпер сохраняет ВСЕ регистры, которые трогает (rdi/rsi — аргументы, rax,
+/// rcx, rdx, r8–r11 — рабочие), поэтому вызывающая функция продолжает работать
+/// с тем же состоянием пула. Векторные регистры хелпер не трогает вообще —
+/// сохранять xmm/ymm не нужно, вычисления вызывающей функции не страдают.
+const RT_CHECK_BOUNDS_HEAD: &str = r#"
+; ---- рантайм: проверка границ доступа к памяти ----
+; rdi = адрес, rsi = размер доступа в байтах
+__rt_check_bounds:
+    push rdi
+    push rsi
+    push rax
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    mov r8, rdi
+    add r8, rsi                 ; конец диапазона
+    jc .oob                     ; переполнение при сложении
+    cmp r8, rdi
+    jb .oob                     ; заворот адреса
+    lea r9, [rel __rt_bufs]
+    xor ecx, ecx                ; байтовое смещение в таблице (масштаб 16 не кодируется)
+.next:
+    cmp rcx, __rt_nbufs * 16
+    jae .oob
+    mov rax, [r9 + rcx]         ; base
+    mov rdx, [r9 + rcx + 8]     ; size
+    cmp rdi, rax
+    jb .advance
+    add rax, rdx
+    cmp r8, rax
+    jbe .ok
+.advance:
+    add rcx, 16
+    jmp .next
+.ok:
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+    pop rsi
+    pop rdi
+    ret
+.oob:
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_msg]
+    mov edx, 44
+    syscall
+    mov eax, 60
+    mov edi, 101
+    syscall
+"#;
+
 const RT_PRINT_I64: &str = r#"
 ; ---- рантайм: печать знакового i64 + '\n' (rdi = значение) ----
 __rt_print_i64:
@@ -229,6 +294,10 @@ pub struct Codegen {
     /// Строки в `.rodata`: метка и байты.
     strings: Vec<(String, Vec<u8>)>,
     str_ids: HashMap<String, String>,
+    /// `--bounds-check`: вставлять проверки границ перед каждым доступом.
+    bounds_check: bool,
+    /// Проверки реально вставлены — значит, нужен рантайм-хелпер и таблица.
+    need_bounds_check: bool,
     /// Нужно ли печатать число: рантайм-хелперы добавляются только тогда.
     need_print_i64: bool,
     need_print_hex64: bool,
@@ -247,7 +316,20 @@ pub struct Codegen {
     pinned: HashMap<i32, (usize, Ty)>,
 }
 
+/// Настройки кодогенератора (флаг CLI `--bounds-check`).
+#[derive(Clone, Copy, Default, Debug)]
+pub struct CodegenConfig {
+    /// Проверять границы каждого обращения к памяти через `__rt_check_bounds`.
+    pub bounds_check: bool,
+}
+
+/// Генерация с настройками по умолчанию (проверки границ выключены).
+#[allow(dead_code)]
 pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
+    generate_with(prog, CodegenConfig::default())
+}
+
+pub fn generate_with(prog: &Program, cfg: CodegenConfig) -> Result<String, Vec<CodegenError>> {
     let fns = prog
         .fns
         .iter()
@@ -269,6 +351,8 @@ pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
         consts: Vec::new(),
         strings: Vec::new(),
         str_ids: HashMap::new(),
+        bounds_check: cfg.bounds_check,
+        need_bounds_check: false,
         need_print_i64: false,
         need_print_hex64: false,
         need_print_f64: false,
@@ -358,7 +442,9 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
 /// оттуда же и ничего не затирает.
 fn lhs_is_self(e: &Expr, name: &str) -> bool {
     match e {
-        Expr::Call { args, .. } => matches!(args.first(), Some(Expr::Ident { name: n, .. }) if n == name),
+        Expr::Call { args, .. } => {
+            matches!(args.first(), Some(Expr::Ident { name: n, .. }) if n == name)
+        }
         _ => false,
     }
 }
@@ -528,6 +614,9 @@ impl Codegen {
         if self.need_print_f64 {
             self.out.push_str(RT_PRINT_F64);
         }
+        if self.need_bounds_check {
+            self.out.push_str(RT_CHECK_BOUNDS_HEAD);
+        }
     }
 
     fn emit_data(&mut self) {
@@ -552,8 +641,26 @@ impl Codegen {
             }
         }
         if !self.buffers.is_empty() {
-            self.out.push_str("\nsection .bss\n");
             let bufs = std::mem::take(&mut self.buffers);
+            if self.need_bounds_check {
+                // Таблица дескрипторов «адрес, размер» живёт в .data: адреса
+                // буферов известны линкеру, а .bss-метки сами по себе
+                // загрузчиком не инициализируются.
+                let _ = writeln!(self.out, "\nsection .data");
+                let _ = writeln!(self.out, "__rt_nbufs equ {}", bufs.len());
+                self.out.push_str("alignb 16\n__rt_bufs:\n");
+                for (label, size, _) in &bufs {
+                    let _ = writeln!(self.out, "    dq {label}\n    dq {size}");
+                }
+                self.out.push_str("\nsection .rodata\n");
+                let msg = b"[sandyc] PANIC: memory out-of-bounds access\n";
+                self.out.push_str("__rt_oob_msg:\n");
+                for chunk in msg.chunks(16) {
+                    let list: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
+                    let _ = writeln!(self.out, "    db {}", list.join(", "));
+                }
+            }
+            self.out.push_str("\nsection .bss\n");
             for (label, size, align) in bufs {
                 let _ = writeln!(self.out, "alignb {align}\n{label}: resb {size}");
             }
@@ -1545,12 +1652,11 @@ impl Codegen {
             }
 
             "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
-            | "avx.cmp_lt_ps" | "avx.and_ps" | "avx.cmp_lt_pd" | "avx.and_pd"
-            | "avx.cmp_gt_ps" | "avx.min_ps"
-            | "avx.add_pd"
-            | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" | "avx.hadd_ps" | "avx.hadd_pd"
-            | "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" | "sse.hadd_ps"
-            | "sse.add_epi32" | "sse.sub_epi32" | "sse.mul_epi32" | "sse.xor_si128" => {
+            | "avx.cmp_lt_ps" | "avx.and_ps" | "avx.cmp_lt_pd" | "avx.and_pd" | "avx.cmp_gt_ps"
+            | "avx.min_ps" | "avx.add_pd" | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd"
+            | "avx.hadd_ps" | "avx.hadd_pd" | "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps"
+            | "sse.div_ps" | "sse.hadd_ps" | "sse.add_epi32" | "sse.sub_epi32"
+            | "sse.mul_epi32" | "sse.xor_si128" => {
                 let vty = sema::builtin_sig(op).map(|s| s.ret).unwrap_or(Ty::Void);
                 self.vec_bin(op, vty, &args[0], &args[1], dst)
             }
@@ -1602,7 +1708,11 @@ impl Codegen {
             }
             "avx.sqrt_ps" | "avx.rsqrt_ps" => {
                 self.comment(&format!("({op})"));
-                let mnem = if op == "avx.sqrt_ps" { "vsqrtps" } else { "vrsqrtps" };
+                let mnem = if op == "avx.sqrt_ps" {
+                    "vsqrtps"
+                } else {
+                    "vrsqrtps"
+                };
                 let t = self.alloc_or(Ty::Vec8f, span)?;
                 self.eval(&args[0], t, Ty::Vec8f)?;
                 let (rs, rd) = (format!("ymm{t}"), self.rn(ty, dst));
@@ -2287,7 +2397,12 @@ impl Codegen {
     /// Сохранить живые регистры пула на стек (кроме `skip` и dst результата).
     /// `skip` типизирован: индексы целочисленного и векторного пулов считаются
     /// независимо, поэтому сравнивать их без класса типа нельзя.
-    fn save_live_for_call(&mut self, skip: &[(Ty, usize)], dst: usize, rty: Ty) -> Vec<(Ty, usize)> {
+    fn save_live_for_call(
+        &mut self,
+        skip: &[(Ty, usize)],
+        dst: usize,
+        rty: Ty,
+    ) -> Vec<(Ty, usize)> {
         let mut saved: Vec<(Ty, usize)> = Vec::new();
         let int_res = rty != Ty::Void && cls_of(rty) == Cls::Int;
         let vec_res = rty != Ty::Void && cls_of(rty) != Cls::Int;
@@ -2336,6 +2451,7 @@ impl Codegen {
         let t = self.alloc_or(Ty::I64, span)?;
         self.eval(val, t, Ty::I64)?;
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
+        self.guard(&m, 8)?;
         let rt = self.rn(Ty::I64, t);
         self.ins(&format!("lock xadd qword {m}, {rt}"));
         if dst != t {
@@ -2734,6 +2850,30 @@ impl Codegen {
         Ok(label)
     }
 
+    /// Проверка границ перед обращением к памяти (только с `--bounds-check`).
+    ///
+    /// Стоимость — семь инструкций и НОЛЬ регистров пула: адрес уезжает в rdi,
+    /// а старые rdi/rsi спасаются `push`/`pop`. Это принципиально: `alloc_or`
+    /// под адрес добивает пул, и на плотном коде (`mlp_engine`) компилятор
+    /// падал бы с «исчерпан пул скретч-регистров» из-за одного флага.
+    /// Операнды памяти в этом кодогене всегда `[rbp-X]` или `[reg+off]`, где
+    /// reg из пула (rsp не используется), поэтому сдвиг стека на 16 байт
+    /// операнд не меняет.
+    fn guard(&mut self, mem: &str, bytes: usize) -> Result<(), CodegenError> {
+        if !self.bounds_check {
+            return Ok(());
+        }
+        self.need_bounds_check = true;
+        self.ins("push rdi");
+        self.ins("push rsi");
+        self.ins(&format!("lea rdi, {mem}"));
+        self.ins(&format!("mov esi, {bytes}"));
+        self.ins("call __rt_check_bounds");
+        self.ins("pop rsi");
+        self.ins("pop rdi");
+        Ok(())
+    }
+
     fn gen_load(
         &mut self,
         op: &str,
@@ -2744,6 +2884,13 @@ impl Codegen {
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off)"));
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
+        let width = match op {
+            "load.u8" => 1,
+            "load.u16" => 2,
+            "load.u32" | "load.f32" => 4,
+            _ => 8,
+        };
+        self.guard(&m, width)?;
         let rd = self.rn(ty, dst);
         match op {
             "load.i64" => self.ins(&format!("mov {rd}, {m}")),
@@ -2791,6 +2938,13 @@ impl Codegen {
             }
         };
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
+        let width = match op {
+            "store.u8" => 1,
+            "store.u16" => 2,
+            "store.u32" | "store.f32" => 4,
+            _ => 8,
+        };
+        self.guard(&m, width)?;
         match op {
             "store.i64" => self.ins(&format!("mov {m}, {rv}")),
             "store.f64" => self.ins(&format!("vmovsd {m}, {rv}")),
@@ -2831,6 +2985,8 @@ impl Codegen {
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off)"));
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
+        let width = if ty.is_ymm() { 32 } else { 16 };
+        self.guard(&m, width)?;
         let rd = self.rn(ty, dst);
         match op {
             "avx.load_ps" | "avx.load_pd" => self.ins(&format!("vmovups {rd}, {m}")),
@@ -2860,12 +3016,7 @@ impl Codegen {
     /// `(sys.sig_ignore sig)` — rt_sigaction(sig, SIG_IGN) без структуры в
     /// пользовательской памяти: кадр {SIG_IGN,0,0,0} строится на стеке.
     /// Без этого запись в закрытый клиентом сокет убивает процесс SIGPIPE.
-    fn sys_sig_ignore(
-        &mut self,
-        sig: &Expr,
-        dst: usize,
-        span: Span,
-    ) -> Result<(), CodegenError> {
+    fn sys_sig_ignore(&mut self, sig: &Expr, dst: usize, span: Span) -> Result<(), CodegenError> {
         self.comment("(sys.sig_ignore ...)");
         let t0 = self.alloc_or(Ty::I64, span)?;
         self.eval(sig, t0, Ty::I64)?;
@@ -2983,6 +3134,8 @@ impl Codegen {
             }
         };
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
+        let width = if vty.is_ymm() { 32 } else { 16 };
+        self.guard(&m, width)?;
         match op {
             "avx.store_ps" | "avx.store_pd" => self.ins(&format!("vmovups {m}, {rv}")),
             "sse.store_ps" => self.ins(&format!("vmovups {m}, {rv}")),

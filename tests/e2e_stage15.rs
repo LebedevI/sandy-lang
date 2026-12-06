@@ -65,7 +65,10 @@ fn cmp_lt_mask_bits() {
     let asm = std::fs::read_to_string(d.join("prog.asm")).unwrap();
     assert!(asm.contains("vcmpps"), "нет vcmpps");
     assert!(asm.contains("vmovmskps"), "нет vmovmskps");
-    assert!(asm.contains(", 1\n") || asm.contains(", 1 "), "нет предиката _CMP_LT_OQ");
+    assert!(
+        asm.contains(", 1\n") || asm.contains(", 1 "),
+        "нет предиката _CMP_LT_OQ"
+    );
 }
 
 /// Строгое неравенство: равные векторы дают маску 0.
