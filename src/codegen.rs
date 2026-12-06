@@ -1537,6 +1537,7 @@ impl Codegen {
 
             "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
             | "avx.cmp_lt_ps" | "avx.and_ps" | "avx.cmp_lt_pd" | "avx.and_pd"
+            | "avx.cmp_gt_ps" | "avx.min_ps"
             | "avx.add_pd"
             | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" | "avx.hadd_ps" | "avx.hadd_pd"
             | "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" | "sse.hadd_ps"
@@ -1579,6 +1580,48 @@ impl Codegen {
                 Ok(())
             }
 
+            // Поэлементный sqrt/rsqrt и блендинг по маске (AVX 1.0).
+            // f64 -> f32 (vcvtsd2ss): константы сцены удобнее задавать литералами.
+            "f64.to_f32" => {
+                self.comment("(f64.to_f32)");
+                let t = self.alloc_or(Ty::F64, span)?;
+                self.eval(&args[0], t, Ty::F64)?;
+                let (rs, rd) = (self.rn(Ty::F64, t), self.rn(ty, dst));
+                self.ins(&format!("vcvtsd2ss {rd}, {rd}, {rs}"));
+                self.free(Ty::F64, t);
+                Ok(())
+            }
+            "avx.sqrt_ps" | "avx.rsqrt_ps" => {
+                self.comment(&format!("({op})"));
+                let mnem = if op == "avx.sqrt_ps" { "vsqrtps" } else { "vrsqrtps" };
+                let t = self.alloc_or(Ty::Vec8f, span)?;
+                self.eval(&args[0], t, Ty::Vec8f)?;
+                let (rs, rd) = (format!("ymm{t}"), self.rn(ty, dst));
+                self.ins(&format!("{mnem} {rd}, {rs}"));
+                self.free(Ty::Vec8f, t);
+                Ok(())
+            }
+            // vblendvps dst, a, b, mask: slot из b, если старший бит mask = 1.
+            "avx.blendv_ps" => {
+                self.comment("(avx.blendv_ps)");
+                let a = self.alloc_or(Ty::Vec8f, span)?;
+                self.eval(&args[0], a, Ty::Vec8f)?;
+                let b = self.alloc_or(Ty::Vec8f, span)?;
+                self.eval(&args[1], b, Ty::Vec8f)?;
+                let m = self.alloc_or(Ty::Vec8f, span)?;
+                self.eval(&args[2], m, Ty::Vec8f)?;
+                let (ra, rb, rm, rd) = (
+                    format!("ymm{a}"),
+                    format!("ymm{b}"),
+                    format!("ymm{m}"),
+                    self.rn(ty, dst),
+                );
+                self.ins(&format!("vblendvps {rd}, {ra}, {rb}, {rm}"));
+                self.free(Ty::Vec8f, m);
+                self.free(Ty::Vec8f, b);
+                self.free(Ty::Vec8f, a);
+                Ok(())
+            }
             // Сборка знаковых битов маски сравнения в i64: vmovmskps/vmovmskpd.
             "avx.movemask_ps" | "avx.movemask_pd" => {
                 self.comment(&format!("({op})"));
@@ -1893,6 +1936,8 @@ impl Codegen {
                 "and_ps" => "vandps",
                 "cmp_lt_pd" => "vcmppd",
                 "and_pd" => "vandpd",
+                "min_ps" => "vminps",
+                "cmp_gt_ps" => "vcmpps",
                 "hadd_ps" => "vhaddps",
                 "hadd_pd" => "vhaddpd",
                 "add_pd" => "vaddpd",
@@ -1911,6 +1956,8 @@ impl Codegen {
         // vcmpps требует предикат: _CMP_LT_OQ = 1 (покомпонентное «a < b»).
         let imm = if op.ends_with("cmp_lt_ps") || op.ends_with("cmp_lt_pd") {
             ", 1"
+        } else if op.ends_with("cmp_gt_ps") || op.ends_with("cmp_gt_pd") {
+            ", 6" // _CMP_GT_OQ
         } else {
             ""
         };

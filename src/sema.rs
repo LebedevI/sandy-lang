@@ -52,6 +52,7 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "f64.to_i64" => sig(&[Ty::F64], Ty::I64),
         "f32.to_i64" => sig(&[Ty::F32], Ty::I64),
         "f32.to_f64" => sig(&[Ty::F32], Ty::F64),
+        "f64.to_f32" => sig(&[Ty::F64], Ty::F32),
 
         // ---- память: скаляры ----
         "load.i64" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
@@ -73,6 +74,9 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
         | "avx.cmp_lt_ps" | "avx.and_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
         "avx.movemask_ps" => sig(&[Ty::Vec8f], Ty::I64),
+        "avx.sqrt_ps" | "avx.rsqrt_ps" => sig(&[Ty::Vec8f], Ty::Vec8f),
+        "avx.blendv_ps" => sig(&[Ty::Vec8f, Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+        "avx.cmp_gt_ps" | "avx.min_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
         "avx.cmp_lt_pd" | "avx.and_pd" => sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
         "avx.movemask_pd" => sig(&[Ty::Vec4d], Ty::I64),
         // vec4d — 256-бит f64 в YMM (AVX 1.0)

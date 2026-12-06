@@ -266,6 +266,7 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
 | `f64.to_i64` | `(f64)->i64` | `vcvttsd2si` (усечение к нулю) |
 | `f32.to_i64` | `(f32)->i64` | `vcvttss2si` (усечение к нулю) |
 | `f32.to_f64` | `(f32)->f64` | `vcvtss2sd` |
+| `f64.to_f32` | `(f64)->f32` | `vcvtsd2ss` |
 
 Других способов получить `f32`/`f64` из целого нет: литерал `1.5` имеет
 тип `f64`, поэтому для `f32` используйте `(i64.to_f32 2)`.
@@ -315,6 +316,11 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
 | `avx.cmp_lt_ps` | `(vec8f,vec8f)->vec8f` | `vcmpps ymm, ymm, ymm, 1` (`_CMP_LT_OQ`) |
 | `avx.and_ps` | `(vec8f,vec8f)->vec8f` | `vandps ymm` |
 | `avx.movemask_ps` | `(vec8f)->i64` | `vmovmskps r64, ymm` |
+| `avx.cmp_gt_ps` | `(vec8f,vec8f)->vec8f` | `vcmpps ymm, ymm, ymm, 6` (`_CMP_GT_OQ`) |
+| `avx.min_ps` | `(vec8f,vec8f)->vec8f` | `vminps ymm` |
+| `avx.sqrt_ps` | `(vec8f)->vec8f` | `vsqrtps ymm` |
+| `avx.rsqrt_ps` | `(vec8f)->vec8f` | `vrsqrtps ymm` (приблизительно, ~12 бит) |
+| `avx.blendv_ps` | `(vec8f,vec8f,vec8f)->vec8f` | `vblendvps ymm, a, b, mask` |
 | `avx.cmp_lt_pd` | `(vec4d,vec4d)->vec4d` | `vcmppd ymm, ymm, ymm, 1` (`_CMP_LT_OQ`) |
 | `avx.and_pd` | `(vec4d,vec4d)->vec4d` | `vandpd ymm` |
 | `avx.movemask_pd` | `(vec4d)->i64` | `vmovmskpd r64, ymm` |
