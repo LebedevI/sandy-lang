@@ -39,7 +39,8 @@
 * **Ничего лишнего в рантайме.** Статический ELF без libc: `sys.write`,
   форматированный вывод `i64`/`hex64`/`f64`, строки в `.rodata`,
   многопоточность через `sys.clone` (`0x50F00`) и `sys.futex`, атомики
-  `lock xadd`, `pause`. Всё — по System V AMD64 ABI.
+  `lock xadd`, `pause`, сокеты и файловый ввод-вывод через сырые `syscall`.
+  Всё — по System V AMD64 ABI.
 
 ## Сводная таблица рекордов (Intel Xeon E3-1270, 4 ядра / 8 потоков, 3.56 ГГц)
 
@@ -52,6 +53,7 @@
 | 4K-рендерер Мандельброта (`projects/mandelbrot`, `3840×2160`, 4 ядра) | **0.121 с** на кадр (**69.1 Mpx/s**, ~5 млрд итераций/с, PPM P6 — 24 883 217 байт) |
 | Видео-зум Мандельброта на `vec4d` (`projects/mandelbrot_zoom`, `1920×1080`, 4 ядра) | **3.92 FPS** (**255 мс/кадр**), 180 кадров потоком в `ffmpeg` → H.264 1080p30, 46.9 МБ |
 | 3D Ray Tracer Уиттеда (`projects/raytracer`, `1920×1080`, `vec8f`, 4 ядра) | **0.214 с** на кадр (**9.7 MRays/s**, **213 млн** луч-примитив тестов/с, 3 отскока, тени, блики Фонга) |
+| HTTP/1.1 сервер на чистых `syscall` (`projects/http_server`, 4 воркера, без libc) | **39 058 RPS** (96 000 запросов за 2.458 с, 0 ошибок, 31.6 МиБ/с); сам сервер при этом 8.6% CPU — упор в клиент |
 
 Методика: `taskset -c 0-3` (физические ядра 0–3, не HT-соседи), минимум из
 5–7 прогонов, `perf stat` для тактов/инструкций; для одиночных бенчмарков —
@@ -73,7 +75,7 @@ bench_*.sl        бенчмарки: dot product (3 версии), AES, пот�
 projects/         прикладные проекты (см. ниже)
 ```
 
-## Каталог `projects/` — 4 прикладных проекта
+## Каталог `projects/` — 5 прикладных проектов
 
 Все проекты — обычные `.sl`-программы: собираются `sandyc` и запускаются как
 статические ELF. Бинарники, `.ppm` и `.mp4` в git не попадают (`.gitignore`).
@@ -126,6 +128,26 @@ taskset -c 0-3 ./projects/mandelbrot_zoom/mandelbrot_zoom \
 ./target/release/sandyc projects/raytracer/raytracer.sl -o projects/raytracer/raytracer
 taskset -c 0-3 ./projects/raytracer/raytracer > scene.ppm
 ffmpeg -y -i scene.ppm scene.png                     # посмотреть
+```
+
+### 5. `projects/http_server` — HTTP/1.1 сервер на чистых syscall
+
+IPv4 TCP на `0.0.0.0:8080`, `SO_REUSEADDR`, backlog 128, 4 воркера по
+`sys.accept` (у каждого свой буфер 1 МиБ), никакого libc — только
+`sys.socket/bind/listen/accept/read/write/close` и `rt_sigaction(SIG_IGN)`.
+
+| Маршрут | Ответ |
+|---|---|
+| `GET /` | HTML-страница статуса, счётчик запросов на `atomic.add_i64` |
+| `GET /api/stats` | JSON: `requests`, `crc32c` строки запроса (SSE4.2), `dot64` (AVX `vec8f`) = 192 |
+| `GET /image.ppm` | 512×512 PPM (786 432 Б), фрактал на `vec8f` рисуется на лету в буфер потока |
+| прочее | `404 Not Found` |
+
+```bash
+./target/release/sandyc projects/http_server/http_server.sl -o projects/http_server/http_server
+taskset -c 0-3 ./projects/http_server/http_server &
+curl -s http://127.0.0.1:8080/api/stats
+curl -s http://127.0.0.1:8080/image.ppm -o /tmp/http.ppm
 ```
 
 ## Быстрый старт (Arch Linux)
