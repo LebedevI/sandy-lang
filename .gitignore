@@ -18,3 +18,6 @@
 /projects/http_server/http_server
 /projects/mlp_train/mlp_train
 /projects/fastgrep/fastgrep
+/projects/ml_runtime/export_model
+/projects/ml_runtime/ml_infer
+*.slm

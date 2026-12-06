@@ -1444,7 +1444,20 @@ impl Codegen {
                     }
                 };
                 match &args[1] {
-                    Expr::Int { value, .. } => self.ins(&format!("cmp {rd}, {value}")),
+                    // `cmp r64, imm64` не кодируется: NASM молча обрезает
+                    // константу до imm32, поэтому всё, что не влезает в
+                    // sign-extended imm32, сперва грузим в регистр.
+                    Expr::Int { value, span } => {
+                        if i32::try_from(*value).is_ok() {
+                            self.ins(&format!("cmp {rd}, {value}"));
+                        } else {
+                            let t = self.alloc_or(Ty::I64, *span)?;
+                            let rt = self.rn(Ty::I64, t);
+                            self.ins(&format!("mov {rt}, {value}"));
+                            self.ins(&format!("cmp {rd}, {rt}"));
+                            self.free(Ty::I64, t);
+                        }
+                    }
                     Expr::Ident { name, .. } => {
                         if let Some((pidx, pty)) = self.promoted.get(name).copied() {
                             let rp = self.rn(pty, pidx);
