@@ -51,6 +51,21 @@ fn align_up(v: usize, a: usize) -> usize {
     v.div_ceil(a) * a
 }
 
+/// Константный ноль в аргументе broadcast: `0`, `0.0` или `(i64.to_f32 0)`.
+/// Такой broadcast на Sandy Bridge заменяется на `vxorps`/`vxorpd`/`vpxor` —
+/// идиому нулевой латентности без обращения к памяти.
+fn is_const_zero(e: &Expr) -> bool {
+    match e {
+        Expr::Int { value, .. } => *value == 0,
+        Expr::Float { value, .. } => *value == 0.0,
+        Expr::Call { op, args, .. } => {
+            matches!(op.as_str(), "i64.to_f32" | "i64.to_f64")
+                && matches!(args.as_slice(), [Expr::Int { value: 0, .. }])
+        }
+        _ => false,
+    }
+}
+
 /// Целочисленные регистры аргументов (System V AMD64 ABI).
 const ARG_REGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 /// Векторные/плавающие регистры аргументов.
@@ -441,6 +456,14 @@ impl Codegen {
     /// Вызывается на границах блоков (ветки `if`, тело цикла, вход в цикл),
     /// где выше прижатых регистров нет временных значений.
     fn flush_pins(&mut self) {
+        self.flush_pins_dead(&std::collections::HashSet::new());
+    }
+
+    /// То же, но для переменных, объявленных внутри блока (`dead` — смещения
+    /// их слотов), запись в память пропускается: за пределами блока они не
+    /// видны, следующая итерация/ветка объявит их заново. Регистры при этом
+    /// всё равно освобождаются в стековом порядке.
+    fn flush_pins_dead(&mut self, dead: &std::collections::HashSet<i32>) {
         if self.pinned.is_empty() {
             return;
         }
@@ -452,9 +475,21 @@ impl Codegen {
         // Свобождать надо в порядке, обратном выделению.
         entries.sort_by(|a, b| b.1.cmp(&a.1));
         for (off, idx, ty) in entries {
-            self.store_slot(off, ty, idx);
+            if !dead.contains(&off) {
+                self.store_slot(off, ty, idx);
+            }
             self.free(ty, idx);
         }
+    }
+
+    /// Смещения слотов переменных, объявленных внутри блока.
+    fn block_dead_slots(&self, body: &[Stmt]) -> std::collections::HashSet<i32> {
+        let mut names = Vec::new();
+        collect_declared(body, &mut names);
+        names
+            .iter()
+            .filter_map(|n| self.slots.get(*n).map(|(off, _)| *off))
+            .collect()
     }
 
     /// Регистр под значение оператора: при нехватке пула сначала сливаются
@@ -772,17 +807,23 @@ impl Codegen {
                 self.gen_cond(cond, &else_lbl, false)?;
                 let then_div = self.gen_block(then_body)?;
                 // Выход из ветки: прижатые значения сбрасываются в слоты,
-                // иначе другой путь оставит в регистре мусор.
-                self.flush_pins();
+                // иначе другой путь оставит в регистре мусор. Переменные,
+                // объявленные внутри ветки, наружу не видны — их не пишем.
+                let dead = self.block_dead_slots(then_body);
+                self.flush_pins_dead(&dead);
                 if !then_div {
                     self.ins(&format!("jmp {end_lbl}"));
                 }
                 self.label(&else_lbl);
                 let else_div = match else_body {
-                    Some(b) => self.gen_block(b)?,
+                    Some(b) => {
+                        let d = self.gen_block(b)?;
+                        let dead = self.block_dead_slots(b);
+                        self.flush_pins_dead(&dead);
+                        d
+                    }
                     None => false,
                 };
-                self.flush_pins();
                 self.label(&end_lbl);
                 Ok(then_div && else_div && else_body.is_some())
             }
@@ -790,7 +831,6 @@ impl Codegen {
                 let cond_lbl = self.new_label("while_cond");
                 let end_lbl = self.new_label("while_end");
                 self.comment("(while ...)");
-                self.flush_pins();
                 let promoted = self.begin_loop_promotion(body);
                 // Вращение цикла: условие проверяется внизу, тело
                 // выполняется без лишнего безусловного перехода.
@@ -799,8 +839,10 @@ impl Codegen {
                 self.label(&body_lbl);
                 self.gen_block(body)?;
                 // Тело может не выполниться ни разу — прижатые значения
-                // нельзя выпускать за пределы цикла.
-                self.flush_pins();
+                // нельзя выпускать за пределы цикла. Локальные для тела
+                // переменные в память не пишутся: снаружи их не видно.
+                let dead = self.block_dead_slots(body);
+                self.flush_pins_dead(&dead);
                 self.label(&cond_lbl);
                 self.gen_cond(cond, &body_lbl, true)?;
                 self.label(&end_lbl);
@@ -858,9 +900,14 @@ impl Codegen {
     /// присваивают, затем читаемые (указатели на буферы и т.п.).
     /// Возвращает (имя, регистр, тип, нужно ли писать обратно в слот).
     /// Промоция невозможна, если в теле есть `call`: callee затрёт регистры.
+    ///
+    /// Переменные, уже «прижатые» к регистру (например, `a`/`b` встроенной
+    /// inline-функции внутри внешнего цикла), забираются вместе с регистром:
+    /// ни сброса в слот, ни обратной загрузки на границе вложенного цикла.
     fn begin_loop_promotion(&mut self, body: &[Stmt]) -> Vec<(String, usize, Ty, bool)> {
         let mut added: Vec<(String, usize, Ty, bool)> = Vec::new();
         if has_user_call(body) {
+            self.flush_pins();
             return added;
         }
         let mut assigned = Vec::new();
@@ -870,42 +917,86 @@ impl Codegen {
         let mut declared = Vec::new();
         collect_declared(body, &mut declared);
 
+        // Порядок важен: сначала присваиваемые, потом читаемые.
+        let mut candidates: Vec<(&str, bool)> = Vec::new();
+        for name in assigned.iter().copied() {
+            if !candidates.iter().any(|(n, _)| *n == name) {
+                candidates.push((name, true));
+            }
+        }
+        for name in reads.iter().copied() {
+            if !candidates.iter().any(|(n, _)| *n == name) {
+                candidates.push((name, false));
+            }
+        }
+
+        let mut pending: Vec<(&str, bool)> = Vec::new();
+        // Все прижатые переменные уже занимают регистры: забираем их как
+        // промотированные (write_back = true). Так на границе цикла нет ни
+        // сброса в слот, ни обратной загрузки, и сохраняется стековый порядок
+        // пула: промотированные регистры остаются ниже временных.
+        let pins: Vec<(i32, usize, Ty)> = self
+            .pinned
+            .drain()
+            .map(|(off, (idx, ty))| (off, idx, ty))
+            .collect();
+        for (off, idx, ty) in pins {
+            let name = self
+                .slots
+                .iter()
+                .find(|(_, (o, _))| *o == off)
+                .map(|(n, _)| n.clone());
+            match name {
+                Some(name) => {
+                    self.promoted.insert(name.clone(), (idx, ty));
+                    added.push((name, idx, ty, true));
+                }
+                // Слот без имени невозможен: вернуть на место, чтобы не потерять.
+                None => {
+                    self.pinned.insert(off, (idx, ty));
+                }
+            }
+        }
+        debug_assert!(self.pinned.is_empty());
+
+        for (name, is_assigned) in candidates {
+            if declared.contains(&name) || self.promoted.contains_key(name) {
+                continue;
+            }
+            let Some((_, ty)) = self.slots.get(name).copied() else {
+                continue;
+            };
+            if matches!(ty, Ty::Void | Ty::Never) {
+                continue;
+            }
+            pending.push((name, is_assigned));
+        }
+
         // Оставляем регистры под временные значения выражений.
         let int_cap = self.int_next + 5;
         let vec_cap = self.vec_next + 6;
 
-        for (names, is_assigned) in [(&assigned, true), (&reads, false)] {
-            for name in names.iter().copied() {
-                if declared.contains(&name)
-                    || self.promoted.contains_key(name)
-                    || added.iter().any(|(n, ..)| n == name)
-                {
-                    continue;
-                }
-                let Some((off, ty)) = self.slots.get(name).copied() else {
-                    continue;
-                };
-                if matches!(ty, Ty::Void | Ty::Never) {
-                    continue;
-                }
-                let cap = match cls_of(ty) {
-                    Cls::Int => int_cap,
-                    _ => vec_cap,
-                };
-                let used = match cls_of(ty) {
-                    Cls::Int => self.int_next,
-                    _ => self.vec_next,
-                };
-                if used >= cap {
-                    continue;
-                }
-                let Some(idx) = self.alloc(ty) else {
-                    continue;
-                };
-                self.load_slot(off, ty, idx);
-                self.promoted.insert(name.to_string(), (idx, ty));
-                added.push((name.to_string(), idx, ty, is_assigned));
+        for (name, is_assigned) in pending {
+            let Some((off, ty)) = self.slots.get(name).copied() else {
+                continue;
+            };
+            let cap = match cls_of(ty) {
+                Cls::Int => int_cap,
+                _ => vec_cap,
+            };
+            let used = match cls_of(ty) {
+                Cls::Int => self.int_next,
+                _ => self.vec_next,
+            };
+            if used >= cap {
+                continue;
             }
+            let Some(idx) = self.alloc(ty) else {
+                continue;
+            };
+            self.load_slot(off, ty, idx);
+            self.promoted.insert(name.to_string(), (idx, ty));
+            added.push((name.to_string(), idx, ty, is_assigned));
         }
         added
     }
@@ -1145,10 +1236,28 @@ impl Codegen {
             }
 
             "avx.broadcast_ss" | "avx.broadcast_sd" | "sse.broadcast_ss" => {
+                // Нулевой broadcast — идиома зануления: xor регистра с самим
+                // собой распознаётся на переименовании и стоит 0 тактов.
+                if is_const_zero(&args[0]) {
+                    let mnem = if op == "avx.broadcast_sd" {
+                        "vxorpd"
+                    } else {
+                        "vxorps"
+                    };
+                    self.comment(&format!("({op}) — зануление через {mnem}"));
+                    let rd = self.rn(ty, dst);
+                    self.ins(&format!("{mnem} {rd}, {rd}, {rd}"));
+                    return Ok(());
+                }
                 self.gen_broadcast(op, &args[0], dst, ty)
             }
             "sse.broadcast_epi32" => {
                 self.comment("(sse.broadcast_epi32)");
+                if is_const_zero(&args[0]) {
+                    let rd = self.rn(Ty::Vec4i, dst);
+                    self.ins(&format!("vpxor {rd}, {rd}, {rd}"));
+                    return Ok(());
+                }
                 let t = self.alloc_or(Ty::I64, span)?;
                 self.eval(&args[0], t, Ty::I64)?;
                 let (ri32, rd) = (INT_POOL32[t].to_string(), self.rn(Ty::Vec4i, dst));
