@@ -44,6 +44,16 @@ fn asm_of(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("prog.asm")).expect("нет .asm")
 }
 
+/// Есть ли в ассемблере инструкция `mnem` с операндом заданной ширины.
+/// Проверяются мнемоника и ширина регистра, а не конкретные номера: их
+/// выбирает регистровый аллокатор.
+fn has_op(asm: &str, mnem: &str, width: &str) -> bool {
+    asm.lines().any(|l| {
+        let t = l.trim_start().split(';').next().unwrap_or("").trim();
+        t.starts_with(mnem) && t.contains(width)
+    })
+}
+
 /// Точный пример из ТЗ: функция над vec8f.
 #[test]
 fn spec_example_add_vecs_compiles() {
@@ -62,7 +72,7 @@ fn spec_example_add_vecs_compiles() {
     let d = compile_ok("spec_example", src);
     let asm = asm_of(&d);
     assert!(
-        asm.contains("vaddps ymm0, ymm1, ymm0"),
+        has_op(&asm, "vaddps", "ymm"),
         "нет vaddps ymm в ассемблере:\n{asm}"
     );
     assert_eq!(exit_code(&d), 0);
@@ -94,7 +104,7 @@ fn vec4d_add_and_scalar_sum() {
     // [1,2,3,4]*2 = [2,4,6,8]; сумма = 20
     assert_eq!(exit_code(&d), 20);
     let asm = asm_of(&d);
-    assert!(asm.contains("vaddpd ymm0, ymm1, ymm0"));
+    assert!(has_op(&asm, "vaddpd", "ymm"));
 }
 
 /// 256-бит f32: умножение на broadcast-константу.
@@ -124,7 +134,7 @@ fn vec8f_broadcast_mul() {
     // 1*2 + 8*2 = 18
     assert_eq!(exit_code(&d), 18);
     let asm = asm_of(&d);
-    assert!(asm.contains("vmulps ymm0, ymm1, ymm0"), "нет vmulps ymm");
+    assert!(has_op(&asm, "vmulps", "ymm"), "нет vmulps ymm:\n{asm}");
     // Broadcast обязан использовать форму с источником в памяти:
     // регистровая форма на Sandy Bridge вызывает SIGILL.
     assert!(
@@ -149,7 +159,7 @@ fn vec4i_add_epi32() {
     let d = compile_ok("vec4i", src);
     assert_eq!(exit_code(&d), 2);
     let asm = asm_of(&d).to_lowercase();
-    assert!(asm.contains("vpaddd xmm0, xmm1, xmm0"));
+    assert!(has_op(&asm, "vpaddd", "xmm"));
     assert!(
         !asm.contains("vpaddd ymm"),
         "256-битное целочисленное сложение запрещено на Sandy Bridge"
@@ -241,4 +251,40 @@ fn wrong_vector_arg_type_rejected() {
     let (_d, out) = run_compiler("vec_arg_mismatch", src);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("vec8f"));
+}
+
+/// Этап 5: вложенные векторные выражения считаются в ymm-регистрах,
+/// без промежуточных сохранений в стек.
+#[test]
+fn nested_vector_expr_stays_in_registers() {
+    let src = r#"
+(fn mix ((a ptr) (b ptr)) vec8f
+  (let (x vec8f) (avx.mul_ps (avx.load_ps a 0) (avx.load_ps b 0)))
+  (let (y vec8f) (avx.add_ps x (avx.mul_ps x x)))
+  (ret y))
+
+(fn _start () void
+  (let (p ptr) (alloc_aligned 64 64))
+  (let (q ptr) (alloc_aligned 64 64))
+  (let (r vec8f) (call mix p q))
+  (avx.store_ps p 0 r)
+  (sys.exit 0))
+"#;
+    let d = compile_ok("regalloc", src);
+    assert_eq!(exit_code(&d), 0);
+    let asm = asm_of(&d);
+    let body: String = asm
+        .lines()
+        .skip_while(|l| !l.starts_with("mix:"))
+        .take_while(|l| !l.starts_with("_start:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        has_op(&body, "vmulps", "ymm"),
+        "нет vmulps ymm в mix:\n{body}"
+    );
+    assert!(
+        !body.contains("[rsp]"),
+        "внутри mix остался стековый трафик:\n{body}"
+    );
 }

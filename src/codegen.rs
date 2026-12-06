@@ -1,11 +1,14 @@
 //! Генератор ассемблера NASM (x86-64, целевая микроархитектура Sandy Bridge).
 //!
-//! Стратегия: «стековый» бэкенд — предсказуемый и легко проверяемый.
-//! Значения трёх классов живут в разных регистрах-аккумуляторах:
-//!   * целые / указатели — `rax`
-//!   * скалярные f32/f64   — `xmm0`
-//!   * векторы            — `xmm0` (128-бит) или `ymm0` (256-бит)
-//! Промежуточные значения сохраняются в стек, локальные — в кадре `[rbp-N]`.
+//! Стратегия: выражения вычисляются регистровым аллокатором со стековой
+//! дисциплиной. Промежуточные значения живут в скретч-регистрах своего класса:
+//!   * целые / указатели — `rax`, `rcx`, `rdx`, `rsi`, `rdi`, `r8`–`r11`;
+//!   * float и векторы   — `xmm0`–`xmm15` / `ymm0`–`ymm15` (общий пул: на
+//!     Sandy Bridge это одни и те же 16 физических регистров).
+//! Все они caller-saved, поэтому внутри функции их не нужно сохранять;
+//! стек используется только при исчерпании пула (>9 целых / >16 векторных
+//! одновременно живых значений) и на границе `call`.
+//! Локальные переменные — в кадре `[rbp-N]`.
 //!
 //! Используются только инструкции Sandy Bridge: базовый x86-64, SSE2,
 //! SSE4.1 (`pmulld`), AVX 1.0 (VEX-формы, включая AVX-формы SSE-инструкций).
@@ -55,6 +58,15 @@ const XMM_REGS: [&str; 8] = [
     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
 ];
 
+/// Пул скретч-регистров общего назначения: всё, кроме `rsp` и `rbp`.
+const INT_POOL: [&str; 9] = ["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"];
+const INT_POOL32: [&str; 9] = [
+    "eax", "ecx", "edx", "esi", "edi", "r8d", "r9d", "r10d", "r11d",
+];
+const INT_POOL8: [&str; 9] = ["al", "cl", "dl", "sil", "dil", "r8b", "r9b", "r10b", "r11b"];
+/// Количество векторных регистров (xmm0–xmm15 / ymm0–ymm15).
+const VEC_POOL: usize = 16;
+
 pub struct Codegen {
     out: String,
     slots: HashMap<String, (i32, Ty)>,
@@ -66,6 +78,13 @@ pub struct Codegen {
     /// Сдвиг rsp относительно выровненного кадра — нужен для `call`.
     depth: usize,
     fns: HashMap<String, (Vec<Ty>, Ty)>,
+    /// Занятые регистры. Стековая дисциплина: живые — индексы `0..next`.
+    int_next: usize,
+    vec_next: usize,
+    int_ty: [Ty; 9],
+    vec_ty: [Ty; VEC_POOL],
+    /// Переменные, вынесенные в регистры на время цикла (`while`).
+    promoted: HashMap<String, (usize, Ty)>,
 }
 
 pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
@@ -90,6 +109,11 @@ pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
         consts: Vec::new(),
         depth: 0,
         fns,
+        int_next: 0,
+        vec_next: 0,
+        int_ty: [Ty::I64; 9],
+        vec_ty: [Ty::Void; VEC_POOL],
+        promoted: HashMap::new(),
     };
     let mut errs = Vec::new();
 
@@ -129,6 +153,147 @@ fn collect_lets<'a>(body: &'a [Stmt], out: &mut Vec<(&'a str, Ty)>) {
             _ => {}
         }
     }
+}
+
+/// Имена, которым присваивают внутри тела (`set`), рекурсивно.
+fn collect_assigned<'a>(body: &'a [Stmt], out: &mut Vec<&'a str>) {
+    for s in body {
+        match s {
+            Stmt::Set { name, .. } => out.push(name.as_str()),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_assigned(then_body, out);
+                if let Some(e) = else_body {
+                    collect_assigned(e, out);
+                }
+            }
+            Stmt::While { body, .. } => collect_assigned(body, out),
+            _ => {}
+        }
+    }
+}
+
+/// Имена, объявленные через `let` внутри тела, рекурсивно.
+fn collect_declared<'a>(body: &'a [Stmt], out: &mut Vec<&'a str>) {
+    for s in body {
+        match s {
+            Stmt::Let { name, .. } => out.push(name.as_str()),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_declared(then_body, out);
+                if let Some(e) = else_body {
+                    collect_declared(e, out);
+                }
+            }
+            Stmt::While { body, .. } => collect_declared(body, out),
+            _ => {}
+        }
+    }
+}
+
+/// Имена, которые читаются в теле (`expr`/условия), рекурсивно.
+fn collect_reads<'a>(body: &'a [Stmt], out: &mut Vec<&'a str>) {
+    fn expr<'a>(e: &'a Expr, out: &mut Vec<&'a str>) {
+        match e {
+            Expr::Ident { name, .. } => out.push(name.as_str()),
+            Expr::Call { args, .. } => {
+                for a in args {
+                    expr(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for s in body {
+        match s {
+            Stmt::Let { value, .. } | Stmt::Set { value, .. } => expr(value, out),
+            Stmt::Ret { value, .. } => {
+                if let Some(v) = value {
+                    expr(v, out);
+                }
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                expr(cond, out);
+                collect_reads(then_body, out);
+                if let Some(e) = else_body {
+                    collect_reads(e, out);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                expr(cond, out);
+                collect_reads(body, out);
+            }
+            Stmt::Expr(e) => expr(e, out),
+        }
+    }
+}
+
+/// Есть ли в теле вызов пользовательской функции. Такой вызов затрёт
+/// caller-saved регистры, поэтому промоция переменных в этом цикле
+/// небезопасна.
+fn has_user_call(body: &[Stmt]) -> bool {
+    fn expr_has(e: &Expr) -> bool {
+        match e {
+            Expr::Call { op, args, .. } => op == "call" || args.iter().any(expr_has),
+            _ => false,
+        }
+    }
+    fn stmt_has(s: &Stmt) -> bool {
+        match s {
+            Stmt::Let { value, .. } | Stmt::Set { value, .. } => expr_has(value),
+            Stmt::Ret { value, .. } => value.as_ref().is_some_and(expr_has),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                expr_has(cond)
+                    || then_body.iter().any(stmt_has)
+                    || else_body.as_ref().is_some_and(|b| b.iter().any(stmt_has))
+            }
+            Stmt::While { cond, body, .. } => expr_has(cond) || body.iter().any(stmt_has),
+            Stmt::Expr(e) => expr_has(e),
+        }
+    }
+    body.iter().any(stmt_has)
+}
+
+/// Прямое условие для `cmp` + переход «если истина».
+fn direct_cc(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "i64.eq" => "je",
+        "i64.ne" => "jne",
+        "i64.lt" => "jl",
+        "i64.le" => "jle",
+        "i64.gt" => "jg",
+        "i64.ge" => "jge",
+        _ => return None,
+    })
+}
+
+/// Инвертированное условие для `cmp` + переход «если ложь».
+fn invert_cc(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "i64.eq" => "jne",
+        "i64.ne" => "je",
+        "i64.lt" => "jge",
+        "i64.le" => "jg",
+        "i64.gt" => "jle",
+        "i64.ge" => "jl",
+        _ => return None,
+    })
 }
 
 impl Codegen {
@@ -208,61 +373,180 @@ impl Codegen {
         }
     }
 
-    // ---------- сохранение промежуточных значений ----------
+    // ---------- регистровый аллокатор ----------
 
-    fn spill(&mut self, ty: Ty) {
+    fn rn(&self, ty: Ty, idx: usize) -> String {
         match cls_of(ty) {
-            Cls::Int => {
-                self.ins("push rax");
-                self.depth += 8;
-            }
-            Cls::Float => {
-                self.ins("sub rsp, 16");
-                if ty == Ty::F32 {
-                    self.ins("vmovss [rsp], xmm0");
-                } else {
-                    self.ins("vmovsd [rsp], xmm0");
-                }
-                self.depth += 16;
-            }
+            Cls::Int => INT_POOL[idx].to_string(),
+            Cls::Float => format!("xmm{idx}"),
             Cls::Vec => {
                 if ty.is_ymm() {
-                    self.ins("sub rsp, 32");
-                    self.ins("vmovups [rsp], ymm0");
-                    self.depth += 32;
+                    format!("ymm{idx}")
                 } else {
-                    self.ins("sub rsp, 16");
-                    self.ins("vmovups [rsp], xmm0");
-                    self.depth += 16;
+                    format!("xmm{idx}")
                 }
             }
         }
     }
 
-    fn restore(&mut self, ty: Ty, dst: &str) {
+    fn alloc(&mut self, ty: Ty) -> Option<usize> {
         match cls_of(ty) {
             Cls::Int => {
-                self.ins(&format!("pop {dst}"));
+                if self.int_next >= INT_POOL.len() {
+                    None
+                } else {
+                    let i = self.int_next;
+                    self.int_next += 1;
+                    self.int_ty[i] = ty;
+                    Some(i)
+                }
+            }
+            _ => {
+                if self.vec_next >= VEC_POOL {
+                    None
+                } else {
+                    let i = self.vec_next;
+                    self.vec_next += 1;
+                    self.vec_ty[i] = ty;
+                    Some(i)
+                }
+            }
+        }
+    }
+
+    fn alloc_or(&mut self, ty: Ty, span: Span) -> Result<usize, CodegenError> {
+        self.alloc(ty).ok_or(CodegenError {
+            msg: "выражение слишком сложное: исчерпан пул скретч-регистров".into(),
+            span,
+        })
+    }
+
+    fn free(&mut self, ty: Ty, idx: usize) {
+        match cls_of(ty) {
+            Cls::Int => {
+                debug_assert_eq!(idx + 1, self.int_next, "несоблюдён стековый порядок");
+                self.int_next = idx;
+            }
+            _ => {
+                debug_assert_eq!(idx + 1, self.vec_next, "несоблюдён стековый порядок");
+                self.vec_next = idx;
+            }
+        }
+    }
+
+    // ---------- стек только для переполнения пула и границ `call` ----------
+
+    fn spill_reg(&mut self, ty: Ty, idx: usize) {
+        let r = self.rn(ty, idx);
+        self.spill_named(ty, &r);
+    }
+
+    fn spill_named(&mut self, ty: Ty, r: &str) {
+        match cls_of(ty) {
+            Cls::Int => {
+                self.ins(&format!("push {r}"));
+                self.depth += 8;
+            }
+            Cls::Float => {
+                let m = if ty == Ty::F32 { "vmovss" } else { "vmovsd" };
+                self.ins("sub rsp, 16");
+                self.ins(&format!("{m} [rsp], {r}"));
+                self.depth += 16;
+            }
+            Cls::Vec => {
+                let (sz, m) = if ty.is_ymm() {
+                    (32, "vmovups")
+                } else if ty == Ty::Vec4i {
+                    (16, "vmovdqu")
+                } else {
+                    (16, "vmovups")
+                };
+                self.ins(&format!("sub rsp, {sz}"));
+                self.ins(&format!("{m} [rsp], {r}"));
+                self.depth += sz;
+            }
+        }
+    }
+
+    fn restore_named(&mut self, ty: Ty, r: &str) {
+        match cls_of(ty) {
+            Cls::Int => {
+                self.ins(&format!("pop {r}"));
                 self.depth -= 8;
             }
             Cls::Float => {
-                if ty == Ty::F32 {
-                    self.ins(&format!("vmovss {dst}, [rsp]"));
-                } else {
-                    self.ins(&format!("vmovsd {dst}, [rsp]"));
-                }
+                let m = if ty == Ty::F32 { "vmovss" } else { "vmovsd" };
+                self.ins(&format!("{m} {r}, [rsp]"));
                 self.ins("add rsp, 16");
                 self.depth -= 16;
             }
             Cls::Vec => {
-                self.ins(&format!("vmovups {dst}, [rsp]"));
-                if ty.is_ymm() {
-                    self.ins("add rsp, 32");
-                    self.depth -= 32;
+                let (sz, m) = if ty.is_ymm() {
+                    (32, "vmovups")
+                } else if ty == Ty::Vec4i {
+                    (16, "vmovdqu")
                 } else {
-                    self.ins("add rsp, 16");
-                    self.depth -= 16;
+                    (16, "vmovups")
+                };
+                self.ins(&format!("{m} {r}, [rsp]"));
+                self.ins(&format!("add rsp, {sz}"));
+                self.depth -= sz;
+            }
+        }
+    }
+
+    fn drop_spill(&mut self, ty: Ty) {
+        let sz = match cls_of(ty) {
+            Cls::Int => 8,
+            Cls::Float => 16,
+            Cls::Vec => {
+                if ty.is_ymm() {
+                    32
+                } else {
+                    16
                 }
+            }
+        };
+        self.ins(&format!("add rsp, {sz}"));
+        self.depth -= sz;
+    }
+
+    // ---------- доступ к слотам кадра ----------
+
+    fn load_slot(&mut self, off: i32, ty: Ty, idx: usize) {
+        let r = self.rn(ty, idx);
+        match cls_of(ty) {
+            Cls::Int => self.ins(&format!("mov {r}, [rbp{off}]")),
+            Cls::Float => {
+                let m = if ty == Ty::F32 { "vmovss" } else { "vmovsd" };
+                self.ins(&format!("{m} {r}, [rbp{off}]"));
+            }
+            Cls::Vec => {
+                let m = if ty == Ty::Vec4i {
+                    "vmovdqu"
+                } else {
+                    "vmovups"
+                };
+                self.ins(&format!("{m} {r}, [rbp{off}]"));
+            }
+        }
+    }
+
+    fn store_slot(&mut self, off: i32, ty: Ty, idx: usize) {
+        let r = self.rn(ty, idx);
+        match cls_of(ty) {
+            Cls::Int => self.ins(&format!("mov [rbp{off}], {r}")),
+            Cls::Float => {
+                let m = if ty == Ty::F32 { "vmovss" } else { "vmovsd" };
+                self.ins(&format!("{m} [rbp{off}], {r}"));
+            }
+            Cls::Vec => {
+                let m = if ty == Ty::Vec4i {
+                    "vmovdqu"
+                } else {
+                    "vmovups"
+                };
+                self.ins(&format!("{m} [rbp{off}], {r}"));
             }
         }
     }
@@ -271,6 +555,9 @@ impl Codegen {
 
     fn gen_fn(&mut self, f: &FnDef) -> Result<(), CodegenError> {
         self.slots.clear();
+        self.promoted.clear();
+        self.int_next = 0;
+        self.vec_next = 0;
         // `_start` получает управление сразу от ядра: его rsp выровнен по 16,
         // а после `push rbp` сдвиг составляет 8 байт. У обычной функции
         // возвратный адрес уже лежит на стеке, поэтому сдвига нет.
@@ -364,22 +651,43 @@ impl Codegen {
         match s {
             Stmt::Let { name, value, .. } => {
                 self.comment(&format!("(let {name} ...)"));
-                self.gen_expr(value)?;
                 let (off, ty) = self.slots[name];
-                self.store_to_slot(off, ty);
+                let idx = self.alloc_or(ty, s.span())?;
+                self.eval(value, idx, ty)?;
+                self.store_slot(off, ty, idx);
+                self.free(ty, idx);
                 Ok(false)
             }
             Stmt::Set { name, value, .. } => {
                 self.comment(&format!("(set {name} ...)"));
-                self.gen_expr(value)?;
+                if let Some((pidx, pty)) = self.promoted.get(name).copied() {
+                    self.eval(value, pidx, pty)?;
+                    return Ok(false);
+                }
                 let (off, ty) = self.slots[name];
-                self.store_to_slot(off, ty);
+                if self.try_mem_rmw(name, value, off, ty) {
+                    return Ok(false);
+                }
+                let idx = self.alloc_or(ty, s.span())?;
+                self.eval(value, idx, ty)?;
+                self.store_slot(off, ty, idx);
+                self.free(ty, idx);
                 Ok(false)
             }
             Stmt::Ret { value, .. } => {
                 self.comment("(ret ...)");
                 if let Some(v) = value {
-                    self.gen_expr(v)?;
+                    let ty = self.ty_of(v);
+                    let idx = self.alloc_or(ty, s.span())?;
+                    self.eval(v, idx, ty)?;
+                    if idx != 0 {
+                        let (src, dst) = (self.rn(ty, idx), self.rn(ty, 0));
+                        match cls_of(ty) {
+                            Cls::Int => self.ins(&format!("mov {dst}, {src}")),
+                            _ => self.ins(&format!("vmovaps {dst}, {src}")),
+                        }
+                    }
+                    self.free(ty, idx);
                 }
                 self.ins("leave");
                 self.ins("ret");
@@ -394,9 +702,7 @@ impl Codegen {
                 let else_lbl = self.new_label("else");
                 let end_lbl = self.new_label("endif");
                 self.comment("(if ...)");
-                self.gen_expr(cond)?;
-                self.ins("test rax, rax");
-                self.ins(&format!("jz {else_lbl}"));
+                self.gen_cond(cond, &else_lbl, false)?;
                 let then_div = self.gen_block(then_body)?;
                 if !then_div {
                     self.ins(&format!("jmp {end_lbl}"));
@@ -413,222 +719,347 @@ impl Codegen {
                 let cond_lbl = self.new_label("while_cond");
                 let end_lbl = self.new_label("while_end");
                 self.comment("(while ...)");
-                self.label(&cond_lbl);
-                self.gen_expr(cond)?;
-                self.ins("test rax, rax");
-                self.ins(&format!("jz {end_lbl}"));
-                self.gen_block(body)?;
+                let promoted = self.begin_loop_promotion(body);
+                // Вращение цикла: условие проверяется внизу, тело
+                // выполняется без лишнего безусловного перехода.
+                let body_lbl = self.new_label("while_body");
                 self.ins(&format!("jmp {cond_lbl}"));
+                self.label(&body_lbl);
+                self.gen_block(body)?;
+                self.label(&cond_lbl);
+                self.gen_cond(cond, &body_lbl, true)?;
                 self.label(&end_lbl);
+                self.end_loop_promotion(promoted);
                 Ok(matches!(cond, Expr::Int { value, .. } if *value != 0))
             }
             Stmt::Expr(e) => {
-                self.gen_expr(e)?;
+                // Результат выражения-оператора не нужен: считаем во временный
+                // регистр (или в rax, если это `sys.exit`).
+                let ty = self.ty_of(e);
+                if ty == Ty::Void || ty == Ty::Never {
+                    let idx = self.alloc_or(Ty::I64, e.span())?;
+                    self.eval(e, idx, Ty::I64)?;
+                    self.free(Ty::I64, idx);
+                } else {
+                    let idx = self.alloc_or(ty, e.span())?;
+                    self.eval(e, idx, ty)?;
+                    self.free(ty, idx);
+                }
                 Ok(matches!(e, Expr::Call { op, .. } if op == "sys.exit"))
             }
         }
     }
 
-    fn store_to_slot(&mut self, off: i32, ty: Ty) {
-        match cls_of(ty) {
-            Cls::Int => self.ins(&format!("mov [rbp{off}], rax")),
-            Cls::Float => {
-                let m = if ty == Ty::F32 { "vmovss" } else { "vmovsd" };
-                self.ins(&format!("{m} [rbp{off}], xmm0"));
+    /// `(set x (i64.add x КОНСТ))` и `(set x (i64.sub x КОНСТ))` — прямо
+    /// в память слота, без промежуточного регистра.
+    fn try_mem_rmw(&mut self, name: &str, value: &Expr, off: i32, ty: Ty) -> bool {
+        if cls_of(ty) != Cls::Int {
+            return false;
+        }
+        let Expr::Call { op, args, .. } = value else {
+            return false;
+        };
+        if args.len() != 2 {
+            return false;
+        }
+        let Expr::Ident { name: src, .. } = &args[0] else {
+            return false;
+        };
+        if src != name {
+            return false;
+        }
+        let Expr::Int { value: imm, .. } = &args[1] else {
+            return false;
+        };
+        match op.as_str() {
+            "i64.add" => self.ins(&format!("add qword [rbp{off}], {imm}")),
+            "i64.sub" => self.ins(&format!("sub qword [rbp{off}], {imm}")),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Выносит переменные цикла в регистры: сначала те, которым в теле
+    /// присваивают, затем читаемые (указатели на буферы и т.п.).
+    /// Возвращает (имя, регистр, тип, нужно ли писать обратно в слот).
+    /// Промоция невозможна, если в теле есть `call`: callee затрёт регистры.
+    fn begin_loop_promotion(&mut self, body: &[Stmt]) -> Vec<(String, usize, Ty, bool)> {
+        let mut added: Vec<(String, usize, Ty, bool)> = Vec::new();
+        if has_user_call(body) {
+            return added;
+        }
+        let mut assigned = Vec::new();
+        collect_assigned(body, &mut assigned);
+        let mut reads = Vec::new();
+        collect_reads(body, &mut reads);
+        let mut declared = Vec::new();
+        collect_declared(body, &mut declared);
+
+        // Оставляем регистры под временные значения выражений.
+        let int_cap = self.int_next + 5;
+        let vec_cap = self.vec_next + 6;
+
+        for (names, is_assigned) in [(&assigned, true), (&reads, false)] {
+            for name in names.iter().copied() {
+                if declared.contains(&name)
+                    || self.promoted.contains_key(name)
+                    || added.iter().any(|(n, ..)| n == name)
+                {
+                    continue;
+                }
+                let Some((off, ty)) = self.slots.get(name).copied() else {
+                    continue;
+                };
+                if matches!(ty, Ty::Void | Ty::Never) {
+                    continue;
+                }
+                let cap = match cls_of(ty) {
+                    Cls::Int => int_cap,
+                    _ => vec_cap,
+                };
+                let used = match cls_of(ty) {
+                    Cls::Int => self.int_next,
+                    _ => self.vec_next,
+                };
+                if used >= cap {
+                    continue;
+                }
+                let Some(idx) = self.alloc(ty) else {
+                    continue;
+                };
+                self.load_slot(off, ty, idx);
+                self.promoted.insert(name.to_string(), (idx, ty));
+                added.push((name.to_string(), idx, ty, is_assigned));
             }
-            Cls::Vec => {
-                if ty.is_ymm() {
-                    self.ins(&format!("vmovups [rbp{off}], ymm0"));
-                } else if ty == Ty::Vec4i {
-                    self.ins(&format!("vmovdqu [rbp{off}], xmm0"));
-                } else {
-                    self.ins(&format!("vmovups [rbp{off}], xmm0"));
+        }
+        added
+    }
+
+    fn end_loop_promotion(&mut self, added: Vec<(String, usize, Ty, bool)>) {
+        for (name, idx, ty, write_back) in added.iter().rev() {
+            if *write_back {
+                if let Some((off, _)) = self.slots.get(name).copied() {
+                    self.store_slot(off, *ty, *idx);
                 }
             }
+            self.promoted.remove(name);
+            self.free(*ty, *idx);
         }
     }
 
-    fn load_from_slot(&mut self, off: i32, ty: Ty) {
-        match cls_of(ty) {
-            Cls::Int => self.ins(&format!("mov rax, [rbp{off}]")),
-            Cls::Float => {
-                let m = if ty == Ty::F32 { "vmovss" } else { "vmovsd" };
-                self.ins(&format!("{m} xmm0, [rbp{off}]"));
-            }
-            Cls::Vec => {
-                if ty.is_ymm() {
-                    self.ins(&format!("vmovups ymm0, [rbp{off}]"));
-                } else if ty == Ty::Vec4i {
-                    self.ins(&format!("vmovdqu xmm0, [rbp{off}]"));
-                } else {
-                    self.ins(&format!("vmovups xmm0, [rbp{off}]"));
+    /// Ветвление по условию. `when_true` выбирает, на какое значение условия
+    /// прыгать (для вращённого цикла нужен переход «если истина»).
+    fn gen_cond(&mut self, cond: &Expr, lbl: &str, when_true: bool) -> Result<(), CodegenError> {
+        self.comment("(условие)");
+        if let Expr::Call { op, args, .. } = cond {
+            let cc = if when_true {
+                direct_cc(op)
+            } else {
+                invert_cc(op)
+            };
+            if let (Some(jcc), 2) = (cc, args.len()) {
+                // Левый операнд — сразу регистр, если он уже там (промоция).
+                let (rd, tmp) = match &args[0] {
+                    Expr::Ident { name, .. } => match self.promoted.get(name).copied() {
+                        Some((pidx, pty)) if cls_of(pty) == Cls::Int => (self.rn(pty, pidx), None),
+                        _ => {
+                            let d = self.alloc_or(Ty::I64, cond.span())?;
+                            self.eval(&args[0], d, Ty::I64)?;
+                            (self.rn(Ty::I64, d), Some(d))
+                        }
+                    },
+                    _ => {
+                        let d = self.alloc_or(Ty::I64, cond.span())?;
+                        self.eval(&args[0], d, Ty::I64)?;
+                        (self.rn(Ty::I64, d), Some(d))
+                    }
+                };
+                match &args[1] {
+                    Expr::Int { value, .. } => self.ins(&format!("cmp {rd}, {value}")),
+                    Expr::Ident { name, .. } => {
+                        if let Some((pidx, pty)) = self.promoted.get(name).copied() {
+                            let rp = self.rn(pty, pidx);
+                            self.ins(&format!("cmp {rd}, {rp}"));
+                        } else {
+                            let (off, _) = self.slots[name];
+                            self.ins(&format!("cmp {rd}, qword [rbp{off}]"));
+                        }
+                    }
+                    other => {
+                        let t = self.alloc_or(Ty::I64, other.span())?;
+                        self.eval(other, t, Ty::I64)?;
+                        let rt = self.rn(Ty::I64, t);
+                        self.ins(&format!("cmp {rd}, {rt}"));
+                        self.free(Ty::I64, t);
+                    }
                 }
+                self.ins(&format!("{jcc} {lbl}"));
+                if let Some(d) = tmp {
+                    self.free(Ty::I64, d);
+                }
+                return Ok(());
             }
         }
+        let d = self.alloc_or(Ty::I64, cond.span())?;
+        self.eval(cond, d, Ty::I64)?;
+        let rd = self.rn(Ty::I64, d);
+        self.ins(&format!("test {rd}, {rd}"));
+        self.ins(&format!("{} {lbl}", if when_true { "jnz" } else { "jz" }));
+        self.free(Ty::I64, d);
+        Ok(())
     }
 
     // ---------- выражения ----------
 
-    fn gen_expr(&mut self, e: &Expr) -> Result<(), CodegenError> {
+    /// Вычислить `e` в уже занятый регистр `dst` (индекс из пула).
+    fn eval(&mut self, e: &Expr, dst: usize, ty: Ty) -> Result<(), CodegenError> {
         match e {
             Expr::Int { value, .. } => {
-                self.ins(&format!("mov rax, {value}"));
-                Ok(())
+                let r = self.rn(ty, dst);
+                self.ins(&format!("mov {r}, {value}"));
             }
             Expr::Float { value, .. } => {
                 let label = self.f64_const(*value);
                 self.comment(&format!("f64 {value}"));
-                self.ins(&format!("vmovsd xmm0, [rel {label}]"));
-                Ok(())
+                let r = self.rn(Ty::F64, dst);
+                self.ins(&format!("vmovsd {r}, [rel {label}]"));
             }
-            Expr::Ident { name, span } => match self.slots.get(name).copied() {
-                Some((off, ty)) => {
-                    self.load_from_slot(off, ty);
-                    Ok(())
+            Expr::Ident { name, span } => {
+                if let Some((pidx, pty)) = self.promoted.get(name).copied() {
+                    if pidx != dst {
+                        let (src, d) = (self.rn(pty, pidx), self.rn(pty, dst));
+                        match cls_of(pty) {
+                            Cls::Int => self.ins(&format!("mov {d}, {src}")),
+                            _ => self.ins(&format!("vmovaps {d}, {src}")),
+                        }
+                    }
+                    return Ok(());
                 }
-                None => Err(CodegenError {
-                    msg: format!("нет слота для `{name}`"),
-                    span: *span,
-                }),
-            },
-            Expr::Call { op, args, span } => self.gen_call(op, args, *span),
+                match self.slots.get(name).copied() {
+                    Some((off, sty)) => self.load_slot(off, sty, dst),
+                    None => {
+                        return Err(CodegenError {
+                            msg: format!("нет слота для `{name}`"),
+                            span: *span,
+                        });
+                    }
+                }
+            }
+            Expr::Call { op, args, span } => return self.eval_op(op, args, *span, dst, ty),
         }
+        Ok(())
     }
 
-    fn gen_call(&mut self, op: &str, args: &[Expr], span: Span) -> Result<(), CodegenError> {
-        if op == "call" {
-            return self.gen_user_call(args, span);
-        }
-
+    fn eval_op(
+        &mut self,
+        op: &str,
+        args: &[Expr],
+        span: Span,
+        dst: usize,
+        ty: Ty,
+    ) -> Result<(), CodegenError> {
         match op {
+            "call" => self.gen_user_call(args, span, dst, ty),
+
             "i64.add" | "i64.sub" | "i64.mul" | "i64.eq" | "i64.ne" | "i64.lt" | "i64.le"
-            | "i64.gt" | "i64.ge" => self.gen_int_op(op, &args[0], &args[1]),
+            | "i64.gt" | "i64.ge" => self.int_bin(op, &args[0], &args[1], dst),
 
             "f64.add" | "f64.sub" | "f64.mul" | "f64.div" => {
-                self.gen_float_op(op, Ty::F64, &args[0], &args[1])
+                self.fp_bin(op, Ty::F64, &args[0], &args[1], dst)
             }
             "f32.add" | "f32.sub" | "f32.mul" | "f32.div" => {
-                self.gen_float_op(op, Ty::F32, &args[0], &args[1])
+                self.fp_bin(op, Ty::F32, &args[0], &args[1], dst)
             }
 
             "i64.to_f64" => {
                 self.comment("(i64.to_f64)");
-                self.gen_expr(&args[0])?;
-                self.ins("vcvtsi2sd xmm0, xmm0, rax");
+                let t = self.alloc_or(Ty::I64, span)?;
+                self.eval(&args[0], t, Ty::I64)?;
+                let (ri, rd) = (self.rn(Ty::I64, t), self.rn(Ty::F64, dst));
+                self.ins(&format!("vcvtsi2sd {rd}, {rd}, {ri}"));
+                self.free(Ty::I64, t);
                 Ok(())
             }
             "i64.to_f32" => {
                 self.comment("(i64.to_f32)");
-                self.gen_expr(&args[0])?;
-                self.ins("vcvtsi2ss xmm0, xmm0, rax");
+                let t = self.alloc_or(Ty::I64, span)?;
+                self.eval(&args[0], t, Ty::I64)?;
+                let (ri, rd) = (self.rn(Ty::I64, t), self.rn(Ty::F32, dst));
+                self.ins(&format!("vcvtsi2ss {rd}, {rd}, {ri}"));
+                self.free(Ty::I64, t);
                 Ok(())
             }
             "f64.to_i64" => {
                 self.comment("(f64.to_i64)");
-                self.gen_expr(&args[0])?;
-                self.ins("vcvttsd2si rax, xmm0");
+                let t = self.alloc_or(Ty::F64, span)?;
+                self.eval(&args[0], t, Ty::F64)?;
+                let (rs, rd) = (self.rn(Ty::F64, t), self.rn(Ty::I64, dst));
+                self.ins(&format!("vcvttsd2si {rd}, {rs}"));
+                self.free(Ty::F64, t);
                 Ok(())
             }
             "f32.to_i64" => {
                 self.comment("(f32.to_i64)");
-                self.gen_expr(&args[0])?;
-                self.ins("vcvttss2si rax, xmm0");
+                let t = self.alloc_or(Ty::F32, span)?;
+                self.eval(&args[0], t, Ty::F32)?;
+                let (rs, rd) = (self.rn(Ty::F32, t), self.rn(Ty::I64, dst));
+                self.ins(&format!("vcvttss2si {rd}, {rs}"));
+                self.free(Ty::F32, t);
                 Ok(())
             }
 
-            "load.i64" | "load.f64" | "load.f32" => self.gen_load(op, &args[0], &args[1]),
+            "load.i64" | "load.f64" | "load.f32" => self.gen_load(op, &args[0], &args[1], dst, ty),
             "store.i64" | "store.f64" | "store.f32" => {
-                self.gen_store(op, &args[0], &args[1], &args[2])
+                self.gen_store(op, &args[0], &args[1], &args[2], span)
             }
 
             "avx.load_ps" | "avx.load_pd" | "sse.load_ps" | "sse.load_epi32" => {
-                self.gen_vec_load(op, &args[0], &args[1])
+                self.gen_vec_load(op, &args[0], &args[1], dst, ty)
             }
             "avx.store_ps" | "avx.store_pd" | "sse.store_ps" | "sse.store_epi32" => {
-                self.gen_vec_store(op, &args[0], &args[1], &args[2])
+                self.gen_vec_store(op, &args[0], &args[1], &args[2], span)
             }
 
             "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.add_pd"
             | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" | "sse.add_ps" | "sse.sub_ps"
             | "sse.mul_ps" | "sse.div_ps" | "sse.add_epi32" | "sse.sub_epi32" | "sse.mul_epi32" => {
-                let ty = sema::builtin_sig(op).map(|s| s.ret).unwrap_or(Ty::Void);
-                self.gen_vec_op(op, ty, &args[0], &args[1])
+                let vty = sema::builtin_sig(op).map(|s| s.ret).unwrap_or(Ty::Void);
+                self.vec_bin(op, vty, &args[0], &args[1], dst)
             }
 
-            "avx.broadcast_ss" => {
-                // На Sandy Bridge легальна ТОЛЬКО форма с источником в памяти:
-                // регистровая форма `vbroadcastss ymm, xmm` появилась в AVX2
-                // и вызывает SIGILL. Проверено на живом Xeon E3-1270.
-                self.comment("(avx.broadcast_ss) — broadcast из памяти");
-                self.gen_expr(&args[0])?;
-                self.ins("sub rsp, 16");
-                self.ins("vmovss [rsp], xmm0");
-                self.ins("vbroadcastss ymm0, dword [rsp]");
-                self.ins("add rsp, 16");
-                Ok(())
-            }
-            "avx.broadcast_sd" => {
-                self.comment("(avx.broadcast_sd) — broadcast из памяти");
-                self.gen_expr(&args[0])?;
-                self.ins("sub rsp, 16");
-                self.ins("vmovsd [rsp], xmm0");
-                self.ins("vbroadcastsd ymm0, qword [rsp]");
-                self.ins("add rsp, 16");
-                Ok(())
-            }
-            "sse.broadcast_ss" => {
-                self.comment("(sse.broadcast_ss) — broadcast из памяти");
-                self.gen_expr(&args[0])?;
-                self.ins("sub rsp, 16");
-                self.ins("vmovss [rsp], xmm0");
-                self.ins("vbroadcastss xmm0, dword [rsp]");
-                self.ins("add rsp, 16");
-                Ok(())
+            "avx.broadcast_ss" | "avx.broadcast_sd" | "sse.broadcast_ss" => {
+                self.gen_broadcast(op, &args[0], dst, ty)
             }
             "sse.broadcast_epi32" => {
                 self.comment("(sse.broadcast_epi32)");
-                self.gen_expr(&args[0])?;
-                self.ins("vmovd xmm0, eax");
-                self.ins("vpshufd xmm0, xmm0, 0");
+                let t = self.alloc_or(Ty::I64, span)?;
+                self.eval(&args[0], t, Ty::I64)?;
+                let (ri32, rd) = (INT_POOL32[t].to_string(), self.rn(Ty::Vec4i, dst));
+                self.ins(&format!("vmovd {rd}, {ri32}"));
+                self.ins(&format!("vpshufd {rd}, {rd}, 0"));
+                self.free(Ty::I64, t);
                 Ok(())
             }
 
             "alloc_aligned" => {
-                let (
-                    Expr::Int {
-                        value: size,
-                        span: sspan,
-                    },
-                    Expr::Int { value: align, .. },
-                ) = (&args[0], &args[1])
-                else {
-                    return Err(CodegenError {
-                        msg: "`alloc_aligned` принимает только целые константы".into(),
-                        span,
-                    });
-                };
-                let size = *size as usize;
-                let align = *align as usize;
-                if size == 0 || align == 0 || align & (align - 1) != 0 {
-                    return Err(CodegenError {
-                        msg: "`alloc_aligned`: размер > 0, выравнивание — степень двойки".into(),
-                        span: *sspan,
-                    });
-                }
-                self.buf_id += 1;
-                let label = format!("buf_{}", self.buf_id);
-                self.comment(&format!("(alloc_aligned {size} {align}) -> {label}"));
-                self.buffers.push((label.clone(), size, align));
-                self.ins(&format!("lea rax, [rel {label}]"));
+                let label = self.new_buffer(args, span)?;
+                let rd = self.rn(Ty::Ptr, dst);
+                self.comment(&format!("(alloc_aligned) -> {label}"));
+                self.ins(&format!("lea {rd}, [rel {label}]"));
                 Ok(())
             }
 
             "sys.exit" => {
                 self.comment("(sys.exit code) -> syscall 60");
-                self.gen_expr(&args[0])?;
-                self.ins("mov rdi, rax");
+                let t = self.alloc_or(Ty::I64, span)?;
+                self.eval(&args[0], t, Ty::I64)?;
+                let rt = self.rn(Ty::I64, t);
+                if rt != "rdi" {
+                    self.ins(&format!("mov rdi, {rt}"));
+                }
                 self.ins("mov eax, 60");
                 self.ins("syscall");
+                self.free(Ty::I64, t);
                 Ok(())
             }
 
@@ -639,81 +1070,195 @@ impl Codegen {
         }
     }
 
-    fn gen_int_op(&mut self, op: &str, lhs: &Expr, rhs: &Expr) -> Result<(), CodegenError> {
+    fn setcc(&mut self, op: &str, dst: usize) {
+        let cc = match op {
+            "i64.eq" => "sete",
+            "i64.ne" => "setne",
+            "i64.lt" => "setl",
+            "i64.le" => "setle",
+            "i64.gt" => "setg",
+            "i64.ge" => "setge",
+            _ => unreachable!(),
+        };
+        let (r8, r64) = (INT_POOL8[dst], INT_POOL[dst]);
+        self.ins(&format!("{cc} {r8}"));
+        self.ins(&format!("movzx {r64}, {r8}"));
+    }
+
+    fn int_bin(
+        &mut self,
+        op: &str,
+        lhs: &Expr,
+        rhs: &Expr,
+        dst: usize,
+    ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ...)"));
-        self.gen_expr(lhs)?;
-        self.spill(Ty::I64);
-        self.gen_expr(rhs)?;
-        self.restore(Ty::I64, "rcx");
-        match op {
-            "i64.add" => {
-                self.ins("add rcx, rax");
-                self.ins("mov rax, rcx");
+        let is_cmp = matches!(
+            op,
+            "i64.eq" | "i64.ne" | "i64.lt" | "i64.le" | "i64.gt" | "i64.ge"
+        );
+        let arith = match op {
+            "i64.add" => "add",
+            "i64.sub" => "sub",
+            _ => "",
+        };
+
+        // 1. Правый операнд — константа: второй регистр не нужен.
+        if let Expr::Int { value, .. } = rhs {
+            self.eval(lhs, dst, Ty::I64)?;
+            let rd = self.rn(Ty::I64, dst);
+            if is_cmp {
+                self.ins(&format!("cmp {rd}, {value}"));
+                self.setcc(op, dst);
+            } else if op == "i64.mul" {
+                self.ins(&format!("imul {rd}, {rd}, {value}"));
+            } else {
+                self.ins(&format!("{arith} {rd}, {value}"));
             }
-            "i64.sub" => {
-                self.ins("sub rcx, rax");
-                self.ins("mov rax, rcx");
+            return Ok(());
+        }
+
+        // 3. Правый операнд — загрузка через промотированный указатель.
+        if let Some(m) = self.mem_of(rhs) {
+            self.eval(lhs, dst, Ty::I64)?;
+            let rd = self.rn(Ty::I64, dst);
+            if is_cmp {
+                self.ins(&format!("cmp {rd}, {m}"));
+                self.setcc(op, dst);
+            } else if op == "i64.mul" {
+                self.ins(&format!("imul {rd}, {m}"));
+            } else {
+                self.ins(&format!("{arith} {rd}, {m}"));
             }
-            "i64.mul" => {
-                self.ins("imul rcx, rax");
-                self.ins("mov rax, rcx");
+            return Ok(());
+        }
+
+        // 4. Правый операнд — переменная: регистр (промоция) или слот кадра.
+        if let Expr::Ident { name, .. } = rhs {
+            let promoted = self.promoted.get(name).copied();
+            let off = self.slots[name].0;
+            self.eval(lhs, dst, Ty::I64)?;
+            let rd = self.rn(Ty::I64, dst);
+            let src = match promoted {
+                Some((pidx, pty)) => self.rn(pty, pidx),
+                None => format!("qword [rbp{off}]"),
+            };
+            if is_cmp {
+                self.ins(&format!("cmp {rd}, {src}"));
+                self.setcc(op, dst);
+            } else if op == "i64.mul" {
+                self.ins(&format!("imul {rd}, {src}"));
+            } else {
+                self.ins(&format!("{arith} {rd}, {src}"));
             }
-            _ => {
-                self.ins("cmp rcx, rax");
-                let set = match op {
-                    "i64.eq" => "sete",
-                    "i64.ne" => "setne",
-                    "i64.lt" => "setl",
-                    "i64.le" => "setle",
-                    "i64.gt" => "setg",
-                    "i64.ge" => "setge",
-                    _ => unreachable!(),
-                };
-                self.ins(&format!("{set} al"));
-                self.ins("movzx rax, al");
+            return Ok(());
+        }
+
+        // 3. Общий случай: два регистра.
+        self.eval(lhs, dst, Ty::I64)?;
+        match self.alloc(Ty::I64) {
+            Some(t) => {
+                self.eval(rhs, t, Ty::I64)?;
+                let (rd, rt) = (self.rn(Ty::I64, dst), self.rn(Ty::I64, t));
+                if is_cmp {
+                    self.ins(&format!("cmp {rd}, {rt}"));
+                    self.setcc(op, dst);
+                } else if op == "i64.mul" {
+                    self.ins(&format!("imul {rd}, {rt}"));
+                } else {
+                    self.ins(&format!("{arith} {rd}, {rt}"));
+                }
+                self.free(Ty::I64, t);
+            }
+            None => {
+                // Пул исчерпан: левый операнд — на стек, правый — в dst.
+                self.spill_reg(Ty::I64, dst);
+                self.eval(rhs, dst, Ty::I64)?;
+                let rd = self.rn(Ty::I64, dst);
+                if is_cmp {
+                    self.ins(&format!("cmp qword [rsp], {rd}"));
+                    self.setcc(op, dst);
+                } else if op == "i64.mul" {
+                    self.ins(&format!("imul {rd}, qword [rsp]"));
+                } else if op == "i64.add" {
+                    self.ins(&format!("add {rd}, qword [rsp]"));
+                } else {
+                    // lhs - rhs = -(rhs - lhs)
+                    self.ins(&format!("neg {rd}"));
+                    self.ins(&format!("add {rd}, qword [rsp]"));
+                }
+                self.drop_spill(Ty::I64);
             }
         }
         Ok(())
     }
 
-    fn gen_float_op(
+    fn fp_bin(
         &mut self,
         op: &str,
         ty: Ty,
         lhs: &Expr,
         rhs: &Expr,
+        dst: usize,
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ...)"));
-        self.gen_expr(lhs)?;
-        self.spill(ty);
-        self.gen_expr(rhs)?;
-        self.restore(ty, "xmm1");
-        let suffix = if ty == Ty::F32 { "ss" } else { "sd" };
-        let base = match op.split('.').nth(1).unwrap_or("") {
-            "add" => "add",
-            "sub" => "sub",
-            "mul" => "mul",
-            "div" => "div",
-            _ => {
+        let sfx = if ty == Ty::F32 { "ss" } else { "sd" };
+        let mnem = match op.split('.').nth(1).unwrap_or("") {
+            "add" => format!("vadd{sfx}"),
+            "sub" => format!("vsub{sfx}"),
+            "mul" => format!("vmul{sfx}"),
+            "div" => format!("vdiv{sfx}"),
+            other => {
                 return Err(CodegenError {
-                    msg: format!("неизвестная вещественная операция `{op}`"),
+                    msg: format!("неизвестная вещественная операция `{other}`"),
                     span: Span::default(),
                 });
             }
         };
-        self.ins(&format!("v{base}{suffix} xmm0, xmm1, xmm0"));
+
+        self.eval(lhs, dst, ty)?;
+        let rd = self.rn(ty, dst);
+
+        if let Expr::Ident { name, .. } = rhs {
+            let src = match self.promoted.get(name).copied() {
+                Some((pidx, pty)) => self.rn(pty, pidx),
+                None => format!("[rbp{}]", self.slots[name].0),
+            };
+            self.ins(&format!("{mnem} {rd}, {rd}, {src}"));
+            return Ok(());
+        }
+
+        if let Some(m) = self.mem_of(rhs) {
+            self.ins(&format!("{mnem} {rd}, {rd}, {m}"));
+            return Ok(());
+        }
+
+        match self.alloc(ty) {
+            Some(t) => {
+                self.eval(rhs, t, ty)?;
+                let rt = self.rn(ty, t);
+                self.ins(&format!("{mnem} {rd}, {rd}, {rt}"));
+                self.free(ty, t);
+            }
+            None => {
+                self.spill_reg(ty, dst);
+                self.eval(rhs, dst, ty)?;
+                self.ins(&format!("{mnem} {rd}, [rsp], {rd}"));
+                self.drop_spill(ty);
+            }
+        }
         Ok(())
     }
 
-    fn gen_vec_op(&mut self, op: &str, ty: Ty, lhs: &Expr, rhs: &Expr) -> Result<(), CodegenError> {
+    fn vec_bin(
+        &mut self,
+        op: &str,
+        ty: Ty,
+        lhs: &Expr,
+        rhs: &Expr,
+        dst: usize,
+    ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ...)"));
-        self.gen_expr(lhs)?;
-        self.spill(ty);
-        self.gen_expr(rhs)?;
-        let dst = if ty.is_ymm() { "ymm0" } else { "xmm0" };
-        let src = if ty.is_ymm() { "ymm1" } else { "xmm1" };
-        self.restore(ty, src);
-
         let mnem = if ty == Ty::Vec4i {
             match op.split('.').nth(1).unwrap_or("") {
                 "add_epi32" => "vpaddd",
@@ -744,30 +1289,247 @@ impl Codegen {
                 }
             }
         };
-        self.ins(&format!("{mnem} {dst}, {src}, {dst}"));
+
+        self.eval(lhs, dst, ty)?;
+        let rd = self.rn(ty, dst);
+
+        if let Expr::Ident { name, .. } = rhs {
+            let src = match self.promoted.get(name).copied() {
+                Some((pidx, pty)) => self.rn(pty, pidx),
+                None => format!("[rbp{}]", self.slots[name].0),
+            };
+            self.ins(&format!("{mnem} {rd}, {rd}, {src}"));
+            return Ok(());
+        }
+
+        if let Some(m) = self.mem_of(rhs) {
+            self.ins(&format!("{mnem} {rd}, {rd}, {m}"));
+            return Ok(());
+        }
+
+        match self.alloc(ty) {
+            Some(t) => {
+                self.eval(rhs, t, ty)?;
+                let rt = self.rn(ty, t);
+                self.ins(&format!("{mnem} {rd}, {rd}, {rt}"));
+                self.free(ty, t);
+            }
+            None => {
+                self.spill_reg(ty, dst);
+                self.eval(rhs, dst, ty)?;
+                self.ins(&format!("{mnem} {rd}, [rsp], {rd}"));
+                self.drop_spill(ty);
+            }
+        }
         Ok(())
     }
 
-    /// Достаёт адрес `ptr + off` в `rcx`. Значение `rax` при этом теряется.
-    fn gen_addr(&mut self, ptr: &Expr, off: &Expr) -> Result<(), CodegenError> {
-        self.gen_expr(ptr)?;
-        self.spill(Ty::Ptr);
-        self.gen_expr(off)?;
-        self.restore(Ty::Ptr, "rcx");
-        self.ins("add rcx, rax");
-        Ok(())
-    }
-
-    fn gen_load(&mut self, op: &str, ptr: &Expr, off: &Expr) -> Result<(), CodegenError> {
-        self.comment(&format!("({op} ptr off)"));
-        self.gen_addr(ptr, off)?;
-        let m = match op {
-            "load.i64" => "mov rax, [rcx]",
-            "load.f64" => "vmovsd xmm0, [rcx]",
-            "load.f32" => "vmovss xmm0, [rcx]",
-            _ => unreachable!(),
+    /// Операнд памяти для «чистой» загрузки через промотированный указатель
+    /// (`p` уже в регистре). Для переменной в слоте так делать нельзя: слот
+    /// хранит сам адрес, и `[rbp-8+rax]` указывал бы в кадр, а не в буфер.
+    fn mem_of(&self, e: &Expr) -> Option<String> {
+        let Expr::Call { op, args, .. } = e else {
+            return None;
         };
-        self.ins(m);
+        if args.len() != 2 {
+            return None;
+        }
+        if !matches!(
+            op.as_str(),
+            "load.i64"
+                | "load.f64"
+                | "load.f32"
+                | "avx.load_ps"
+                | "avx.load_pd"
+                | "sse.load_ps"
+                | "sse.load_epi32"
+        ) {
+            return None;
+        }
+        let Expr::Ident { name, .. } = &args[0] else {
+            return None;
+        };
+        let (pidx, pty) = self.promoted.get(name).copied()?;
+        if cls_of(pty) != Cls::Int {
+            return None;
+        }
+        let suffix = match &args[1] {
+            Expr::Int { value: 0, .. } => String::new(),
+            Expr::Int { value, .. } => {
+                if *value < 0 {
+                    format!("{value}")
+                } else {
+                    format!("+{value}")
+                }
+            }
+            Expr::Ident { name, .. } => match self.promoted.get(name).copied() {
+                Some((iidx, ity)) if cls_of(ity) == Cls::Int => format!("+{}", INT_POOL[iidx]),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(format!("[{}{suffix}]", INT_POOL[pidx]))
+    }
+
+    fn gen_broadcast(
+        &mut self,
+        op: &str,
+        arg: &Expr,
+        dst: usize,
+        ty: Ty,
+    ) -> Result<(), CodegenError> {
+        let (mnem, src_ty, elem) = match op {
+            "avx.broadcast_ss" => ("vbroadcastss", Ty::F32, "dword"),
+            "avx.broadcast_sd" => ("vbroadcastsd", Ty::F64, "qword"),
+            _ => ("vbroadcastss", Ty::F32, "dword"),
+        };
+        // На Sandy Bridge легальна ТОЛЬКО форма с источником в памяти:
+        // регистровая форма `vbroadcastss ymm, xmm` появилась в AVX2
+        // и вызывает SIGILL. Проверено на живом Xeon E3-1270.
+        self.comment(&format!("({op}) — broadcast из памяти"));
+        let rd = self.rn(ty, dst);
+        if let Expr::Ident { name, .. } = arg {
+            let (off, _) = self.slots[name];
+            self.ins(&format!("{mnem} {rd}, {elem} [rbp{off}]"));
+            return Ok(());
+        }
+        let t = self.alloc_or(src_ty, arg.span())?;
+        self.eval(arg, t, src_ty)?;
+        let rt = self.rn(src_ty, t);
+        self.ins("sub rsp, 16");
+        let m = if src_ty == Ty::F32 {
+            "vmovss"
+        } else {
+            "vmovsd"
+        };
+        self.ins(&format!("{m} [rsp], {rt}"));
+        self.ins(&format!("{mnem} {rd}, {elem} [rsp]"));
+        self.ins("add rsp, 16");
+        self.free(src_ty, t);
+        Ok(())
+    }
+
+    /// Операнд памяти для `ptr + off`: `[rcx]`, `[rcx+rax]`, `[rcx-16]`.
+    /// Указатель из слота подгружается в скретч-регистр (слот хранит сам
+    /// адрес, поэтому в base+index его подставлять нельзя).
+    /// Возвращает операнд и временный регистр, который надо освободить.
+    fn addr_operand(
+        &mut self,
+        ptr: &Expr,
+        off: &Expr,
+    ) -> Result<(String, Option<usize>), CodegenError> {
+        let (base, tmp) = match ptr {
+            Expr::Ident { name, .. } => match self.promoted.get(name).copied() {
+                Some((pidx, pty)) if cls_of(pty) == Cls::Int => (INT_POOL[pidx].to_string(), None),
+                _ => {
+                    let t = self.alloc_or(Ty::Ptr, ptr.span())?;
+                    let (slot, _) = self.slots[name];
+                    self.ins(&format!("mov {}, [rbp{slot}]", INT_POOL[t]));
+                    (INT_POOL[t].to_string(), Some(t))
+                }
+            },
+            _ => {
+                let t = self.alloc_or(Ty::Ptr, ptr.span())?;
+                self.gen_ptr_into(ptr, t)?;
+                (INT_POOL[t].to_string(), Some(t))
+            }
+        };
+
+        let suffix = match off {
+            Expr::Int { value: 0, .. } => String::new(),
+            Expr::Int { value, .. } => {
+                if *value < 0 {
+                    format!("{value}")
+                } else {
+                    format!("+{value}")
+                }
+            }
+            Expr::Ident { name, .. } => match self.promoted.get(name).copied() {
+                Some((pidx, pty)) if cls_of(pty) == Cls::Int => format!("+{}", INT_POOL[pidx]),
+                _ => {
+                    let t = self.alloc_or(Ty::I64, off.span())?;
+                    self.eval(off, t, Ty::I64)?;
+                    self.ins(&format!("add {base}, {}", INT_POOL[t]));
+                    self.free(Ty::I64, t);
+                    String::new()
+                }
+            },
+            _ => {
+                let t = self.alloc_or(Ty::I64, off.span())?;
+                self.eval(off, t, Ty::I64)?;
+                self.ins(&format!("add {base}, {}", INT_POOL[t]));
+                self.free(Ty::I64, t);
+                String::new()
+            }
+        };
+        Ok((format!("[{base}{suffix}]"), tmp))
+    }
+
+    /// Значение-указатель в регистре `dst` (для `alloc_aligned` — сразу `lea`).
+    fn gen_ptr_into(&mut self, ptr: &Expr, dst: usize) -> Result<(), CodegenError> {
+        match ptr {
+            Expr::Call {
+                op,
+                args,
+                span: bspan,
+            } if op == "alloc_aligned" => {
+                let label = self.new_buffer(args, *bspan)?;
+                self.comment(&format!("(alloc_aligned) -> {label}"));
+                self.ins(&format!("lea {}, [rel {label}]", INT_POOL[dst]));
+                Ok(())
+            }
+            _ => self.eval(ptr, dst, Ty::Ptr),
+        }
+    }
+
+    fn new_buffer(&mut self, args: &[Expr], span: Span) -> Result<String, CodegenError> {
+        let (
+            Expr::Int {
+                value: size,
+                span: sspan,
+            },
+            Expr::Int { value: align, .. },
+        ) = (&args[0], &args[1])
+        else {
+            return Err(CodegenError {
+                msg: "`alloc_aligned` принимает только целые константы".into(),
+                span,
+            });
+        };
+        let size = *size as usize;
+        let align = *align as usize;
+        if size == 0 || align == 0 || align & (align - 1) != 0 || size < align {
+            return Err(CodegenError {
+                msg: "`alloc_aligned`: размер > 0, выравнивание — степень двойки, размер ≥ выравнивания".into(),
+                span: *sspan,
+            });
+        }
+        self.buf_id += 1;
+        let label = format!("buf_{}", self.buf_id);
+        self.buffers.push((label.clone(), size, align));
+        Ok(label)
+    }
+
+    fn gen_load(
+        &mut self,
+        op: &str,
+        ptr: &Expr,
+        off: &Expr,
+        dst: usize,
+        ty: Ty,
+    ) -> Result<(), CodegenError> {
+        self.comment(&format!("({op} ptr off)"));
+        let (m, tmp) = self.addr_operand(ptr, off)?;
+        let rd = self.rn(ty, dst);
+        match op {
+            "load.i64" => self.ins(&format!("mov {rd}, {m}")),
+            "load.f64" => self.ins(&format!("vmovsd {rd}, {m}")),
+            "load.f32" => self.ins(&format!("vmovss {rd}, {m}")),
+            _ => unreachable!(),
+        }
+        if let Some(t) = tmp {
+            self.free(Ty::Ptr, t);
+        }
         Ok(())
     }
 
@@ -777,37 +1539,47 @@ impl Codegen {
         ptr: &Expr,
         off: &Expr,
         val: &Expr,
+        span: Span,
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off value)"));
         let vty = self.ty_of(val);
-        self.gen_expr(val)?;
-        self.spill(vty);
-        self.gen_addr(ptr, off)?;
-        // Адрес в rcx; значение возвращаем из стека в его регистр.
-        match cls_of(vty) {
-            Cls::Int => self.restore(vty, "rax"),
-            _ => self.restore(vty, "xmm0"),
-        }
-        let m = match op {
-            "store.i64" => "mov [rcx], rax",
-            "store.f64" => "vmovsd [rcx], xmm0",
-            "store.f32" => "vmovss [rcx], xmm0",
+        let v = self.alloc_or(vty, span)?;
+        self.eval(val, v, vty)?;
+        let (m, tmp) = self.addr_operand(ptr, off)?;
+        let rv = self.rn(vty, v);
+        match op {
+            "store.i64" => self.ins(&format!("mov {m}, {rv}")),
+            "store.f64" => self.ins(&format!("vmovsd {m}, {rv}")),
+            "store.f32" => self.ins(&format!("vmovss {m}, {rv}")),
             _ => unreachable!(),
-        };
-        self.ins(m);
+        }
+        if let Some(t) = tmp {
+            self.free(Ty::Ptr, t);
+        }
+        self.free(vty, v);
         Ok(())
     }
 
-    fn gen_vec_load(&mut self, op: &str, ptr: &Expr, off: &Expr) -> Result<(), CodegenError> {
+    fn gen_vec_load(
+        &mut self,
+        op: &str,
+        ptr: &Expr,
+        off: &Expr,
+        dst: usize,
+        ty: Ty,
+    ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off)"));
-        self.gen_addr(ptr, off)?;
-        let m = match op {
-            "avx.load_ps" | "avx.load_pd" => "vmovups ymm0, [rcx]",
-            "sse.load_ps" => "vmovups xmm0, [rcx]",
-            "sse.load_epi32" => "vmovdqu xmm0, [rcx]",
+        let (m, tmp) = self.addr_operand(ptr, off)?;
+        let rd = self.rn(ty, dst);
+        match op {
+            "avx.load_ps" | "avx.load_pd" => self.ins(&format!("vmovups {rd}, {m}")),
+            "sse.load_ps" => self.ins(&format!("vmovups {rd}, {m}")),
+            "sse.load_epi32" => self.ins(&format!("vmovdqu {rd}, {m}")),
             _ => unreachable!(),
-        };
-        self.ins(m);
+        }
+        if let Some(t) = tmp {
+            self.free(Ty::Ptr, t);
+        }
         Ok(())
     }
 
@@ -817,25 +1589,34 @@ impl Codegen {
         ptr: &Expr,
         off: &Expr,
         val: &Expr,
+        span: Span,
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off value)"));
         let vty = self.ty_of(val);
-        self.gen_expr(val)?;
-        self.spill(vty);
-        self.gen_addr(ptr, off)?;
-        let reg = if vty.is_ymm() { "ymm0" } else { "xmm0" };
-        self.restore(vty, reg);
-        let m = match op {
-            "avx.store_ps" | "avx.store_pd" => "vmovups [rcx], ymm0",
-            "sse.store_ps" => "vmovups [rcx], xmm0",
-            "sse.store_epi32" => "vmovdqu [rcx], xmm0",
+        let v = self.alloc_or(vty, span)?;
+        self.eval(val, v, vty)?;
+        let (m, tmp) = self.addr_operand(ptr, off)?;
+        let rv = self.rn(vty, v);
+        match op {
+            "avx.store_ps" | "avx.store_pd" => self.ins(&format!("vmovups {m}, {rv}")),
+            "sse.store_ps" => self.ins(&format!("vmovups {m}, {rv}")),
+            "sse.store_epi32" => self.ins(&format!("vmovdqu {m}, {rv}")),
             _ => unreachable!(),
-        };
-        self.ins(m);
+        }
+        if let Some(t) = tmp {
+            self.free(Ty::Ptr, t);
+        }
+        self.free(vty, v);
         Ok(())
     }
 
-    fn gen_user_call(&mut self, args: &[Expr], span: Span) -> Result<(), CodegenError> {
+    fn gen_user_call(
+        &mut self,
+        args: &[Expr],
+        span: Span,
+        dst: usize,
+        rty: Ty,
+    ) -> Result<(), CodegenError> {
         let Some(Expr::Ident { name, .. }) = args.first() else {
             return Err(CodegenError {
                 msg: "первый аргумент `call` должен быть именем функции".into(),
@@ -852,20 +1633,22 @@ impl Codegen {
         self.comment(&format!("(call {name} ...)"));
         let given = &args[1..];
 
-        // 1. Вычисляем и складываем аргументы в стек в порядке объявления.
+        // 1. Вычисляем аргументы и складываем их в стек в порядке объявления.
         let mut tys = Vec::with_capacity(given.len());
         for (arg, pty) in given.iter().zip(params.iter()) {
             let _ = pty;
             let t = self.ty_of(arg);
-            self.gen_expr(arg)?;
-            self.spill(t);
+            let r = self.alloc_or(t, arg.span())?;
+            self.eval(arg, r, t)?;
+            self.spill_reg(t, r);
+            self.free(t, r);
             tys.push(t);
         }
 
         // 2. Раздаём регистры по System V ABI: целые и векторные — независимо.
         let mut ints = 0usize;
         let mut vecs = 0usize;
-        let mut dst = Vec::with_capacity(tys.len());
+        let mut dsts = Vec::with_capacity(tys.len());
         for t in &tys {
             match cls_of(*t) {
                 Cls::Int => {
@@ -875,7 +1658,7 @@ impl Codegen {
                             span,
                         });
                     }
-                    dst.push(ARG_REGS[ints].to_string());
+                    dsts.push(ARG_REGS[ints].to_string());
                     ints += 1;
                 }
                 Cls::Float | Cls::Vec => {
@@ -886,7 +1669,7 @@ impl Codegen {
                         });
                     }
                     let base = if t.is_ymm() { "ymm" } else { "xmm" };
-                    dst.push(format!("{base}{vecs}"));
+                    dsts.push(format!("{base}{vecs}"));
                     vecs += 1;
                 }
             }
@@ -895,11 +1678,31 @@ impl Codegen {
         // 3. Снимаем со стека в обратном порядке.
         for i in (0..tys.len()).rev() {
             let t = tys[i];
-            let d = dst[i].clone();
-            self.restore(t, &d);
+            let d = dsts[i].clone();
+            self.restore_named(t, &d);
         }
 
-        // 4. Выравниваем rsp по 16 байт перед call (System V AMD64 ABI).
+        // 4. Живые значения пула callee не пощадит — сохраняем их.
+        //    `dst` жив до вызова только формально: его перезапишет результат.
+        let mut saved: Vec<(Ty, usize)> = Vec::new();
+        let is_int_res = cls_of(rty) == Cls::Int && rty != Ty::Void;
+        for i in 0..self.int_next {
+            if is_int_res && i == dst {
+                continue;
+            }
+            saved.push((self.int_ty[i], i));
+        }
+        for i in 0..self.vec_next {
+            if !is_int_res && rty != Ty::Void && i == dst {
+                continue;
+            }
+            saved.push((self.vec_ty[i], i));
+        }
+        for (t, i) in &saved {
+            self.spill_reg(*t, *i);
+        }
+
+        // 5. Выравниваем rsp по 16 байт перед call (System V AMD64 ABI).
         let pad = (16 - self.depth % 16) % 16;
         if pad > 0 {
             self.ins(&format!("sub rsp, {pad}"));
@@ -909,6 +1712,25 @@ impl Codegen {
         if pad > 0 {
             self.ins(&format!("add rsp, {pad}"));
             self.depth -= pad;
+        }
+
+        // 6. Результат — в rax/xmm0/ymm0 по ABI; при необходимости переносим.
+        if rty != Ty::Void {
+            if cls_of(rty) == Cls::Int || rty == Ty::Void {
+                if dst != 0 {
+                    let (src, d) = (self.rn(rty, 0), self.rn(rty, dst));
+                    self.ins(&format!("mov {d}, {src}"));
+                }
+            } else if dst != 0 {
+                let (src, d) = (self.rn(rty, 0), self.rn(rty, dst));
+                self.ins(&format!("vmovaps {d}, {src}"));
+            }
+        }
+
+        // 7. Возвращаем сохранённые живые значения.
+        for (t, i) in saved.iter().rev() {
+            let r = self.rn(*t, *i);
+            self.restore_named(*t, &r);
         }
         Ok(())
     }
