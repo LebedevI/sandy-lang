@@ -263,6 +263,26 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
                 span: f.span,
             });
         }
+        if f.name == "_start" {
+            if !f.params.is_empty() {
+                errs.push(SemaError {
+                    msg: "`_start` не может иметь параметров: ядро передаёт argc/argv в стеке \
+                          и никаких регистров не заполняет"
+                        .into(),
+                    span: f.span,
+                });
+            }
+            if f.ret != Ty::Void {
+                errs.push(SemaError {
+                    msg: format!(
+                        "`_start` обязан возвращать `void`, а не `{}`: код возврата задаётся \
+                         только `(sys.exit ...)`, иначе ядро получает мусор в rax",
+                        f.ret
+                    ),
+                    span: f.span,
+                });
+            }
+        }
         if f.name.starts_with("__inl_") {
             errs.push(SemaError {
                 msg: "имена, начинающиеся с `__inl_`, зарезервированы за встраиванием функций"
@@ -528,6 +548,20 @@ impl<'a> FnCtx<'a> {
                 *nspan,
             );
         }
+        if callee.inline {
+            // Тело inline-функции встраивается в места вызова, а сама функция
+            // удаляется из программы (inline::run), поэтому символа `name` в
+            // объектном файле нет. `thread.spawn` берёт адрес воркера
+            // (`lea rax, [rel name]`), и nasm падал бы с «symbol not defined» —
+            // диагностика должна быть на этапе анализа, а не ассемблера.
+            self.error(
+                format!(
+                    "воркер `{name}` не может быть `inline fn`: тело такой функции \
+                     встраивается в место вызова, и адреса `{name}` в бинарнике нет"
+                ),
+                *nspan,
+            );
+        }
         if args.len() != 3 {
             self.error(
                 format!(
@@ -707,6 +741,12 @@ impl<'a> FnCtx<'a> {
     }
 }
 
+/// Класс параметра по System V AMD64: целочисленный (регистры общего
+/// назначения) или векторный/плавающий (xmm/ymm). Пулы независимы.
+fn abi_is_int(ty: Ty) -> bool {
+    matches!(ty, Ty::I64 | Ty::U64 | Ty::Ptr)
+}
+
 fn check_fn(f: &FnDef, table: &BTreeMap<&str, &FnDef>, all_errs: &mut Vec<SemaError>) {
     let mut ctx = FnCtx {
         fname: &f.name,
@@ -725,6 +765,34 @@ fn check_fn(f: &FnDef, table: &BTreeMap<&str, &FnDef>, all_errs: &mut Vec<SemaEr
             );
         }
         ctx.declare(&p.name, p.ty, p.span);
+    }
+
+    // System V AMD64: 6 целочисленных регистров и 8 XMM. Кодоген раздаёт
+    // аргументы именно по этим пулам, а пролог молча пропускает параметры
+    // сверх лимита (слот остаётся неинициализированным), поэтому проверка
+    // обязана стоять здесь — на объявлении функции, а не только на вызове.
+    let ints = f.params.iter().filter(|p| abi_is_int(p.ty)).count();
+    let vecs = f.params.len() - ints;
+    if ints > 6 {
+        ctx.error(
+            format!(
+                "у функции `{}` {ints} целочисленных параметров, а System V AMD64 передаёт \
+                 только 6 (rdi, rsi, rdx, rcx, r8, r9): передавай базовый указатель и считай \
+                 остальные адреса через `ptr.add`",
+                f.name
+            ),
+            f.span,
+        );
+    }
+    if vecs > 8 {
+        ctx.error(
+            format!(
+                "у функции `{}` {vecs} векторных/плавающих параметров, а System V AMD64 \
+                 передаёт только 8 (xmm0–xmm7)",
+                f.name
+            ),
+            f.span,
+        );
     }
 
     if f.body.is_empty() {

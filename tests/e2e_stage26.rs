@@ -35,11 +35,8 @@ fn compile(name: &str, src: &str, extra: &[&str]) -> PathBuf {
 fn build_synth(name: &str, extra: &[&str]) -> (PathBuf, PathBuf) {
     let dir = workdir(name);
     let src = dir.join("synth.sl");
-    std::fs::copy(
-        Path::new(PROJ).join("projects/synth/synth.sl"),
-        &src,
-    )
-    .expect("нет projects/synth/synth.sl");
+    std::fs::copy(Path::new(PROJ).join("projects/synth/synth.sl"), &src)
+        .expect("нет projects/synth/synth.sl");
     let exe = dir.join("synth");
     let out = Command::new(BIN)
         .current_dir(&dir)
@@ -153,7 +150,10 @@ fn audio_is_not_silent_and_not_clipped() {
         r += i16_at(pcm, n * 4 + 2).abs();
     }
     let ratio = l / r;
-    assert!(ratio > 0.9 && ratio < 1.1, "каналы несбалансированы: {ratio}");
+    assert!(
+        ratio > 0.9 && ratio < 1.1,
+        "каналы несбалансированы: {ratio}"
+    );
     assert!((l - r).abs() > 1.0, "каналы идентичны — нет стерео");
 }
 

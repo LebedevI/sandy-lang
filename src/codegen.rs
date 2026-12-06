@@ -47,6 +47,13 @@ fn cls_of(t: Ty) -> Cls {
     }
 }
 
+/// Атомарная операция над 8 байтами: адрес обязан быть кратен 8, иначе
+/// `mov` перестаёт быть атомарным (доступ через границу кэш-линии), а
+/// `lock`-операция превращается в split lock.
+fn is_atomic(op: &str) -> bool {
+    matches!(op, "atomic.load_i64" | "atomic.store_i64")
+}
+
 fn align_up(v: usize, a: usize) -> usize {
     v.div_ceil(a) * a
 }
@@ -86,10 +93,14 @@ const VEC_POOL: usize = 16;
 /// Рантайм: печать знакового i64 с переводом строки (значение в rdi).
 /// Только caller-saved регистры, поэтому хелперу нечего сохранять.
 /// Рантайм проверки границ (`--bounds-check`): `__rt_check_bounds` получает
-/// эффективный адрес в `rdi` и размер доступа в `rsi`, ищет буфер в таблице
-/// `__rt_bufs` (пары «адрес, размер» из `alloc_aligned`) и, если диапазон
-/// `[addr, addr+bytes)` не лежит целиком ни в одном буфере, печатает в stderr
-/// `[sandyc] PANIC: memory out-of-bounds access` и делает `exit(101)`.
+/// эффективный адрес в `rdi` и размер доступа в `rsi` и ищет диапазон
+/// `[addr, addr+bytes)` в двух таблицах: статической `__rt_bufs` (пары
+/// «адрес, размер» из `alloc_aligned`, строковых литералов и окна argv) и
+/// динамической `__rt_mmap_tbl`, которую заполняет `sys.mmap` и чистит
+/// `sys.munmap`. Разделение принципиально: слот «на вызов в исходнике»
+/// терял первое отображение при повторном `mmap` в цикле (ложный PANIC) и
+/// продолжал считать снятое отображение валидным (пропущенный use-after-unmap).
+/// Нарушение — `[sandyc] PANIC: memory out-of-bounds access` в stderr и exit 101.
 ///
 /// Хелпер сохраняет ВСЕ регистры, которые трогает (rdi/rsi — аргументы, rax,
 /// rcx, rdx, r8–r11 — рабочие), поэтому вызывающая функция продолжает работать
@@ -117,7 +128,7 @@ __rt_check_bounds:
     xor ecx, ecx                ; байтовое смещение в таблице (масштаб 16 не кодируется)
 .next:
     cmp rcx, __rt_nbufs * 16
-    jae .oob
+    jae .dyn
     mov rax, [r9 + rcx]         ; base
     mov rdx, [r9 + rcx + 8]     ; size
     cmp rdi, rax
@@ -128,6 +139,37 @@ __rt_check_bounds:
 .advance:
     add rcx, 16
     jmp .next
+.dyn:
+    mov rdx, [rel __rt_nmmap]   ; сколько отображений зарегистрировано
+    test rdx, rdx
+    jz .oob
+    xor ecx, ecx
+.dnext:
+    cmp rcx, rdx
+    jae .oob
+    mov rax, rcx
+    shl rax, 4
+    lea r9, [rel __rt_mmap_tbl]
+    add r9, rax
+    mov rax, [r9]               ; base
+    mov r10, [r9 + 8]           ; size
+    cmp rdi, rax
+    jb .dadvance
+    add rax, r10
+    cmp r8, rax
+    jbe .ok
+.dadvance:
+    inc rcx
+    jmp .dnext
+.oob:
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_msg]
+    mov edx, __rt_oob_msg_len
+    syscall
+    mov eax, 231
+    mov edi, 101
+    syscall
 .ok:
     pop r11
     pop r10
@@ -139,16 +181,131 @@ __rt_check_bounds:
     pop rsi
     pop rdi
     ret
-.oob:
+"#;
+
+/// Рантайм таблицы отображений: регистрация успешного `sys.mmap` и снятие
+/// записей при успешном `sys.munmap`. Записи плотные (0..__rt_nmmap-1), чтобы
+/// проверка границ сканировала только живые; удаление — обмен с последней.
+/// Переполнение (64 живых отображения без единого `munmap`) — честный PANIC,
+/// а не тихая потеря регистрации.
+const RT_MMAP_TABLE: &str = r#"
+; ---- рантайм: таблица отображений (sys.mmap / sys.munmap) ----
+; rdi = base, rsi = длина только что созданного отображения
+__rt_mmap_track:
+    push rax
+    push r9
+    mov rax, [rel __rt_nmmap]
+    cmp rax, __rt_mmap_cap
+    jae .full
+    shl rax, 4
+    lea r9, [rel __rt_mmap_tbl]
+    add r9, rax
+    mov [r9], rdi
+    mov [r9 + 8], rsi
+    inc qword [rel __rt_nmmap]
+    pop r9
+    pop rax
+    ret
+.full:
     mov eax, 1
     mov edi, 2
-    lea rsi, [rel __rt_oob_msg]
-    mov edx, 44
+    lea rsi, [rel __rt_mmap_full_msg]
+    mov edx, __rt_mmap_full_msg_len
     syscall
-    mov eax, 60
+    mov eax, 231
+    mov edi, 101
+    syscall
+
+; rdi = адрес, rsi = длина снятого отображения
+__rt_unmap:
+    push rdi
+    push rsi
+    push rax
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    test rsi, rsi
+    jz .done
+    lea r10, [rdi + rsi]        ; конец снятого диапазона
+.restart:
+    xor ecx, ecx
+.scan:
+    mov rdx, [rel __rt_nmmap]
+    cmp rcx, rdx
+    jae .done
+    mov rax, rcx
+    shl rax, 4
+    lea r9, [rel __rt_mmap_tbl]
+    add r9, rax
+    mov rax, [r9]               ; base
+    mov r8, [r9 + 8]            ; size
+    lea r11, [rax + r8]         ; конец записи
+    cmp rax, r10
+    jae .next                   ; запись целиком ниже снятого диапазона
+    cmp rdi, r11
+    jae .next                   ; запись целиком выше снятого диапазона
+    dec rdx                     ; пересеклись: на место i — последняя
+    mov [rel __rt_nmmap], rdx
+    mov rax, rdx
+    shl rax, 4
+    lea r11, [rel __rt_mmap_tbl]
+    add r11, rax
+    mov rax, [r11]
+    mov r8, [r11 + 8]
+    mov [r9], rax
+    mov [r9 + 8], r8
+    jmp .restart
+.next:
+    inc rcx
+    jmp .scan
+.done:
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+    pop rsi
+    pop rdi
+    ret
+"#;
+
+/// Рантайм: невыровненный атомарный доступ. 8-байтный `mov` атомарен на
+/// x86-64 только при кратности 8 (иначе доступ может пересечь кэш-линию и
+/// стать неатомарным, а `lock`-операция попадает в split-lock).
+const RT_ALIGN_FAIL: &str = r#"
+; ---- рантайм: невыровненный атомарный доступ ----
+__rt_align_fail:
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_align_msg]
+    mov edx, __rt_align_msg_len
+    syscall
+    mov eax, 231
     mov edi, 101
     syscall
 "#;
+
+/// Рантайм: индекс `sys.argv` вне `[0, argc)`.
+const RT_ARGV_FAIL: &str = r#"
+; ---- рантайм: индекс argv за пределами argc ----
+__rt_argv_fail:
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_argv_msg]
+    mov edx, __rt_argv_msg_len
+    syscall
+    mov eax, 231
+    mov edi, 101
+    syscall
+"#;
+
+/// Емкость динамической таблицы отображений (`sys.mmap` без `munmap`).
+const MMAP_CAP: usize = 64;
 
 const RT_PRINT_I64: &str = r#"
 ; ---- рантайм: печать знакового i64 + '\n' (rdi = значение) ----
@@ -296,10 +453,14 @@ pub struct Codegen {
     str_ids: BTreeMap<String, String>,
     /// `--bounds-check`: вставлять проверки границ перед каждым доступом.
     bounds_check: bool,
-    /// Метки слотов `__rt_bufs`, заполняемых в рантайме (argv, mmap).
-    runtime_slots: Vec<String>,
     /// Проверки реально вставлены — значит, нужен рантайм-хелпер и таблица.
     need_bounds_check: bool,
+    /// Есть атомарные операции — нужен рантайм-хелпер невыровненного доступа.
+    need_align_check: bool,
+    /// Используется `sys.argv` — нужен рантайм-хелпер выхода за argc.
+    need_argv_check: bool,
+    /// Таблица динамических отображений (`sys.mmap`/`sys.munmap`) занята.
+    need_mmap_tbl: bool,
     /// Нужно ли печатать число: рантайм-хелперы добавляются только тогда.
     need_print_i64: bool,
     need_print_hex64: bool,
@@ -354,8 +515,10 @@ pub fn generate_with(prog: &Program, cfg: CodegenConfig) -> Result<String, Vec<C
         strings: Vec::new(),
         str_ids: BTreeMap::new(),
         bounds_check: cfg.bounds_check,
-        runtime_slots: Vec::new(),
         need_bounds_check: false,
+        need_align_check: false,
+        need_argv_check: false,
+        need_mmap_tbl: false,
         need_print_i64: false,
         need_print_hex64: false,
         need_print_f64: false,
@@ -713,6 +876,15 @@ impl Codegen {
         if self.need_bounds_check {
             self.out.push_str(RT_CHECK_BOUNDS_HEAD);
         }
+        if self.need_mmap_tbl {
+            self.out.push_str(RT_MMAP_TABLE);
+        }
+        if self.need_align_check {
+            self.out.push_str(RT_ALIGN_FAIL);
+        }
+        if self.need_argv_check {
+            self.out.push_str(RT_ARGV_FAIL);
+        }
     }
 
     fn emit_data(&mut self) {
@@ -741,13 +913,17 @@ impl Codegen {
                 }
             }
         }
+        // Сообщения PANIC попадают в `.rodata` только если их рантайм реально
+        // вставлен — иначе в бинарнике остаются мёртвые строки.
+        let mut msgs: Vec<(&str, &[u8])> = Vec::new();
         if self.need_bounds_check {
             // Таблица дескрипторов «адрес, размер» в .data: адреса буферов и
-            // строк известны линкеру, а argv и mmap регистрируются в рантайме —
-            // под них зарезервированы слоты с собственными метками.
+            // строк известны линкеру, окно argv заполняется в `_start`, а
+            // отображения mmap живут в отдельной динамической таблице.
             let _ = writeln!(self.out, "\nsection .data");
-            let n_total = bufs.len() + strings.len() + 1 + self.runtime_slots.len();
+            let n_total = bufs.len() + strings.len() + 1;
             let _ = writeln!(self.out, "__rt_nbufs equ {n_total}");
+            let _ = writeln!(self.out, "__rt_mmap_cap equ {MMAP_CAP}");
             self.out.push_str("alignb 16\n__rt_bufs:\n");
             for (label, size, _) in &bufs {
                 let _ = writeln!(self.out, "    dq {label}\n    dq {size}");
@@ -756,19 +932,46 @@ impl Codegen {
                 let _ = writeln!(self.out, "    dq {label}\n    dq {}", bytes.len().max(1));
             }
             self.out.push_str("__rt_argv_slot:\n    dq 0\n    dq 0\n");
-            for label in &self.runtime_slots {
-                let _ = writeln!(self.out, "{label}:\n    dq 0\n    dq 0");
-            }
+            msgs.push((
+                "__rt_oob_msg",
+                b"[sandyc] PANIC: memory out-of-bounds access\n",
+            ));
+        }
+        if self.need_align_check {
+            msgs.push((
+                "__rt_align_msg",
+                b"[sandyc] PANIC: unaligned atomic access (8-byte alignment required)\n",
+            ));
+        }
+        if self.need_argv_check {
+            msgs.push((
+                "__rt_argv_msg",
+                b"[sandyc] PANIC: argv index out of range\n",
+            ));
+        }
+        if self.need_mmap_tbl {
+            msgs.push((
+                "__rt_mmap_full_msg",
+                b"[sandyc] PANIC: too many memory mappings (limit 64, munmap unused)\n",
+            ));
+        }
+        if !msgs.is_empty() {
             self.out.push_str("\nsection .rodata\n");
-            let msg = b"[sandyc] PANIC: memory out-of-bounds access\n";
-            self.out.push_str("__rt_oob_msg:\n");
-            for chunk in msg.chunks(16) {
-                let list: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
-                let _ = writeln!(self.out, "    db {}", list.join(", "));
+            for (label, bytes) in msgs {
+                let _ = writeln!(self.out, "{label}_len equ {}", bytes.len());
+                let _ = writeln!(self.out, "{label}:");
+                for chunk in bytes.chunks(16) {
+                    let list: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
+                    let _ = writeln!(self.out, "    db {}", list.join(", "));
+                }
             }
         }
         self.out.push_str("\nsection .bss\n");
         self.out.push_str("alignb 8\n__rt_initial_rsp: resq 1");
+        if self.need_bounds_check {
+            let _ = writeln!(self.out, "\n__rt_nmmap: resq 1");
+            let _ = writeln!(self.out, "alignb 16\n__rt_mmap_tbl: resq {}", MMAP_CAP * 2);
+        }
         if !bufs.is_empty() {
             self.out.push('\n');
             for (label, size, align) in bufs {
@@ -1751,7 +1954,7 @@ impl Codegen {
             "sys.open" => self.sys_n(2, args, dst, span),
             "sys.fstat" => self.sys_n(5, args, dst, span),
             "sys.mmap" => self.sys_mmap(args, dst, span),
-            "sys.munmap" => self.sys_n(11, args, dst, span),
+            "sys.munmap" => self.sys_munmap(args, dst, span),
             "i64.ctz" => {
                 self.comment("(i64.ctz ...)");
                 let t = self.alloc_or(Ty::I64, span)?;
@@ -1876,8 +2079,10 @@ impl Codegen {
                 self.free(Ty::I64, t);
                 Ok(())
             }
-            "atomic.load_i64" => self.gen_load("load.i64", &args[0], &args[1], dst, Ty::I64),
-            "atomic.store_i64" => self.gen_store("store.i64", &args[0], &args[1], &args[2], span),
+            "atomic.load_i64" => self.gen_load("atomic.load_i64", &args[0], &args[1], dst, Ty::I64),
+            "atomic.store_i64" => {
+                self.gen_store("atomic.store_i64", &args[0], &args[1], &args[2], span)
+            }
             "atomic.add_i64" => self.atomic_add(&args[0], &args[1], &args[2], dst, span),
             "cpu.pause" => {
                 self.comment("(cpu.pause)");
@@ -2041,14 +2246,18 @@ impl Codegen {
             }
 
             "sys.exit" => {
-                self.comment("(sys.exit code) -> syscall 60");
+                // exit_group(231), а не exit(60): 60 завершает только текущий
+                // поток, и в многопоточной программе код возврата процесса
+                // доставался последнему завершившемуся потоку (воркер выходил
+                // с 0 и затирал код родителя). PANIC-пути тоже используют 231.
+                self.comment("(sys.exit code) -> syscall 231 (exit_group)");
                 let t = self.alloc_or(Ty::I64, span)?;
                 self.eval(&args[0], t, Ty::I64)?;
                 let rt = self.rn(Ty::I64, t);
                 if rt != "rdi" {
                     self.ins(&format!("mov rdi, {rt}"));
                 }
-                self.ins("mov eax, 60");
+                self.ins("mov eax, 231");
                 self.ins("syscall");
                 self.free(Ty::I64, t);
                 Ok(())
@@ -2835,6 +3044,7 @@ impl Codegen {
         self.eval(val, t, Ty::I64)?;
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
         self.guard(&m, 8)?;
+        self.align_guard(&m);
         let rt = self.rn(Ty::I64, t);
         self.ins(&format!("lock xadd qword {m}, {rt}"));
         if dst != t {
@@ -2912,11 +3122,18 @@ impl Codegen {
 
         let saved = self.save_live_for_call(&[(Ty::Ptr, top), (Ty::Ptr, a)], dst, Ty::I64);
 
-        self.ins(&format!("mov rsi, {}", self.rn(Ty::Ptr, top)));
+        // Оба значения уезжают в стек: последовательность clone использует
+        // rsi и rax как скретч, а это регистры пула. Раньше `mov rsi, top`
+        // затирал живой аргумент, если тот оказался в rsi (например,
+        // прижатая переменная `base`), и воркер получал stack_top вместо
+        // своего аргумента. После двух push: [rsp] = top, [rsp+8] = arg.
+        self.spill_reg(Ty::Ptr, a);
+        self.spill_reg(Ty::Ptr, top);
+        self.ins("mov rsi, [rsp]");
         self.ins("and rsi, -16");
         self.ins(&format!("lea rax, [rel {fname}]"));
         self.ins("mov [rsi-16], rax");
-        self.ins(&format!("mov rax, {}", self.rn(Ty::Ptr, a)));
+        self.ins("mov rax, [rsp+8]");
         self.ins("mov [rsi-8], rax");
         self.ins("sub rsi, 16");
         self.ins("mov edi, 0x50F00");
@@ -2930,6 +3147,10 @@ impl Codegen {
         let end = self.new_label("spawn_end");
         self.ins("test rax, rax");
         self.ins(&format!("jz {child}"));
+        // Только родитель снимает свои два слова: у ребёнка rsp — это уже
+        // новый стек, и `add rsp, 16` там съел бы адрес воркера.
+        self.ins("add rsp, 16");
+        self.depth -= 16;
         if dst != 0 {
             self.ins(&format!("mov {}, rax", self.rn(Ty::I64, dst)));
         }
@@ -3257,6 +3478,23 @@ impl Codegen {
         Ok(())
     }
 
+    /// Проверка выравнивания адреса под атомарную операцию.
+    ///
+    /// Стоимость — четыре инструкции и НОЛЬ регистров пула: адрес считается в
+    /// rdi, который сохраняется `push`/`pop` (та же схема, что у `guard`).
+    /// Проверка стоит всегда, а не только под `--bounds-check`: модель памяти
+    /// (`atomic.*` = атомарно) верна лишь для адресов, кратных 8, а программа
+    /// может получить невыровненный указатель динамически (`ptr.add p 1`), и
+    /// тогда статическая проверка невозможна.
+    fn align_guard(&mut self, mem: &str) {
+        self.need_align_check = true;
+        self.ins("push rdi");
+        self.ins(&format!("lea rdi, {mem}"));
+        self.ins("test edi, 7");
+        self.ins("jnz __rt_align_fail");
+        self.ins("pop rdi");
+    }
+
     fn gen_load(
         &mut self,
         op: &str,
@@ -3274,9 +3512,12 @@ impl Codegen {
             _ => 8,
         };
         self.guard(&m, width)?;
+        if is_atomic(op) {
+            self.align_guard(&m);
+        }
         let rd = self.rn(ty, dst);
         match op {
-            "load.i64" | "load.ptr" => self.ins(&format!("mov {rd}, {m}")),
+            "load.i64" | "load.ptr" | "atomic.load_i64" => self.ins(&format!("mov {rd}, {m}")),
             "load.f64" => self.ins(&format!("vmovsd {rd}, {m}")),
             "load.f32" => self.ins(&format!("vmovss {rd}, {m}")),
             "load.u8" => self.ins(&format!("movzx {rd}, byte {m}")),
@@ -3328,8 +3569,11 @@ impl Codegen {
             _ => 8,
         };
         self.guard(&m, width)?;
+        if is_atomic(op) {
+            self.align_guard(&m);
+        }
         match op {
-            "store.i64" | "store.ptr" => self.ins(&format!("mov {m}, {rv}")),
+            "store.i64" | "store.ptr" | "atomic.store_i64" => self.ins(&format!("mov {m}, {rv}")),
             "store.f64" => self.ins(&format!("vmovsd {m}, {rv}")),
             "store.f32" => self.ins(&format!("vmovss {m}, {rv}")),
             "store.u8" => {
@@ -3411,6 +3655,10 @@ impl Codegen {
     }
 
     /// `(sys.argv idx)` — `argv[idx]` (C-строка, уже с \0).
+    ///
+    /// Индекс проверяется по `argc` в рантайме (всегда, не только под
+    /// `--bounds-check`): без проверки `sys.argv 100000` читал случайную
+    /// память и падал SIGSEGV вместо понятного PANIC.
     fn sys_argv(&mut self, idx: &Expr, dst: usize, span: Span) -> Result<(), CodegenError> {
         self.comment("(sys.argv ...)");
         let t = self.alloc_or(Ty::I64, span)?;
@@ -3418,9 +3666,21 @@ impl Codegen {
         let saved = self.save_live_for_call(&[(Ty::I64, t), (Ty::Ptr, dst)], dst, Ty::Ptr);
         self.spill_reg(Ty::I64, t);
         self.restore_named(Ty::I64, "rsi");
+        self.need_argv_check = true;
+        let fail = self.new_label("argv_oob");
+        let done = self.new_label("argv_done");
         self.ins("mov rax, [rel __rt_initial_rsp]");
+        self.ins("mov rdx, [rax]"); // argc
+        self.ins("test rsi, rsi");
+        self.ins(&format!("js {fail}")); // отрицательный индекс
+        self.ins("cmp rsi, rdx");
+        self.ins(&format!("jae {fail}")); // idx >= argc
         self.ins("lea rax, [rax + rsi*8 + 8]");
         self.ins("mov rax, [rax]");
+        self.ins(&format!("jmp {done}"));
+        self.label(&fail);
+        self.ins("call __rt_argv_fail");
+        self.label(&done);
         if dst != 0 {
             let d = self.rn(Ty::Ptr, dst);
             self.ins(&format!("mov {d}, rax"));
@@ -3431,8 +3691,9 @@ impl Codegen {
     }
 
     /// `(sys.mmap ...)`: 6 аргументов (4-й уходит в r10, 6-й — в r9).
-    /// С `--bounds-check` успешный результат регистрируется в `__rt_bufs`,
-    /// иначе чтение из отображённого файла давало бы ложный PANIC.
+    /// С `--bounds-check` успешный результат регистрируется в динамической
+    /// таблице отображений (`__rt_mmap_track`), иначе чтение из отображённого
+    /// файла давало бы ложный PANIC.
     fn sys_mmap(&mut self, args: &[Expr], dst: usize, span: Span) -> Result<(), CodegenError> {
         self.comment("(sys.mmap ...)");
         let saved = self.save_live_for_call(&[(Ty::Ptr, dst)], dst, Ty::Ptr);
@@ -3447,30 +3708,78 @@ impl Codegen {
             tys.push(t);
             regs.push((t, 0));
         }
-        let slot = if self.bounds_check {
-            let slot = format!("__rt_mmap_slot_{}", self.runtime_slots.len());
-            self.runtime_slots.push(slot.clone());
-            Some(slot)
-        } else {
-            None
-        };
+        let track = self.bounds_check;
+        if track {
+            self.need_bounds_check = true;
+            self.need_mmap_tbl = true;
+        }
         const ABI: [&str; 6] = ["rdi", "rsi", "rdx", "r10", "r8", "r9"];
         for i in (0..regs.len()).rev() {
             self.restore_named(tys[i], ABI[i]);
         }
         self.ins("mov eax, 9");
         self.ins("syscall");
-        if let Some(slot) = slot {
+        if track {
             // Отрицательный результат — это -errno: регистрировать нечего.
+            // Запись идёт в динамическую таблицу: `mmap` в цикле больше не
+            // теряет предыдущие отображения (слот «на вызов в исходнике»
+            // хранил только последнее).
             let skip = self.new_label("mmap_err");
             self.ins("test rax, rax");
             self.ins(&format!("js {skip}"));
-            self.ins(&format!("mov [rel {slot}], rax"));
-            self.ins(&format!("mov [rel {slot} + 8], rsi"));
+            self.ins("mov rdi, rax");
+            self.ins("call __rt_mmap_track");
             self.label(&skip);
         }
         if dst != 0 {
             let d = self.rn(Ty::Ptr, dst);
+            self.ins(&format!("mov {d}, rax"));
+        }
+        self.restore_live(&saved);
+        Ok(())
+    }
+
+    /// `(sys.munmap addr len)`: снимает отображение и (под `--bounds-check`)
+    /// убирает его из динамической таблицы. Без удаления записи проверка
+    /// границ продолжала считать снятый диапазон валидным — use-after-munmap
+    /// проходил мимо неё и падал SIGSEGV вместо PANIC.
+    ///
+    /// Запись удаляется только при успехе (`rax == 0`): неудачный `munmap`
+    /// не должен стирать действительное отображение. Частичное снятие
+    /// (пересечение с записью) убирает запись целиком — консервативно:
+    /// остаток диапазона перестаёт считаться валидным (ложный PANIC), но
+    /// ложного «валидно» не возникает.
+    fn sys_munmap(&mut self, args: &[Expr], dst: usize, span: Span) -> Result<(), CodegenError> {
+        if !self.bounds_check {
+            return self.sys_n(11, args, dst, span);
+        }
+        self.comment("(sys.munmap ...)");
+        self.need_bounds_check = true;
+        self.need_mmap_tbl = true;
+        let saved = self.save_live_for_call(&[], dst, Ty::I64);
+        let mut tys: Vec<Ty> = Vec::new();
+        for a in args {
+            let t = self.ty_of(a);
+            let r = self.alloc_or(t, span)?;
+            self.eval(a, r, t)?;
+            self.spill_reg(t, r);
+            self.free(t, r);
+            tys.push(t);
+        }
+        const ABI: [&str; 2] = ["rdi", "rsi"];
+        for i in (0..tys.len()).rev() {
+            self.restore_named(tys[i], ABI[i]);
+        }
+        self.ins("mov eax, 11");
+        self.ins("syscall");
+        let skip = self.new_label("munmap_err");
+        self.ins("test rax, rax");
+        self.ins(&format!("jnz {skip}"));
+        // На успехе rdi/rsi всё ещё адрес и длина: syscall их не меняет.
+        self.ins("call __rt_unmap");
+        self.label(&skip);
+        if dst != 0 {
+            let d = self.rn(Ty::I64, dst);
             self.ins(&format!("mov {d}, rax"));
         }
         self.restore_live(&saved);
