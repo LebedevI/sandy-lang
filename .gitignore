@@ -22,3 +22,5 @@
 /projects/ml_runtime/ml_infer
 *.slm
 /projects/self_bench/self_bench
+/projects/synth/synth
+/projects/synth/track.wav
