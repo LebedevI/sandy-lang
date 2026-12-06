@@ -2154,18 +2154,21 @@ impl Codegen {
                 self.free(Ty::F64, t);
                 Ok(())
             }
-            "avx.sqrt_ps" | "avx.rsqrt_ps" => {
+            // `avx.sqrt_ps`/`avx.rsqrt_ps` — 8 × f32, `avx.sqrt_pd` — 4 × f64.
+            // У rsqrtpd (оценка 1/sqrt) в AVX 1.0 нет аналога для double:
+            // точный корень даёт только vsqrtpd.
+            "avx.sqrt_ps" | "avx.rsqrt_ps" | "avx.sqrt_pd" => {
                 self.comment(&format!("({op})"));
-                let mnem = if op == "avx.sqrt_ps" {
-                    "vsqrtps"
-                } else {
-                    "vrsqrtps"
+                let (mnem, vty) = match op {
+                    "avx.sqrt_ps" => ("vsqrtps", Ty::Vec8f),
+                    "avx.rsqrt_ps" => ("vrsqrtps", Ty::Vec8f),
+                    _ => ("vsqrtpd", Ty::Vec4d),
                 };
-                let t = self.alloc_or(Ty::Vec8f, span)?;
-                self.eval(&args[0], t, Ty::Vec8f)?;
-                let (rs, rd) = (format!("ymm{t}"), self.rn(ty, dst));
+                let t = self.alloc_or(vty, span)?;
+                self.eval(&args[0], t, vty)?;
+                let (rs, rd) = (self.rn(vty, t), self.rn(ty, dst));
                 self.ins(&format!("{mnem} {rd}, {rs}"));
-                self.free(Ty::Vec8f, t);
+                self.free(vty, t);
                 Ok(())
             }
             // vblendvps dst, a, b, mask: slot из b, если старший бит mask = 1.

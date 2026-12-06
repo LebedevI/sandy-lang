@@ -356,6 +356,7 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
 | `avx.sub_pd` | `(vec4d,vec4d)->vec4d` | `vsubpd ymm` |
 | `avx.mul_pd` | `(vec4d,vec4d)->vec4d` | `vmulpd ymm` |
 | `avx.div_pd` | `(vec4d,vec4d)->vec4d` | `vdivpd ymm` |
+| `avx.sqrt_pd` | `(vec4d)->vec4d` | `vsqrtpd ymm` (AVX 1.0) |
 | `sse.add_ps` | `(vec4f,vec4f)->vec4f` | `vaddps xmm` |
 | `sse.sub_ps` | `(vec4f,vec4f)->vec4f` | `vsubps xmm` |
 | `sse.mul_ps` | `(vec4f,vec4f)->vec4f` | `vmulps xmm` |

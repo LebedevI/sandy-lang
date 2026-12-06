@@ -86,6 +86,7 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         | "avx.cmp_lt_ps" | "avx.and_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
         "avx.movemask_ps" => sig(&[Ty::Vec8f], Ty::I64),
         "avx.sqrt_ps" | "avx.rsqrt_ps" => sig(&[Ty::Vec8f], Ty::Vec8f),
+        "avx.sqrt_pd" => sig(&[Ty::Vec4d], Ty::Vec4d),
         "avx.blendv_ps" => sig(&[Ty::Vec8f, Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
         "avx.cmp_gt_ps" | "avx.min_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
         "avx.cmp_lt_pd" | "avx.and_pd" => sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
