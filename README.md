@@ -34,6 +34,10 @@
   `BMI1/2`, AVX-512 и `VAES` запрещены на уровне семантики. Ловушки реального
   Sandy Bridge (регистровая форма `vbroadcastss`, `vaesenc`) проверены на
   живом железе и закреплены тестами.
+* **Воспроизводимые сборки.** Кодогенерация детерминирована: все таблицы
+  компилятора — `BTreeMap`/`BTreeSet`, метки выдаются монотонными счётчиками.
+  Два прогона на одном исходнике дают байт-в-байт одинаковый `.asm` и ELF
+  (тесты `e2e_stage20`), в том числе с `--bounds-check`.
 * **Производительность — часть контракта.** Стековый регистровый аллокатор
   (9 GPR + 16 XMM/YMM), AST-инлайнинг `(inline fn ...)`, сквозная промоция
   вложенных циклов, *zero-latency* `vxorps`/`vxorpd`, 64-байтное выравнивание
@@ -92,7 +96,7 @@ src/sema.rs       builtin_sig(): 115 операций — единственны
 src/inline.rs     встраивание (inline fn ...) на AST, уникальные имена __inl_*
 src/codegen.rs    NASM-кодогенератор: аллокатор, промоция, VEX, рантайм-хелперы
 src/main.rs       CLI, вызов nasm и ld
-tests/            e2e по этапам 1–19 + регрессия примеров (98 тестов)
+tests/            e2e по этапам 1–20 + регрессия примеров (103 теста)
 SPEC.md           спецификация языка (828 строк) — документация для LLM
 bench_*.sl        бенчмарки: dot product (3 версии), AES, потоки, π
 projects/         прикладные проекты (см. ниже)
@@ -187,7 +191,7 @@ sudo pacman -S --needed rust nasm binutils ffmpeg
 
 ```bash
 cargo build --release          # бинарник: target/release/sandyc
-cargo test                     # 98 тестов: реальный ELF, код возврата и stdout
+cargo test                     # 103 теста: реальный ELF, код возврата и stdout
 
 ./target/release/sandyc demo_report.sl && ./demo_report
 ./target/release/sandyc bench_pi.sl    && taskset -c 0-3 ./bench_pi
