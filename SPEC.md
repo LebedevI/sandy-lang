@@ -299,6 +299,25 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
 | `sse.store_ps` | `(ptr,i64,vec4f)->void` | `vmovups [ptr+off], xmm0` |
 | `sse.load_epi32` | `(ptr,i64)->vec4i` | `vmovdqu xmm0, [ptr+off]` |
 | `sse.store_epi32` | `(ptr,i64,vec4i)->void` | `vmovdqu [ptr+off], xmm0` |
+| `load.ptr` | `(ptr,i64)->ptr` | `mov r64, [ptr+off]` (указатель из памяти) |
+| `store.ptr` | `(ptr,i64,ptr)->void` | `mov [ptr+off], r64` |
+
+Байтовый поиск (SSE2/SSSE3, 16 байт за инструкцию — 256-битный `vpcmpeqb`
+был бы AVX2 и на Sandy Bridge недопустим):
+
+| Операция | Сигнатура | Инструкция |
+|---|---|---|
+| `sse.broadcast_u8` | `(i64)->vec4i` | `vmovd` + `vpunpcklbw`+`vpunpcklwd`+`vpshufd` (байт во все 16) |
+| `sse.cmpeq_epi8` | `(vec4i,vec4i)->vec4i` | `vpcmpeqb xmm` (0xFF при равенстве байта) |
+| `sse.and_epi32` | `(vec4i,vec4i)->vec4i` | `vpand xmm` |
+| `sse.movemask_epi8` | `(vec4i)->i64` | `vpmovmskb r32, xmm` (16 бит в младших) |
+| `i64.ctz` | `(i64)->i64` | `bsf r64, r64` — индекс младшего единичного бита; при `mask == 0` результат не определён |
+
+Рабочий шаблон поиска подстроки: загрузить блок 16 байт в позиции `p`,
+`vpcmpeqb` с первый байтом и (вторым блоком с `p+len-1`) с последним,
+`vpand`, `vpmovmskb` — получаем маску кандидатов с ОДНИМ и тем же индексом
+`k` (позиция `p+k`); дальше `i64.ctz` + побайтовая проверка. Снять младший
+бит маски без `and`/`sum`: `mask / 2^(k+1)`.
 
 Загрузки невыровненные (`vmovups`), поэтому корректны при любом адресе.
 `alloc_aligned 64 64` гарантирует выравнивание по 64 байта — можно
@@ -423,6 +442,12 @@ v2+v3, v2+v3]` — поэтому в редукции его применяют 
 | `sys.listen` | `(i64,i64)->i64` | `mov eax, 50`; fd, backlog |
 | `sys.accept` | `(i64,ptr,ptr)->i64` | `mov eax, 43`; listen_fd, addr*, addrlen* → возвращает client_fd |
 | `sys.sig_ignore` | `(i64)->i64` | `rt_sigaction(sig, {SIG_IGN,0,0,0}, NULL, 8)`, syscall 13; кадр строится на стеке |
+| `sys.argc` | `()->i64` | читает `argc` из сохранённого при входе `rsp` |
+| `sys.argv` | `(i64)->ptr` | `argv[i]`, C-строка (ядро кладёт `\0`) |
+| `sys.open` | `(ptr,i64,i64)->i64` | `mov eax, 2`; path, flags (`O_RDONLY`=0), mode |
+| `sys.fstat` | `(i64,ptr)->i64` | `mov eax, 5`; fd, буфер ≥144 Б; размер — `(load.i64 st 48)` |
+| `sys.mmap` | `(ptr,i64,i64,i64,i64,i64)->ptr` | `mov eax, 9`; addr, len, prot, flags → **r10**, fd, offset → **r9** |
+| `sys.munmap` | `(ptr,i64)->i64` | `mov eax, 11` |
 
 Все сетевые вызовы возвращают `i64`: дескриптор, длину или **отрицательный
 `-errno`** (например `-9` = EBADF, `-22` = EINVAL, `-32` = EPIPE). Проверять
@@ -437,6 +462,21 @@ r9`), поэтому пятый аргумент `sys.setsockopt` идёт в `r
 поднимает SIGPIPE и убивает процесс до того, как `sys.write` вернёт `-EPIPE`.
 `rt_sigaction` принимает структуру `{sa_handler, sa_flags, sa_restorer,
 sa_mask}`; для SIG_IGN достаточно `sa_handler = 1`.
+
+Аргументы командной строки: при входе в `_start` `rsp` указывает на `argc`,
+дальше идут указатели `argv[i]`. Кодоген сохраняет этот `rsp` в
+`__rt_initial_rsp` (`.bss`) до любых манипуляций со стеком, поэтому
+`sys.argc`/`sys.argv` работают из любой функции.
+
+Строковые литералы в `.rodata` **завершаются нулевым байтом** — литерал можно
+сразу передавать в `sys.open`/`sys.argv`-подобные вызовы; на длины
+`print.str`/`sys.write` этот байт не влияет (длина известна компилятору).
+
+`--bounds-check` и файлы: `sys.mmap` с флагом регистрирует пару
+`(адрес, длина)` в `__rt_bufs` (слот на каждый вызов в исходнике), а `_start`
+регистрирует окно argv — `[rsp0, rsp0 + 8·(argc+1) + 128 КБ)`, потому что
+точную длину строк аргументов на этапе компиляции знать нельзя. Без этой
+регистрации чтение отображённого файла давало бы ложный `PANIC`.
 
 ### 6.10. AES-NI (128-битные блоки в XMM)
 

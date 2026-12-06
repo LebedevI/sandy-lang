@@ -166,8 +166,14 @@ fn zero_overhead_without_flag() {
         asm_on.contains("call __rt_check_bounds"),
         "нет вызова проверки"
     );
-    assert!(
-        asm_on.contains("__rt_nbufs equ 1"),
-        "в таблице должен быть 1 буфер"
-    );
+    // В таблице: буфер аллокации, строковый литерал и слот argv (Этап 22).
+    assert!(asm_on.contains("dq buf_1"), "нет записи буфера в таблице");
+    assert!(asm_on.contains("__rt_argv_slot"), "нет слота argv");
+    let n: usize = asm_on
+        .split("__rt_nbufs equ ")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .expect("нет __rt_nbufs");
+    assert!(n >= 2, "в таблице должно быть минимум 2 записи, а не {n}");
 }

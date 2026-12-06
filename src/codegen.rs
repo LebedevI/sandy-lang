@@ -296,6 +296,8 @@ pub struct Codegen {
     str_ids: BTreeMap<String, String>,
     /// `--bounds-check`: вставлять проверки границ перед каждым доступом.
     bounds_check: bool,
+    /// Метки слотов `__rt_bufs`, заполняемых в рантайме (argv, mmap).
+    runtime_slots: Vec<String>,
     /// Проверки реально вставлены — значит, нужен рантайм-хелпер и таблица.
     need_bounds_check: bool,
     /// Нужно ли печатать число: рантайм-хелперы добавляются только тогда.
@@ -352,6 +354,7 @@ pub fn generate_with(prog: &Program, cfg: CodegenConfig) -> Result<String, Vec<C
         strings: Vec::new(),
         str_ids: BTreeMap::new(),
         bounds_check: cfg.bounds_check,
+        runtime_slots: Vec::new(),
         need_bounds_check: false,
         need_print_i64: false,
         need_print_hex64: false,
@@ -638,22 +641,30 @@ impl Codegen {
                             chunk.iter().map(|b| format!("0x{b:02x}")).collect();
                         let _ = writeln!(self.out, "    db {}", list.join(", "));
                     }
+                    // C-строка: `sys.open`/libc-подобные вызовы ждут \0,
+                    // а длина литерала для `print.str`/`sys.write` известна
+                    // компилятору и от этого байта не зависит.
+                    let _ = writeln!(self.out, "    db 0");
                 }
             }
         }
-        if self.need_bounds_check && (!bufs.is_empty() || !strings.is_empty()) {
+        if self.need_bounds_check {
             // Таблица дескрипторов «адрес, размер» в .data: адреса буферов и
-            // строк известны линкеру. Строковые литералы регистрируются тоже —
-            // иначе чтение литерала (`putc`/`eqn` по `str_N`) выглядит как
-            // выход за границы.
+            // строк известны линкеру, а argv и mmap регистрируются в рантайме —
+            // под них зарезервированы слоты с собственными метками.
             let _ = writeln!(self.out, "\nsection .data");
-            let _ = writeln!(self.out, "__rt_nbufs equ {}", bufs.len() + strings.len());
+            let n_total = bufs.len() + strings.len() + 1 + self.runtime_slots.len();
+            let _ = writeln!(self.out, "__rt_nbufs equ {n_total}");
             self.out.push_str("alignb 16\n__rt_bufs:\n");
             for (label, size, _) in &bufs {
                 let _ = writeln!(self.out, "    dq {label}\n    dq {size}");
             }
             for (label, bytes) in &strings {
                 let _ = writeln!(self.out, "    dq {label}\n    dq {}", bytes.len().max(1));
+            }
+            self.out.push_str("__rt_argv_slot:\n    dq 0\n    dq 0\n");
+            for label in &self.runtime_slots {
+                let _ = writeln!(self.out, "{label}:\n    dq 0\n    dq 0");
             }
             self.out.push_str("\nsection .rodata\n");
             let msg = b"[sandyc] PANIC: memory out-of-bounds access\n";
@@ -663,11 +674,15 @@ impl Codegen {
                 let _ = writeln!(self.out, "    db {}", list.join(", "));
             }
         }
+        self.out.push_str("\nsection .bss\n");
+        self.out.push_str("alignb 8\n__rt_initial_rsp: resq 1");
         if !bufs.is_empty() {
-            self.out.push_str("\nsection .bss\n");
+            self.out.push('\n');
             for (label, size, align) in bufs {
                 let _ = writeln!(self.out, "alignb {align}\n{label}: resb {size}");
             }
+        } else {
+            self.out.push('\n');
         }
     }
 
@@ -995,6 +1010,27 @@ impl Codegen {
         self.ins("mov rbp, rsp");
         if frame > 0 {
             self.ins(&format!("sub rsp, {frame}"));
+        }
+        if f.name == "_start" {
+            // Исходный rsp ядра: [rsp] = argc, [rsp+8] = argv[0], ... После
+            // `push rbp` он равен rbp+8 — сохраняем, пока не затёрли.
+            self.ins("lea rax, [rbp + 8]");
+            self.ins("mov [rel __rt_initial_rsp], rax");
+            if self.bounds_check {
+                // argv — легальная память: регистрируем диапазон в таблице.
+                self.need_bounds_check = true;
+                // Диапазон: argc/argv/env-указатели + сами строки, которые
+                // ядро кладёт выше rsp0. Их суммарную длину на этапе
+                // компиляции не узнать, поэтому окно фиксированное (128 КБ) —
+                // для проверки границ этого достаточно, а ложных PANIC на
+                // реальных аргументах не возникает.
+                self.ins("mov rcx, [rax]");
+                self.ins("add rcx, 1");
+                self.ins("shl rcx, 3");
+                self.ins("add rcx, 131072");
+                self.ins("mov [rel __rt_argv_slot], rax");
+                self.ins("mov [rel __rt_argv_slot + 8], rcx");
+            }
         }
 
         // Перелив входящих аргументов в слоты кадра.
@@ -1555,12 +1591,10 @@ impl Codegen {
                 Ok(())
             }
 
-            "load.i64" | "load.f64" | "load.f32" | "load.u8" | "load.u16" | "load.u32" => {
-                self.gen_load(op, &args[0], &args[1], dst, ty)
-            }
-            "store.i64" | "store.f64" | "store.f32" | "store.u8" | "store.u16" | "store.u32" => {
-                self.gen_store(op, &args[0], &args[1], &args[2], span)
-            }
+            "load.i64" | "load.f64" | "load.f32" | "load.u8" | "load.u16" | "load.u32"
+            | "load.ptr" => self.gen_load(op, &args[0], &args[1], dst, ty),
+            "store.i64" | "store.f64" | "store.f32" | "store.u8" | "store.u16" | "store.u32"
+            | "store.ptr" => self.gen_store(op, &args[0], &args[1], &args[2], span),
 
             "i64.div" | "i64.rem" => self.int_div(op, &args[0], &args[1], dst, span),
 
@@ -1574,6 +1608,73 @@ impl Codegen {
             "sys.listen" => self.sys_n(50, args, dst, span),
             "sys.accept" => self.sys_n(43, args, dst, span),
             "sys.sig_ignore" => self.sys_sig_ignore(&args[0], dst, span),
+            "sys.argc" => self.sys_argc(dst),
+            "sys.argv" => self.sys_argv(&args[0], dst, span),
+            "sys.open" => self.sys_n(2, args, dst, span),
+            "sys.fstat" => self.sys_n(5, args, dst, span),
+            "sys.mmap" => self.sys_mmap(args, dst, span),
+            "sys.munmap" => self.sys_n(11, args, dst, span),
+            "i64.ctz" => {
+                self.comment("(i64.ctz ...)");
+                let t = self.alloc_or(Ty::I64, span)?;
+                self.eval(&args[0], t, Ty::I64)?;
+                let (rs, rd) = (INT_POOL[t].to_string(), self.rn(Ty::I64, dst));
+                if rs != rd {
+                    self.ins(&format!("bsf {rd}, {rs}"));
+                } else {
+                    self.ins(&format!("bsf {rd}, {rs}"));
+                }
+                self.free(Ty::I64, t);
+                Ok(())
+            }
+            "sse.broadcast_u8" => {
+                self.comment("(sse.broadcast_u8 ...)");
+                let t = self.alloc_or(Ty::I64, span)?;
+                self.eval(&args[0], t, Ty::I64)?;
+                let rd = self.rn(Ty::Vec4i, dst);
+                self.ins(&format!("vmovd {rd}, {}", INT_POOL32[t]));
+                self.ins(&format!("vpunpcklbw {rd}, {rd}, {rd}"));
+                self.ins(&format!("vpunpcklwd {rd}, {rd}, {rd}"));
+                self.ins(&format!("vpshufd {rd}, {rd}, 0"));
+                self.free(Ty::I64, t);
+                Ok(())
+            }
+            "sse.cmpeq_epi8" => {
+                self.comment("(sse.cmpeq_epi8 ...)");
+                let a = self.alloc_or(Ty::Vec4i, span)?;
+                self.eval(&args[0], a, Ty::Vec4i)?;
+                let b = self.alloc_or(Ty::Vec4i, span)?;
+                self.eval(&args[1], b, Ty::Vec4i)?;
+                let (ra, rb) = (self.rn(Ty::Vec4i, a), self.rn(Ty::Vec4i, b));
+                let rd = self.rn(Ty::Vec4i, dst);
+                self.ins(&format!("vpcmpeqb {rd}, {ra}, {rb}"));
+                self.free(Ty::Vec4i, b);
+                self.free(Ty::Vec4i, a);
+                Ok(())
+            }
+            "sse.and_epi32" => {
+                self.comment("(sse.and_epi32 ...)");
+                let a = self.alloc_or(Ty::Vec4i, span)?;
+                self.eval(&args[0], a, Ty::Vec4i)?;
+                let b = self.alloc_or(Ty::Vec4i, span)?;
+                self.eval(&args[1], b, Ty::Vec4i)?;
+                let (ra, rb) = (self.rn(Ty::Vec4i, a), self.rn(Ty::Vec4i, b));
+                let rd = self.rn(Ty::Vec4i, dst);
+                self.ins(&format!("vpand {rd}, {ra}, {rb}"));
+                self.free(Ty::Vec4i, b);
+                self.free(Ty::Vec4i, a);
+                Ok(())
+            }
+            "sse.movemask_epi8" => {
+                self.comment("(sse.movemask_epi8 ...)");
+                let a = self.alloc_or(Ty::Vec4i, span)?;
+                self.eval(&args[0], a, Ty::Vec4i)?;
+                let rd = self.rn(Ty::I64, dst);
+                let rd32 = self.reg_n(&rd, &INT_POOL32);
+                self.ins(&format!("vpmovmskb {rd32}, {}", self.rn(Ty::Vec4i, a)));
+                self.free(Ty::Vec4i, a);
+                Ok(())
+            }
             "str.ptr" => {
                 let Expr::Str { value, .. } = &args[0] else {
                     return Err(CodegenError {
@@ -2897,7 +2998,7 @@ impl Codegen {
         self.guard(&m, width)?;
         let rd = self.rn(ty, dst);
         match op {
-            "load.i64" => self.ins(&format!("mov {rd}, {m}")),
+            "load.i64" | "load.ptr" => self.ins(&format!("mov {rd}, {m}")),
             "load.f64" => self.ins(&format!("vmovsd {rd}, {m}")),
             "load.f32" => self.ins(&format!("vmovss {rd}, {m}")),
             "load.u8" => self.ins(&format!("movzx {rd}, byte {m}")),
@@ -2950,7 +3051,7 @@ impl Codegen {
         };
         self.guard(&m, width)?;
         match op {
-            "store.i64" => self.ins(&format!("mov {m}, {rv}")),
+            "store.i64" | "store.ptr" => self.ins(&format!("mov {m}, {rv}")),
             "store.f64" => self.ins(&format!("vmovsd {m}, {rv}")),
             "store.f32" => self.ins(&format!("vmovss {m}, {rv}")),
             "store.u8" => {
@@ -3017,6 +3118,87 @@ impl Codegen {
             .unwrap_or_else(|| table[0].to_string())
     }
 
+    /// `(sys.argc)` — число аргументов процесса (читает сохранённый rsp).
+    fn sys_argc(&mut self, dst: usize) -> Result<(), CodegenError> {
+        self.comment("(sys.argc)");
+        let saved = self.save_live_for_call(&[(Ty::I64, dst)], dst, Ty::I64);
+        self.ins("mov rax, [rel __rt_initial_rsp]");
+        self.ins("mov rax, [rax]");
+        if dst != 0 {
+            let d = self.rn(Ty::I64, dst);
+            self.ins(&format!("mov {d}, rax"));
+        }
+        self.restore_live(&saved);
+        Ok(())
+    }
+
+    /// `(sys.argv idx)` — `argv[idx]` (C-строка, уже с \0).
+    fn sys_argv(&mut self, idx: &Expr, dst: usize, span: Span) -> Result<(), CodegenError> {
+        self.comment("(sys.argv ...)");
+        let t = self.alloc_or(Ty::I64, span)?;
+        self.eval(idx, t, Ty::I64)?;
+        let saved = self.save_live_for_call(&[(Ty::I64, t), (Ty::Ptr, dst)], dst, Ty::Ptr);
+        self.spill_reg(Ty::I64, t);
+        self.restore_named(Ty::I64, "rsi");
+        self.ins("mov rax, [rel __rt_initial_rsp]");
+        self.ins("lea rax, [rax + rsi*8 + 8]");
+        self.ins("mov rax, [rax]");
+        if dst != 0 {
+            let d = self.rn(Ty::Ptr, dst);
+            self.ins(&format!("mov {d}, rax"));
+        }
+        self.restore_live(&saved);
+        self.free(Ty::I64, t);
+        Ok(())
+    }
+
+    /// `(sys.mmap ...)`: 6 аргументов (4-й уходит в r10, 6-й — в r9).
+    /// С `--bounds-check` успешный результат регистрируется в `__rt_bufs`,
+    /// иначе чтение из отображённого файла давало бы ложный PANIC.
+    fn sys_mmap(&mut self, args: &[Expr], dst: usize, span: Span) -> Result<(), CodegenError> {
+        self.comment("(sys.mmap ...)");
+        let saved = self.save_live_for_call(&[(Ty::Ptr, dst)], dst, Ty::Ptr);
+        let mut tys: Vec<Ty> = Vec::new();
+        let mut regs: Vec<(Ty, usize)> = Vec::new();
+        for a in args {
+            let t = self.ty_of(a);
+            let r = self.alloc_or(t, span)?;
+            self.eval(a, r, t)?;
+            self.spill_reg(t, r);
+            self.free(t, r);
+            tys.push(t);
+            regs.push((t, 0));
+        }
+        let slot = if self.bounds_check {
+            let slot = format!("__rt_mmap_slot_{}", self.runtime_slots.len());
+            self.runtime_slots.push(slot.clone());
+            Some(slot)
+        } else {
+            None
+        };
+        const ABI: [&str; 6] = ["rdi", "rsi", "rdx", "r10", "r8", "r9"];
+        for i in (0..regs.len()).rev() {
+            self.restore_named(tys[i], ABI[i]);
+        }
+        self.ins("mov eax, 9");
+        self.ins("syscall");
+        if let Some(slot) = slot {
+            // Отрицательный результат — это -errno: регистрировать нечего.
+            let skip = self.new_label("mmap_err");
+            self.ins("test rax, rax");
+            self.ins(&format!("js {skip}"));
+            self.ins(&format!("mov [rel {slot}], rax"));
+            self.ins(&format!("mov [rel {slot} + 8], rsi"));
+            self.label(&skip);
+        }
+        if dst != 0 {
+            let d = self.rn(Ty::Ptr, dst);
+            self.ins(&format!("mov {d}, rax"));
+        }
+        self.restore_live(&saved);
+        Ok(())
+    }
+
     /// `(sys.sig_ignore sig)` — rt_sigaction(sig, SIG_IGN) без структуры в
     /// пользовательской памяти: кадр {SIG_IGN,0,0,0} строится на стеке.
     /// Без этого запись в закрытый клиентом сокет убивает процесс SIGPIPE.
@@ -3058,20 +3240,22 @@ impl Codegen {
         span: Span,
     ) -> Result<(), CodegenError> {
         self.comment(&format!("(syscall {nr} ...)"));
+        // Живые регистры сохраняем ДО вычисления аргументов: у mmap/accept их
+        // до шести, и «сначала посчитать всё, потом сохранить» упирается в пул.
+        let saved = self.save_live_for_call(&[(Ty::I64, dst)], dst, Ty::I64);
         let mut tys: Vec<Ty> = Vec::new();
         let mut regs: Vec<(Ty, usize)> = Vec::new();
         for a in args {
             let t = self.ty_of(a);
             let r = self.alloc_or(t, span)?;
             self.eval(a, r, t)?;
+            // Сразу в стек: держать шесть аргументов в регистрах пул не даёт.
+            self.spill_reg(t, r);
+            self.free(t, r);
             tys.push(t);
-            regs.push((t, r));
+            regs.push((t, 0));
         }
-        let saved = self.save_live_for_call(&regs, dst, Ty::I64);
-        for (t, r) in regs.iter() {
-            self.spill_reg(*t, *r);
-        }
-        const ABI: [&str; 5] = ["rdi", "rsi", "rdx", "r10", "r8"];
+        const ABI: [&str; 6] = ["rdi", "rsi", "rdx", "r10", "r8", "r9"];
         for i in (0..regs.len()).rev() {
             self.restore_named(tys[i], ABI[i]);
         }
@@ -3082,9 +3266,6 @@ impl Codegen {
             self.ins(&format!("mov {d}, rax"));
         }
         self.restore_live(&saved);
-        for (t, r) in regs.iter().rev() {
-            self.free(*t, *r);
-        }
         Ok(())
     }
 
