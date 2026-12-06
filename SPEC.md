@@ -17,7 +17,7 @@
 | CPU | Intel Xeon E3-1270 (v1), микроархитектура Sandy Bridge |
 | Набор инструкций | `x86-64` базовый, SSE, SSE2, SSE3, SSSE3, SSE4.1, SSE4.2, AVX 1.0, AES-NI, PCLMULQDQ, POPCNT |
 | ОС | Arch Linux, 64-bit, System V AMD64 ABI |
-| Инструменты | `nasm -f elf64`, `ld`, компилятор `sandy-lang` |
+| Инструменты | `nasm -f elf64`, `ld`, компилятор `sandyc` |
 | Кэш-линия | 64 байта |
 
 ### 1.1. Что ЗАПРЕЩЕНО (SIGILL на целевом CPU)
@@ -610,7 +610,7 @@ store→store и load→load не переупорядочиваются. Поэ
 ## 10. CLI
 
 ```
-sandy-lang <файл.sl> [-o <исполняемый>] [-S] [-v]
+sandyc <файл.sl> [-o <исполняемый>] [-S] [-v]
 ```
 
 | Опция | Значение |

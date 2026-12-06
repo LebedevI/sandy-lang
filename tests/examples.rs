@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_sandy-lang");
+const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 /// (файл, ожидаемый код возврата)

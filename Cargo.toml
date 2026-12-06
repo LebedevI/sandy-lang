@@ -1,6 +1,6 @@
 [package]
-name = "sandy-lang"
-version = "0.1.0"
+name = "sandyc"
+version = "1.0.0"
 edition = "2024"
 
 [dependencies]
