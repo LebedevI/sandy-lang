@@ -622,12 +622,13 @@ impl Codegen {
     fn emit_data(&mut self) {
         let consts = std::mem::take(&mut self.consts);
         let strings = std::mem::take(&mut self.strings);
+        let bufs = std::mem::take(&mut self.buffers);
         if !consts.is_empty() || !strings.is_empty() {
             self.out.push_str("\nsection .rodata\n");
             for (label, directive) in consts {
                 let _ = writeln!(self.out, "alignb 8\n{label}: {directive}");
             }
-            for (label, bytes) in strings {
+            for (label, bytes) in &strings {
                 let _ = writeln!(self.out, "{label}:");
                 if bytes.is_empty() {
                     let _ = writeln!(self.out, "    db 0");
@@ -640,26 +641,29 @@ impl Codegen {
                 }
             }
         }
-        if !self.buffers.is_empty() {
-            let bufs = std::mem::take(&mut self.buffers);
-            if self.need_bounds_check {
-                // Таблица дескрипторов «адрес, размер» живёт в .data: адреса
-                // буферов известны линкеру, а .bss-метки сами по себе
-                // загрузчиком не инициализируются.
-                let _ = writeln!(self.out, "\nsection .data");
-                let _ = writeln!(self.out, "__rt_nbufs equ {}", bufs.len());
-                self.out.push_str("alignb 16\n__rt_bufs:\n");
-                for (label, size, _) in &bufs {
-                    let _ = writeln!(self.out, "    dq {label}\n    dq {size}");
-                }
-                self.out.push_str("\nsection .rodata\n");
-                let msg = b"[sandyc] PANIC: memory out-of-bounds access\n";
-                self.out.push_str("__rt_oob_msg:\n");
-                for chunk in msg.chunks(16) {
-                    let list: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
-                    let _ = writeln!(self.out, "    db {}", list.join(", "));
-                }
+        if self.need_bounds_check && (!bufs.is_empty() || !strings.is_empty()) {
+            // Таблица дескрипторов «адрес, размер» в .data: адреса буферов и
+            // строк известны линкеру. Строковые литералы регистрируются тоже —
+            // иначе чтение литерала (`putc`/`eqn` по `str_N`) выглядит как
+            // выход за границы.
+            let _ = writeln!(self.out, "\nsection .data");
+            let _ = writeln!(self.out, "__rt_nbufs equ {}", bufs.len() + strings.len());
+            self.out.push_str("alignb 16\n__rt_bufs:\n");
+            for (label, size, _) in &bufs {
+                let _ = writeln!(self.out, "    dq {label}\n    dq {size}");
             }
+            for (label, bytes) in &strings {
+                let _ = writeln!(self.out, "    dq {label}\n    dq {}", bytes.len().max(1));
+            }
+            self.out.push_str("\nsection .rodata\n");
+            let msg = b"[sandyc] PANIC: memory out-of-bounds access\n";
+            self.out.push_str("__rt_oob_msg:\n");
+            for chunk in msg.chunks(16) {
+                let list: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
+                let _ = writeln!(self.out, "    db {}", list.join(", "));
+            }
+        }
+        if !bufs.is_empty() {
             self.out.push_str("\nsection .bss\n");
             for (label, size, align) in bufs {
                 let _ = writeln!(self.out, "alignb {align}\n{label}: resb {size}");
