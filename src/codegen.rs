@@ -157,6 +157,66 @@ __rt_print_hex64:
     ret
 "#;
 
+/// Рантайм: печать f64 с 15 знаками после запятой.
+/// Алгоритм: знак по старшему биту, целая часть через cvttsd2si, дробная —
+/// 15 раз (умножить на 10, взять цифру, вычесть её), затем один sys_write.
+const RT_PRINT_F64: &str = r#"
+; ---- рантайм: печать f64 (15 знаков) + '\n' (xmm0 = значение) ----
+__rt_print_f64:
+    sub rsp, 64
+    movq rax, xmm0
+    mov r11, rax
+    shr r11, 63
+    btr rax, 63
+    movq xmm0, rax
+    cvttsd2si r9, xmm0
+    cvtsi2sd xmm1, r9
+    subsd xmm0, xmm1
+    mov rax, 0x430C6BF526340000
+    movq xmm3, rax
+    mulsd xmm0, xmm3
+    cvttsd2si r8, xmm0
+    lea rsi, [rsp+63]
+    mov byte [rsi], 10
+    mov ecx, 15
+.fracdigits:
+    mov rax, r8
+    xor edx, edx
+    mov r10, 10
+    div r10
+    mov r8, rax
+    add dl, 48
+    dec rsi
+    mov [rsi], dl
+    dec ecx
+    jnz .fracdigits
+    dec rsi
+    mov byte [rsi], 46
+.intpart:
+    mov rax, r9
+    xor edx, edx
+    mov r10, 10
+    div r10
+    mov r9, rax
+    add dl, 48
+    dec rsi
+    mov [rsi], dl
+    test r9, r9
+    jnz .intpart
+    test r11, r11
+    jz .write
+    dec rsi
+    mov byte [rsi], 45
+.write:
+    lea rdx, [rsp+64]
+    sub rdx, rsi
+    mov edi, 1
+    mov eax, 1
+    syscall
+    add rsp, 64
+    ret
+"#;
+
 pub struct Codegen {
     out: String,
     slots: HashMap<String, (i32, Ty)>,
@@ -171,6 +231,7 @@ pub struct Codegen {
     /// Нужно ли печатать число: рантайм-хелперы добавляются только тогда.
     need_print_i64: bool,
     need_print_hex64: bool,
+    need_print_f64: bool,
     /// Сдвиг rsp относительно выровненного кадра — нужен для `call`.
     depth: usize,
     fns: HashMap<String, (Vec<Ty>, Ty)>,
@@ -209,6 +270,7 @@ pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
         str_ids: HashMap::new(),
         need_print_i64: false,
         need_print_hex64: false,
+        need_print_f64: false,
         depth: 0,
         fns,
         int_next: 0,
@@ -441,6 +503,9 @@ impl Codegen {
         }
         if self.need_print_hex64 {
             self.out.push_str(RT_PRINT_HEX64);
+        }
+        if self.need_print_f64 {
+            self.out.push_str(RT_PRINT_F64);
         }
     }
 
@@ -1355,6 +1420,7 @@ impl Codegen {
                 Ok(())
             }
             "print.str" => self.print_str(&args[0], dst),
+            "print.f64" => self.print_f64(&args[0], dst, span),
             "print.i64" | "print.hex64" => {
                 let t = self.alloc_or(Ty::I64, span)?;
                 self.eval(&args[0], t, Ty::I64)?;
@@ -1369,6 +1435,9 @@ impl Codegen {
                 self.free(Ty::I64, t);
                 Ok(())
             }
+
+            "avx.reduce_add_pd" => self.reduce_vec(&args[0], dst, Ty::Vec4d, "pd"),
+            "avx.reduce_add_ps" => self.reduce_vec(&args[0], dst, Ty::Vec8f, "ps"),
 
             // ---- адресная арифметика, атомики, futex, потоки ----
             "ptr.add" => {
@@ -1407,9 +1476,9 @@ impl Codegen {
             }
 
             "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.add_pd"
-            | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" | "avx.hadd_ps" | "sse.add_ps"
-            | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" | "sse.hadd_ps" | "sse.add_epi32"
-            | "sse.sub_epi32" | "sse.mul_epi32" | "sse.xor_si128" => {
+            | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" | "avx.hadd_ps" | "avx.hadd_pd"
+            | "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" | "sse.hadd_ps"
+            | "sse.add_epi32" | "sse.sub_epi32" | "sse.mul_epi32" | "sse.xor_si128" => {
                 let vty = sema::builtin_sig(op).map(|s| s.ret).unwrap_or(Ty::Void);
                 self.vec_bin(op, vty, &args[0], &args[1], dst)
             }
@@ -1697,10 +1766,17 @@ impl Codegen {
                 self.free(ty, t);
             }
             None => {
+                // Пул исчерпан. VEX-форма требует src1 в регистре, поэтому
+                // оба операнда временно лежат в стеке: lhs возвращаем в dst,
+                // rhs остаётся операндом памяти.
+                let m = if ty == Ty::F32 { "vmovss" } else { "vmovsd" };
                 self.spill_reg(ty, dst);
                 self.eval(rhs, dst, ty)?;
-                self.ins(&format!("{mnem} {rd}, [rsp], {rd}"));
-                self.drop_spill(ty);
+                self.spill_reg(ty, dst);
+                self.ins(&format!("{m} {rd}, [rsp+16]"));
+                self.ins(&format!("{mnem} {rd}, {rd}, [rsp]"));
+                self.ins("add rsp, 32");
+                self.depth -= 32;
             }
         }
         Ok(())
@@ -1735,6 +1811,7 @@ impl Codegen {
                 "mul_ps" => "vmulps",
                 "div_ps" => "vdivps",
                 "hadd_ps" => "vhaddps",
+                "hadd_pd" => "vhaddpd",
                 "add_pd" => "vaddpd",
                 "sub_pd" => "vsubpd",
                 "mul_pd" => "vmulpd",
@@ -1773,10 +1850,22 @@ impl Codegen {
                 self.free(ty, t);
             }
             None => {
+                // Пул исчерпан. VEX-форма: src1 обязан быть регистром,
+                // src2 может быть памятью. Кладём lhs и rhs в стек, lhs
+                // возвращаем в dst, rhs остаётся операндом памяти.
+                let sz = ty.size_bytes();
+                let m = if ty == Ty::Vec4i {
+                    "vmovdqu"
+                } else {
+                    "vmovups"
+                };
                 self.spill_reg(ty, dst);
                 self.eval(rhs, dst, ty)?;
-                self.ins(&format!("{mnem} {rd}, [rsp], {rd}"));
-                self.drop_spill(ty);
+                self.spill_reg(ty, dst);
+                self.ins(&format!("{m} {rd}, [rsp+{sz}]"));
+                self.ins(&format!("{mnem} {rd}, {rd}, [rsp]"));
+                self.ins(&format!("add rsp, {}", sz * 2));
+                self.depth -= sz * 2;
             }
         }
         Ok(())
@@ -2001,6 +2090,51 @@ impl Codegen {
         self.ins("mov eax, 1");
         self.ins("syscall");
         self.restore_live(&saved);
+        Ok(())
+    }
+
+    /// Регистровая редукция вектора: vextractf128 + vaddpX + vhaddpX.
+    /// Результат — скаляр в младших 32/64 битах xmm{dst}.
+    fn reduce_vec(
+        &mut self,
+        src: &Expr,
+        dst: usize,
+        vty: Ty,
+        sfx: &str,
+    ) -> Result<(), CodegenError> {
+        self.comment(&format!("(avx.reduce_add_{sfx})"));
+        self.eval(src, dst, vty)?;
+        let t = self.alloc_or(vty, src.span())?;
+        self.ins(&format!("vextractf128 xmm{t}, ymm{dst}, 1"));
+        self.ins(&format!("vadd{sfx} xmm{dst}, xmm{dst}, xmm{t}"));
+        self.ins(&format!("vhadd{sfx} xmm{dst}, xmm{dst}, xmm{dst}"));
+        if sfx == "ps" {
+            self.ins(&format!("vhadd{sfx} xmm{dst}, xmm{dst}, xmm{dst}"));
+        }
+        self.free(vty, t);
+        Ok(())
+    }
+
+    /// `print.f64`: значение в xmm0, остальное — в рантайм-хелпере.
+    fn print_f64(&mut self, arg: &Expr, dst: usize, span: Span) -> Result<(), CodegenError> {
+        self.comment("(print.f64)");
+        let t = self.alloc_or(Ty::F64, span)?;
+        self.eval(arg, t, Ty::F64)?;
+        let saved = self.save_live_for_call(&[t], dst, Ty::Void);
+        self.ins(&format!("vmovsd xmm0, {}", self.rn(Ty::F64, t)));
+        let pad = (16 - self.depth % 16) % 16;
+        if pad > 0 {
+            self.ins(&format!("sub rsp, {pad}"));
+            self.depth += pad;
+        }
+        self.ins("call __rt_print_f64");
+        if pad > 0 {
+            self.ins(&format!("add rsp, {pad}"));
+            self.depth -= pad;
+        }
+        self.restore_live(&saved);
+        self.free(Ty::F64, t);
+        self.need_print_f64 = true;
         Ok(())
     }
 
@@ -2268,6 +2402,18 @@ impl Codegen {
         let rd = self.rn(ty, dst);
         if let Expr::Ident { name, .. } = arg {
             let (off, _) = self.slots[name];
+            // Значение может жить в регистре (промоция/пин): vbroadcastss/sd
+            // на Sandy Bridge читает ТОЛЬКО память, поэтому слот синхронизируем.
+            let live = self
+                .promoted
+                .get(name)
+                .copied()
+                .or_else(|| self.pinned.get(&off).copied());
+            if let Some((pidx, pty)) = live {
+                let m = if pty == Ty::F32 { "vmovss" } else { "vmovsd" };
+                let src = self.rn(pty, pidx);
+                self.ins(&format!("{m} [rbp{off}], {src}"));
+            }
             self.ins(&format!("{mnem} {rd}, {elem} [rbp{off}]"));
             return Ok(());
         }

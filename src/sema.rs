@@ -76,6 +76,12 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "avx.add_pd" | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" => {
             sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d)
         }
+        // vhaddpd — AVX 1.0 (не AVX2): горизонтальное сложение пар в
+        // каждой 128-битной половине.
+        "avx.hadd_pd" => sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+        // Регистровая редукция всех дорожек: vextractf128 + vaddpX + vhaddpX.
+        "avx.reduce_add_pd" => sig(&[Ty::Vec4d], Ty::F64),
+        "avx.reduce_add_ps" => sig(&[Ty::Vec8f], Ty::F32),
         // vec4f — 128-бит f32 в XMM (VEX-форма SSE, AVX 1.0)
         "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" => {
             sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f)
@@ -139,6 +145,7 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "print.str" => sig(&[Ty::Ptr], Ty::Void),
         "print.i64" => sig(&[Ty::I64], Ty::Void),
         "print.hex64" => sig(&[Ty::I64], Ty::Void),
+        "print.f64" => sig(&[Ty::F64], Ty::Void),
 
         // ---- адресная арифметика ----
         // Без неё нельзя получить ни stack_top, ни адрес futex-слова.
