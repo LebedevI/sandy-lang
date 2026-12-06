@@ -30,30 +30,81 @@ pub struct Sig {
     pub ret: Ty,
 }
 
-const I64_I64_I64: &[Ty] = &[Ty::I64, Ty::I64];
+const fn sig(params: &'static [Ty], ret: Ty) -> Sig {
+    Sig { params, ret }
+}
 
 pub fn builtin_sig(op: &str) -> Option<Sig> {
-    let sig = match op {
-        // --- целочисленная арифметика (Этап 1) ---
-        "i64.add" | "i64.sub" | "i64.mul" => Sig { params: I64_I64_I64, ret: Ty::I64 },
-        // --- сравнения (Этап 2): результат 0/1 в i64 ---
+    let s = match op {
+        // ---- целочисленная скалярная арифметика ----
+        "i64.add" | "i64.sub" | "i64.mul" => sig(&[Ty::I64, Ty::I64], Ty::I64),
         "i64.eq" | "i64.ne" | "i64.lt" | "i64.le" | "i64.gt" | "i64.ge" => {
-            Sig { params: I64_I64_I64, ret: Ty::I64 }
+            sig(&[Ty::I64, Ty::I64], Ty::I64)
         }
-        // --- память (Этап 2) ---
-        "load.i64" => Sig { params: &[Ty::Ptr, Ty::I64], ret: Ty::I64 },
-        "store.i64" => Sig { params: &[Ty::Ptr, Ty::I64, Ty::I64], ret: Ty::Void },
-        "alloc_aligned" => Sig { params: &[Ty::I64, Ty::I64], ret: Ty::Ptr },
-        // --- системные вызовы ---
-        "sys.exit" => Sig { params: &[Ty::I64], ret: Ty::Never },
+
+        // ---- скалярная плавающая точка (SSE2 / AVX 1.0) ----
+        "f64.add" | "f64.sub" | "f64.mul" | "f64.div" => sig(&[Ty::F64, Ty::F64], Ty::F64),
+        "f32.add" | "f32.sub" | "f32.mul" | "f32.div" => sig(&[Ty::F32, Ty::F32], Ty::F32),
+
+        // ---- конверсии ----
+        "i64.to_f64" => sig(&[Ty::I64], Ty::F64),
+        "i64.to_f32" => sig(&[Ty::I64], Ty::F32),
+        "f64.to_i64" => sig(&[Ty::F64], Ty::I64),
+        "f32.to_i64" => sig(&[Ty::F32], Ty::I64),
+
+        // ---- память: скаляры ----
+        "load.i64" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+        "store.i64" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
+        "load.f64" => sig(&[Ty::Ptr, Ty::I64], Ty::F64),
+        "store.f64" => sig(&[Ty::Ptr, Ty::I64, Ty::F64], Ty::Void),
+        "load.f32" => sig(&[Ty::Ptr, Ty::I64], Ty::F32),
+        "store.f32" => sig(&[Ty::Ptr, Ty::I64, Ty::F32], Ty::Void),
+        "alloc_aligned" => sig(&[Ty::I64, Ty::I64], Ty::Ptr),
+
+        // ---- векторы: арифметика ----
+        // vec8f — 256-бит f32 в YMM (AVX 1.0)
+        "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" => {
+            sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f)
+        }
+        // vec4d — 256-бит f64 в YMM (AVX 1.0)
+        "avx.add_pd" | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" => {
+            sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d)
+        }
+        // vec4f — 128-бит f32 в XMM (VEX-форма SSE, AVX 1.0)
+        "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" => {
+            sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f)
+        }
+        // vec4i — 128-бит i32 в XMM (SSE2/SSE4.1; pmulld — SSE4.1)
+        "sse.add_epi32" | "sse.sub_epi32" => sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+        "sse.mul_epi32" => sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+
+        // ---- векторы: память ----
+        "avx.load_ps" => sig(&[Ty::Ptr, Ty::I64], Ty::Vec8f),
+        "avx.store_ps" => sig(&[Ty::Ptr, Ty::I64, Ty::Vec8f], Ty::Void),
+        "avx.load_pd" => sig(&[Ty::Ptr, Ty::I64], Ty::Vec4d),
+        "avx.store_pd" => sig(&[Ty::Ptr, Ty::I64, Ty::Vec4d], Ty::Void),
+        "sse.load_ps" => sig(&[Ty::Ptr, Ty::I64], Ty::Vec4f),
+        "sse.store_ps" => sig(&[Ty::Ptr, Ty::I64, Ty::Vec4f], Ty::Void),
+        "sse.load_epi32" => sig(&[Ty::Ptr, Ty::I64], Ty::Vec4i),
+        "sse.store_epi32" => sig(&[Ty::Ptr, Ty::I64, Ty::Vec4i], Ty::Void),
+
+        // ---- векторы: заполнение скаляром ----
+        "avx.broadcast_ss" => sig(&[Ty::F32], Ty::Vec8f),
+        "avx.broadcast_sd" => sig(&[Ty::F64], Ty::Vec4d),
+        "sse.broadcast_ss" => sig(&[Ty::F32], Ty::Vec4f),
+        "sse.broadcast_epi32" => sig(&[Ty::I64], Ty::Vec4i),
+
+        // ---- системные вызовы ----
+        "sys.exit" => sig(&[Ty::I64], Ty::Never),
+
         _ => return None,
     };
-    Some(sig)
+    Some(s)
 }
 
 fn hint_unsupported(op: &str) -> &'static str {
     let lower = op.to_ascii_lowercase();
-    if lower.contains("avx2") || lower.contains("epi32") || lower.contains("epi64") {
+    if lower.contains("avx2") || lower.contains("epi32_256") || lower.contains("epi64") {
         "AVX2 и 256-битные целочисленные операции на Sandy Bridge недопустимы"
     } else if lower.contains("fma") {
         "FMA3/FMA4 на Sandy Bridge не поддерживается"
@@ -68,6 +119,8 @@ fn hint_unsupported(op: &str) -> &'static str {
         "BMI1/BMI2 на Sandy Bridge не поддерживается"
     } else if lower.contains("avx512") || lower.contains("zmm") {
         "AVX-512 на Sandy Bridge не поддерживается"
+    } else if lower.contains("ymm") && lower.contains("epi") {
+        "256-битные целочисленные операции (YMM + целые) требуют AVX2"
     } else {
         ""
     }
@@ -92,8 +145,10 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
         });
     }
 
+    let table: HashMap<&str, &FnDef> = prog.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+
     for f in &prog.fns {
-        check_fn(f, &mut errs);
+        check_fn(f, &table, &mut errs);
     }
 
     if errs.is_empty() { Ok(()) } else { Err(errs) }
@@ -102,6 +157,7 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
 struct FnCtx<'a> {
     fname: &'a str,
     ret: Ty,
+    fns: &'a HashMap<&'a str, &'a FnDef>,
     /// Стек областей видимости: параметры + каждый блок.
     scopes: Vec<HashMap<String, Ty>>,
     /// Все имена в функции: затенение запрещено, чтобы слоты в кадре
@@ -138,16 +194,17 @@ impl<'a> FnCtx<'a> {
     fn expr_ty(&mut self, e: &Expr) -> Ty {
         match e {
             Expr::Int { .. } => Ty::I64,
-            Expr::Float { span, .. } => {
-                self.error("вещественные литералы появятся на Этапе 3; используйте целые", *span);
-                Ty::F64
-            }
+            Expr::Float { .. } => Ty::F64,
             Expr::Ident { name, span } => self.lookup(name, *span).unwrap_or(Ty::Never),
             Expr::Call { op, args, span } => self.call_ty(op, args, *span),
         }
     }
 
     fn call_ty(&mut self, op: &str, args: &[Expr], span: Span) -> Ty {
+        if op == "call" {
+            return self.user_call_ty(args, span);
+        }
+
         let Some(sig) = builtin_sig(op) else {
             let hint = hint_unsupported(op);
             let msg = if hint.is_empty() {
@@ -183,30 +240,77 @@ impl<'a> FnCtx<'a> {
             }
         }
 
-        // alloc_aligned требует константных размера и выравнивания.
         if op == "alloc_aligned" {
-            for (i, arg) in args.iter().enumerate() {
-                match arg {
-                    Expr::Int { value, .. } if *value > 0 => {}
-                    Expr::Int { value, span } => {
-                        self.error(format!("аргумент {} `alloc_aligned` должен быть > 0, получено {value}", i + 1), *span);
-                    }
-                    other => {
-                        self.error("`alloc_aligned` принимает только целые константы", other.span());
-                    }
-                }
-            }
-            if let (Expr::Int { value: size, .. }, Expr::Int { value: align, .. }) = (&args[0], &args[1]) {
-                if align & (align - 1) != 0 {
-                    self.error(format!("выравнивание {align} должно быть степенью двойки"), span);
-                }
-                if size < align {
-                    self.error(format!("размер буфера {size} меньше выравнивания {align}"), span);
-                }
-            }
+            self.check_alloc(args, span);
         }
 
         sig.ret
+    }
+
+    fn check_alloc(&mut self, args: &[Expr], span: Span) {
+        for (i, arg) in args.iter().enumerate() {
+            match arg {
+                Expr::Int { value, .. } if *value > 0 => {}
+                Expr::Int { value, span } => {
+                    self.error(
+                        format!("аргумент {} `alloc_aligned` должен быть > 0, получено {value}", i + 1),
+                        *span,
+                    );
+                }
+                other => self.error("`alloc_aligned` принимает только целые константы", other.span()),
+            }
+        }
+        if let (Expr::Int { value: size, .. }, Expr::Int { value: align, .. }) = (&args[0], &args[1]) {
+            if align & (align - 1) != 0 {
+                self.error(format!("выравнивание {align} должно быть степенью двойки"), span);
+            }
+            if size < align {
+                self.error(format!("размер буфера {size} меньше выравнивания {align}"), span);
+            }
+        }
+    }
+
+    fn user_call_ty(&mut self, args: &[Expr], span: Span) -> Ty {
+        let Some(first) = args.first() else {
+            self.error("`call` требует имя функции первым аргументом", span);
+            return Ty::Never;
+        };
+        let Expr::Ident { name, span: nspan } = first else {
+            self.error("первый аргумент `call` должен быть именем функции", first.span());
+            return Ty::Never;
+        };
+        let Some(callee) = self.fns.get(name.as_str()) else {
+            self.error(format!("функция `{name}` не найдена"), *nspan);
+            return Ty::Never;
+        };
+        let params: Vec<(String, Ty)> = callee.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+        let ret = callee.ret;
+        let cname = callee.name.clone();
+
+        let given = &args[1..];
+        if given.len() != params.len() {
+            self.error(
+                format!("функция `{cname}` ожидает {} арг., передано {}", params.len(), given.len()),
+                span,
+            );
+            return ret;
+        }
+        for (i, (arg, (pname, want))) in given.iter().zip(params.iter()).enumerate() {
+            let got = self.expr_ty(arg);
+            if got == Ty::Never {
+                continue;
+            }
+            let ok = got == *want
+                || (*want == Ty::U64 || *want == Ty::Ptr)
+                    && matches!(arg, Expr::Int { value, .. } if *value >= 0);
+            if !ok {
+                self.error(
+                    format!("аргумент {} функции `{cname}` (параметр `{pname}`): ожидался `{want}`, получен `{got}`", i + 1),
+                    arg.span(),
+                );
+            }
+        }
+        ret
     }
 
     /// Проверяет блок операторов в новой области видимости.
@@ -326,10 +430,11 @@ impl<'a> FnCtx<'a> {
     }
 }
 
-fn check_fn(f: &FnDef, all_errs: &mut Vec<SemaError>) {
+fn check_fn(f: &FnDef, table: &HashMap<&str, &FnDef>, all_errs: &mut Vec<SemaError>) {
     let mut ctx = FnCtx {
         fname: &f.name,
         ret: f.ret,
+        fns: table,
         scopes: vec![HashMap::new()],
         names: HashSet::new(),
         errs: Vec::new(),
