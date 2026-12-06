@@ -1,0 +1,178 @@
+//! AST, типы данных и позиции в исходнике.
+
+use std::fmt;
+
+/// Позиция токена/узла в исходном файле (1-based).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Span {
+    pub line: u32,
+    pub col: u32,
+}
+
+impl Span {
+    pub fn new(line: u32, col: u32) -> Self {
+        Span { line, col }
+    }
+}
+
+impl fmt::Display for Span {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.line, self.col)
+    }
+}
+
+/// Типы данных SandyLang.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ty {
+    Void,
+    I64,
+    U64,
+    F32,
+    F64,
+    Ptr,
+    /// 128-бит: 4x i32, регистр XMM (SSE4.1)
+    Vec4i,
+    /// 128-бит: 4x f32, регистр XMM (SSE/AVX)
+    Vec4f,
+    /// 256-бит: 8x f32, регистр YMM (AVX 1.0)
+    Vec8f,
+    /// 256-бит: 4x f64, регистр YMM (AVX 1.0)
+    Vec4d,
+    /// "Никогда не возвращает управление" (sys.exit). Внутренний тип.
+    Never,
+}
+
+impl Ty {
+    pub fn from_name(name: &str) -> Option<Ty> {
+        Some(match name {
+            "void" => Ty::Void,
+            "i64" => Ty::I64,
+            "u64" => Ty::U64,
+            "f32" => Ty::F32,
+            "f64" => Ty::F64,
+            "ptr" => Ty::Ptr,
+            "vec4i" => Ty::Vec4i,
+            "vec4f" => Ty::Vec4f,
+            "vec8f" => Ty::Vec8f,
+            "vec4d" => Ty::Vec4d,
+            _ => return None,
+        })
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Ty::Void => "void",
+            Ty::I64 => "i64",
+            Ty::U64 => "u64",
+            Ty::F32 => "f32",
+            Ty::F64 => "f64",
+            Ty::Ptr => "ptr",
+            Ty::Vec4i => "vec4i",
+            Ty::Vec4f => "vec4f",
+            Ty::Vec8f => "vec8f",
+            Ty::Vec4d => "vec4d",
+            Ty::Never => "!",
+        }
+    }
+
+    /// Размер значения в байтах (для раскладки стека).
+    pub fn size_bytes(&self) -> usize {
+        match self {
+            Ty::Void | Ty::Never => 0,
+            Ty::I64 | Ty::U64 | Ty::F64 | Ty::Ptr => 8,
+            Ty::F32 => 4,
+            Ty::Vec4i | Ty::Vec4f => 16,
+            Ty::Vec8f | Ty::Vec4d => 32,
+        }
+    }
+
+    /// Векторный тип, живущий в XMM/YMM.
+    pub fn is_vector(&self) -> bool {
+        matches!(self, Ty::Vec4i | Ty::Vec4f | Ty::Vec8f | Ty::Vec4d)
+    }
+
+    /// 256-битный вектор (YMM). Только для float/double — AVX 1.0.
+    pub fn is_ymm(&self) -> bool {
+        matches!(self, Ty::Vec8f | Ty::Vec4d)
+    }
+
+    /// Целочисленный скаляр.
+    pub fn is_int(&self) -> bool {
+        matches!(self, Ty::I64 | Ty::U64 | Ty::Ptr)
+    }
+}
+
+impl fmt::Display for Ty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub fns: Vec<FnDef>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FnDef {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Ty,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub name: String,
+    pub ty: Ty,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum Stmt {
+    Let {
+        name: String,
+        ty: Ty,
+        value: Expr,
+        span: Span,
+    },
+    Ret {
+        value: Option<Expr>,
+        span: Span,
+    },
+    Expr(Expr),
+}
+
+impl Stmt {
+    pub fn span(&self) -> Span {
+        match self {
+            Stmt::Let { span, .. } => *span,
+            Stmt::Ret { span, .. } => *span,
+            Stmt::Expr(e) => e.span(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Expr {
+    Int { value: i64, span: Span },
+    Float { value: f64, span: Span },
+    Ident { name: String, span: Span },
+    Call {
+        op: String,
+        args: Vec<Expr>,
+        span: Span,
+    },
+}
+
+impl Expr {
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::Int { span, .. } => *span,
+            Expr::Float { span, .. } => *span,
+            Expr::Ident { span, .. } => *span,
+            Expr::Call { span, .. } => *span,
+        }
+    }
+}

@@ -1,0 +1,249 @@
+//! Рекурсивный парсер S-выражений SandyLang -> AST.
+//!
+//! Грамматика верхнего уровня:
+//!   program := fn*
+//!   fn      := '(' 'fn' IDENT '(' param* ')' TYPE stmt* ')'
+//!   param   := '(' IDENT TYPE ')'
+//!   stmt    := '(' 'let' '(' IDENT TYPE ')' expr ')'
+//!            | '(' 'ret' expr? ')'
+//!            | '(' IDENT expr* ')'
+
+use crate::ast::{Expr, FnDef, Param, Program, Span, Stmt, Ty};
+use crate::lexer::{Tok, Token};
+
+#[derive(Clone, Debug)]
+pub struct ParseError {
+    pub msg: String,
+    pub span: Span,
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (позиция {})", self.msg, self.span)
+    }
+}
+
+pub struct Parser<'a> {
+    toks: &'a [Token],
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    pub fn new(toks: &'a [Token]) -> Self {
+        Parser { toks, pos: 0 }
+    }
+
+    fn peek(&self) -> &Token {
+        &self.toks[self.pos.min(self.toks.len() - 1)]
+    }
+
+    fn bump(&mut self) -> Token {
+        let t = self.peek().clone();
+        if self.pos < self.toks.len() - 1 {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn err<T>(&self, msg: impl Into<String>, span: Span) -> Result<T, ParseError> {
+        Err(ParseError { msg: msg.into(), span })
+    }
+
+    fn expect_lparen(&mut self, what: &str) -> Result<Span, ParseError> {
+        let t = self.bump();
+        match t.kind {
+            Tok::LParen => Ok(t.span),
+            other => self.err(format!("ожидалась `(` в {what}, а встретилось {}", other.describe()), t.span),
+        }
+    }
+
+    fn expect_rparen(&mut self, what: &str) -> Result<(), ParseError> {
+        let t = self.bump();
+        match t.kind {
+            Tok::RParen => Ok(()),
+            other => self.err(format!("ожидалась `)` в {what}, а встретилось {}", other.describe()), t.span),
+        }
+    }
+
+    fn expect_ident(&mut self, what: &str) -> Result<(String, Span), ParseError> {
+        let t = self.bump();
+        match t.kind {
+            Tok::Ident(s) => Ok((s, t.span)),
+            other => self.err(format!("ожидался {what}, а встретилось {}", other.describe()), t.span),
+        }
+    }
+
+    fn expect_type(&mut self, what: &str) -> Result<(Ty, Span), ParseError> {
+        let (name, span) = self.expect_ident(what)?;
+        match Ty::from_name(&name) {
+            Some(t) => Ok((t, span)),
+            None => self.err(
+                format!("неизвестный тип `{name}`; допустимы: void, i64, u64, f32, f64, ptr, vec4i, vec4f, vec8f, vec4d"),
+                span,
+            ),
+        }
+    }
+
+    pub fn parse_program(&mut self) -> Result<Program, Vec<ParseError>> {
+        let mut fns = Vec::new();
+        let mut errs = Vec::new();
+
+        while !matches!(self.peek().kind, Tok::Eof) {
+            match self.parse_fn() {
+                Ok(f) => fns.push(f),
+                Err(e) => {
+                    errs.push(e);
+                    self.recover_to_next_form();
+                }
+            }
+        }
+
+        if errs.is_empty() { Ok(Program { fns }) } else { Err(errs) }
+    }
+
+    /// Аварийное восстановление: пропускаем токены до сбалансированного конца формы.
+    fn recover_to_next_form(&mut self) {
+        // Ищем `(` ... `)` с балансом, либо упираемся в EOF.
+        let mut depth = 0i32;
+        while !matches!(self.peek().kind, Tok::Eof) {
+            let t = self.bump();
+            match t.kind {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth <= 0 {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn parse_fn(&mut self) -> Result<FnDef, ParseError> {
+        let span = self.expect_lparen("определении функции")?;
+        let (head, hspan) = self.expect_ident("`fn`")?;
+        if head != "fn" {
+            return self.err(format!("ожидалось определение `(fn ...)`, а встретилось `{head}`"), hspan);
+        }
+        let (name, _) = self.expect_ident("имя функции после `fn`")?;
+
+        self.expect_lparen("списке параметров")?;
+        let mut params = Vec::new();
+        loop {
+            match self.peek().kind {
+                Tok::RParen => {
+                    self.bump();
+                    break;
+                }
+                Tok::LParen => {
+                    let pspan = self.expect_lparen("параметре")?;
+                    let (pname, _) = self.expect_ident("имя параметра")?;
+                    let (pty, _) = self.expect_type("тип параметра")?;
+                    self.expect_rparen("параметре")?;
+                    params.push(Param { name: pname, ty: pty, span: pspan });
+                }
+                _ => {
+                    let t = self.peek().clone();
+                    return self.err(
+                        format!("ожидался параметр вида `(имя тип)` или `)`, а встретилось {}", t.kind.describe()),
+                        t.span,
+                    );
+                }
+            }
+        }
+
+        let (ret, _) = self.expect_type("типе возвращаемого значения")?;
+
+        let mut body = Vec::new();
+        while !matches!(self.peek().kind, Tok::RParen) {
+            if matches!(self.peek().kind, Tok::Eof) {
+                let s = self.peek().span;
+                return self.err(format!("не закрыта функция `{name}`: не найдена `)`"), s);
+            }
+            body.push(self.parse_stmt()?);
+        }
+        self.expect_rparen("теле функции")?;
+
+        Ok(FnDef { name, params, ret, body, span })
+    }
+
+    fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let span = self.expect_lparen("форме")?;
+        let (head, hspan) = self.expect_ident("имя формы")?;
+
+        match head.as_str() {
+            "let" => {
+                self.expect_lparen("объявлении `let`")?;
+                let (name, _) = self.expect_ident("имя переменной в `let`")?;
+                let (ty, _) = self.expect_type("тип переменной в `let`")?;
+                self.expect_rparen("объявлении `let`")?;
+                let value = self.parse_expr()?;
+                self.expect_rparen("форме `let`")?;
+                Ok(Stmt::Let { name, ty, value, span })
+            }
+            "ret" => {
+                let value = match self.peek().kind {
+                    Tok::RParen => None,
+                    _ => Some(self.parse_expr()?),
+                };
+                self.expect_rparen("форме `ret`")?;
+                Ok(Stmt::Ret { value, span })
+            }
+            "if" | "while" => self.err(
+                format!("форма `{head}` появится на Этапе 2 и пока не поддержана"),
+                hspan,
+            ),
+            _ => {
+                let mut args = Vec::new();
+                while !matches!(self.peek().kind, Tok::RParen) {
+                    if matches!(self.peek().kind, Tok::Eof) {
+                        let s = self.peek().span;
+                        return self.err(format!("не закрыт вызов `{head}`: не найдена `)`"), s);
+                    }
+                    args.push(self.parse_expr()?);
+                }
+                self.expect_rparen("вызове")?;
+                Ok(Stmt::Expr(Expr::Call { op: head, args, span }))
+            }
+        }
+    }
+
+    fn parse_expr(&mut self) -> Result<Expr, ParseError> {
+        let t = self.peek().clone();
+        match t.kind {
+            Tok::Int(value) => {
+                self.bump();
+                Ok(Expr::Int { value, span: t.span })
+            }
+            Tok::Float(value) => {
+                self.bump();
+                Ok(Expr::Float { value, span: t.span })
+            }
+            Tok::Ident(name) => {
+                self.bump();
+                Ok(Expr::Ident { name, span: t.span })
+            }
+            Tok::LParen => {
+                let span = self.expect_lparen("вызове операции")?;
+                let (op, _) = self.expect_ident("имя операции")?;
+                let mut args = Vec::new();
+                while !matches!(self.peek().kind, Tok::RParen) {
+                    if matches!(self.peek().kind, Tok::Eof) {
+                        let s = self.peek().span;
+                        return self.err(format!("не закрыт вызов `{op}`: не найдена `)`"), s);
+                    }
+                    args.push(self.parse_expr()?);
+                }
+                self.expect_rparen("вызове операции")?;
+                Ok(Expr::Call { op, args, span })
+            }
+            Tok::RParen => self.err("неожиданная `)`", t.span),
+            Tok::Eof => self.err("неожиданный конец файла: ожидалось выражение", t.span),
+        }
+    }
+}
+
+pub fn parse(toks: &[Token]) -> Result<Program, Vec<ParseError>> {
+    Parser::new(toks).parse_program()
+}
