@@ -888,6 +888,10 @@ impl Codegen {
         let Expr::Int { value: imm, .. } = &args[1] else {
             return false;
         };
+        // `add qword [mem], imm` принимает только sign-extended imm32.
+        if i32::try_from(*imm).is_err() {
+            return false;
+        }
         match op.as_str() {
             "i64.add" => self.ins(&format!("add qword [rbp{off}], {imm}")),
             "i64.sub" => self.ins(&format!("sub qword [rbp{off}], {imm}")),
@@ -1203,10 +1207,17 @@ impl Codegen {
             "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.add_pd"
             | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" | "avx.hadd_ps" | "sse.add_ps"
             | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" | "sse.hadd_ps" | "sse.add_epi32"
-            | "sse.sub_epi32" | "sse.mul_epi32" => {
+            | "sse.sub_epi32" | "sse.mul_epi32" | "sse.xor_si128" => {
                 let vty = sema::builtin_sig(op).map(|s| s.ret).unwrap_or(Ty::Void);
                 self.vec_bin(op, vty, &args[0], &args[1], dst)
             }
+
+            // ---- AES-NI и CRC32C (Sandy Bridge) ----
+            "aes.enc" | "aes.enc_last" | "aes.dec" | "aes.dec_last" => {
+                self.aes_round(op, &args[0], &args[1], dst)
+            }
+            "aes.imc" => self.aes_imc(&args[0], dst),
+            "sse4.crc32_u64" => self.crc32_u64(&args[0], &args[1], span, dst),
 
             // Старшая половина ymm -> xmm: vextractf128 (AVX 1.0).
             "avx.extract_f128_hi" => {
@@ -1329,10 +1340,28 @@ impl Codegen {
             _ => "",
         };
 
-        // 1. Правый операнд — константа: второй регистр не нужен.
-        if let Expr::Int { value, .. } = rhs {
+        // 1. Правый операнд — константа: второй регистр не нужен, но только
+        //    если она влезает в sign-extended imm32. `cmp/add/imul r64, imm64`
+        //    в x86-64 не кодируется, NASM молча обрезает такое значение.
+        if let Expr::Int { value, span } = rhs {
             self.eval(lhs, dst, Ty::I64)?;
             let rd = self.rn(Ty::I64, dst);
+            let fits_imm32 = i32::try_from(*value).is_ok();
+            if !fits_imm32 {
+                let t = self.alloc_or(Ty::I64, *span)?;
+                let rt = self.rn(Ty::I64, t);
+                self.ins(&format!("mov {rt}, {value}"));
+                if is_cmp {
+                    self.ins(&format!("cmp {rd}, {rt}"));
+                    self.setcc(op, dst);
+                } else if op == "i64.mul" {
+                    self.ins(&format!("imul {rd}, {rt}"));
+                } else {
+                    self.ins(&format!("{arith} {rd}, {rt}"));
+                }
+                self.free(Ty::I64, t);
+                return Ok(());
+            }
             if is_cmp {
                 self.ins(&format!("cmp {rd}, {value}"));
                 self.setcc(op, dst);
@@ -1489,6 +1518,7 @@ impl Codegen {
                 "add_epi32" => "vpaddd",
                 "sub_epi32" => "vpsubd",
                 "mul_epi32" => "vpmulld",
+                "xor_si128" => "vpxor",
                 other => {
                     return Err(CodegenError {
                         msg: format!("неизвестная целочисленная векторная операция `{other}`"),
@@ -1545,6 +1575,89 @@ impl Codegen {
                 self.eval(rhs, dst, ty)?;
                 self.ins(&format!("{mnem} {rd}, [rsp], {rd}"));
                 self.drop_spill(ty);
+            }
+        }
+        Ok(())
+    }
+
+    /// Раунд AES-NI. На Sandy Bridge форма без VEX: `aesenc dst, src`, где
+    /// `dst` уже содержит состояние и перезаписывается результатом
+    /// (`vaesenc` из AVX-512 на этом CPU даёт SIGILL).
+    fn aes_round(
+        &mut self,
+        op: &str,
+        state: &Expr,
+        key: &Expr,
+        dst: usize,
+    ) -> Result<(), CodegenError> {
+        self.comment(&format!("({op} ...)"));
+        let mnem = match op {
+            "aes.enc" => "aesenc",
+            "aes.enc_last" => "aesenclast",
+            "aes.dec" => "aesdec",
+            "aes.dec_last" => "aesdeclast",
+            other => {
+                return Err(CodegenError {
+                    msg: format!("неизвестная AES-операция `{other}`"),
+                    span: Span::default(),
+                });
+            }
+        };
+        self.eval(state, dst, Ty::Vec4i)?;
+        let rd = self.rn(Ty::Vec4i, dst);
+
+        if let Expr::Ident { name, .. } = key {
+            let src = match self.promoted.get(name).copied() {
+                Some((pidx, pty)) => self.rn(pty, pidx),
+                None => self.slot_or_pin(name),
+            };
+            self.ins(&format!("{mnem} {rd}, {src}"));
+            return Ok(());
+        }
+        // Раундовый ключ прямо из памяти: aesenc умеет `xmm, m128`.
+        if let Some(m) = self.mem_of(key) {
+            self.ins(&format!("{mnem} {rd}, {m}"));
+            return Ok(());
+        }
+        let t = self.alloc_or(Ty::Vec4i, key.span())?;
+        self.eval(key, t, Ty::Vec4i)?;
+        let rt = self.rn(Ty::Vec4i, t);
+        self.ins(&format!("{mnem} {rd}, {rt}"));
+        self.free(Ty::Vec4i, t);
+        Ok(())
+    }
+
+    /// `aesimc dst, src` — InvMixColumns раундового ключа (подготовка ключей
+    /// для эквивалентного обратного шифра).
+    fn aes_imc(&mut self, src: &Expr, dst: usize) -> Result<(), CodegenError> {
+        self.comment("(aes.imc)");
+        self.eval(src, dst, Ty::Vec4i)?;
+        let rd = self.rn(Ty::Vec4i, dst);
+        // Источник и приёмник совпадают: aesimc читает регистр до записи.
+        self.ins(&format!("aesimc {rd}, {rd}"));
+        Ok(())
+    }
+
+    /// `crc32 r64, r64` — CRC32C сразу для 8 байт; верхние 32 бита
+    /// результата обнуляются (тип `i64`, биты трактуются как беззнаковые).
+    fn crc32_u64(
+        &mut self,
+        acc: &Expr,
+        data: &Expr,
+        span: Span,
+        dst: usize,
+    ) -> Result<(), CodegenError> {
+        self.comment("(sse4.crc32_u64)");
+        self.eval(acc, dst, Ty::I64)?;
+        let rd = self.rn(Ty::I64, dst);
+        match self.value_reg(data) {
+            Some(rs) => self.ins(&format!("crc32 {rd}, {rs}")),
+            None => {
+                let t = self.alloc_or(Ty::I64, span)?;
+                self.eval(data, t, Ty::I64)?;
+                let rs = self.rn(Ty::I64, t);
+                self.ins(&format!("crc32 {rd}, {rs}"));
+                self.free(Ty::I64, t);
             }
         }
         Ok(())
@@ -1819,10 +1932,21 @@ impl Codegen {
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off value)"));
         let vty = self.ty_of(val);
-        let v = self.alloc_or(vty, span)?;
-        self.eval(val, v, vty)?;
+        let direct = match val {
+            Expr::Ident { name, .. } => self.var_reg(name, vty),
+            _ => None,
+        };
+        let mut tmp: Option<usize> = None;
+        let rv = match direct {
+            Some(r) => r,
+            None => {
+                let v = self.alloc_or(vty, span)?;
+                self.eval(val, v, vty)?;
+                tmp = Some(v);
+                self.rn(vty, v)
+            }
+        };
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
-        let rv = self.rn(vty, v);
         match op {
             "store.i64" => self.ins(&format!("mov {m}, {rv}")),
             "store.f64" => self.ins(&format!("vmovsd {m}, {rv}")),
@@ -1835,7 +1959,9 @@ impl Codegen {
         if let Some(t) = base_tmp {
             self.free(Ty::Ptr, t);
         }
-        self.free(vty, v);
+        if let Some(v) = tmp {
+            self.free(vty, v);
+        }
         Ok(())
     }
 
@@ -1865,6 +1991,22 @@ impl Codegen {
         Ok(())
     }
 
+    /// Регистр, в котором уже лежит переменная `name` нужного типа
+    /// (промоция или пин), без обращения к слоту.
+    fn var_reg(&self, name: &str, ty: Ty) -> Option<String> {
+        if let Some((idx, t)) = self.promoted.get(name).copied() {
+            if t == ty {
+                return Some(self.rn(t, idx));
+            }
+        }
+        let (off, sty) = *self.slots.get(name)?;
+        if sty != ty {
+            return None;
+        }
+        let (idx, t) = self.pinned.get(&off).copied()?;
+        if t == ty { Some(self.rn(t, idx)) } else { None }
+    }
+
     fn gen_vec_store(
         &mut self,
         op: &str,
@@ -1875,10 +2017,22 @@ impl Codegen {
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off value)"));
         let vty = self.ty_of(val);
-        let v = self.alloc_or(vty, span)?;
-        self.eval(val, v, vty)?;
+        // Значение уже в регистре (промоция/пин) — пишем напрямую, без копии.
+        let direct = match val {
+            Expr::Ident { name, .. } => self.var_reg(name, vty),
+            _ => None,
+        };
+        let mut tmp: Option<usize> = None;
+        let rv = match direct {
+            Some(r) => r,
+            None => {
+                let v = self.alloc_or(vty, span)?;
+                self.eval(val, v, vty)?;
+                tmp = Some(v);
+                self.rn(vty, v)
+            }
+        };
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
-        let rv = self.rn(vty, v);
         match op {
             "avx.store_ps" | "avx.store_pd" => self.ins(&format!("vmovups {m}, {rv}")),
             "sse.store_ps" => self.ins(&format!("vmovups {m}, {rv}")),
@@ -1891,7 +2045,9 @@ impl Codegen {
         if let Some(t) = base_tmp {
             self.free(Ty::Ptr, t);
         }
-        self.free(vty, v);
+        if let Some(v) = tmp {
+            self.free(vty, v);
+        }
         Ok(())
     }
 

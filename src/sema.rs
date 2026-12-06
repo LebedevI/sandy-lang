@@ -107,6 +107,22 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "sse.broadcast_ss" => sig(&[Ty::F32], Ty::Vec4f),
         "sse.broadcast_epi32" => sig(&[Ty::I64], Ty::Vec4i),
 
+        // ---- AES-NI: 128-битные блоки в XMM (Sandy Bridge, legacy SSE-формы) ----
+        // На Sandy Bridge AES-NI не имеет VEX-кодировки: `vaesenc` и т.п.
+        // появились только с AVX-512 (VAES), на этом CPU дают SIGILL.
+        // `aesenc dst, src` — двухоперандная форма, dst является и состоянием.
+        "aes.enc" | "aes.enc_last" | "aes.dec" | "aes.dec_last" => {
+            sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i)
+        }
+        "aes.imc" => sig(&[Ty::Vec4i], Ty::Vec4i),
+        // Побитовое XOR 128-битных значений: начальный AddRoundKey и CTR/CBC.
+        "sse.xor_si128" => sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+
+        // ---- SSE4.2 CRC32C (Castagnoli), 8 байт за инструкцию ----
+        // Биты трактуются как беззнаковые; отдельного u64->i64 в языке нет,
+        // поэтому результат — i64 с нулевой верхней половиной.
+        "sse4.crc32_u64" => sig(&[Ty::I64, Ty::I64], Ty::I64),
+
         // ---- системные вызовы ----
         "sys.exit" => sig(&[Ty::I64], Ty::Never),
 
