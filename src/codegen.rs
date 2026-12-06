@@ -85,6 +85,8 @@ pub struct Codegen {
     vec_ty: [Ty; VEC_POOL],
     /// Переменные, вынесенные в регистры на время цикла (`while`).
     promoted: HashMap<String, (usize, Ty)>,
+    /// Локальные переменные, значение которых лежит в регистре, а не в слоте.
+    pinned: HashMap<i32, (usize, Ty)>,
 }
 
 pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
@@ -114,6 +116,7 @@ pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
         int_ty: [Ty::I64; 9],
         vec_ty: [Ty::Void; VEC_POOL],
         promoted: HashMap::new(),
+        pinned: HashMap::new(),
     };
     let mut errs = Vec::new();
 
@@ -434,6 +437,36 @@ impl Codegen {
         }
     }
 
+    /// Слить «прижатые» значения в их слоты и освободить регистры.
+    /// Вызывается на границах блоков (ветки `if`, тело цикла, вход в цикл),
+    /// где выше прижатых регистров нет временных значений.
+    fn flush_pins(&mut self) {
+        if self.pinned.is_empty() {
+            return;
+        }
+        let mut entries: Vec<(i32, usize, Ty)> = self
+            .pinned
+            .drain()
+            .map(|(off, (idx, ty))| (off, idx, ty))
+            .collect();
+        // Свобождать надо в порядке, обратном выделению.
+        entries.sort_by(|a, b| b.1.cmp(&a.1));
+        for (off, idx, ty) in entries {
+            self.store_slot(off, ty, idx);
+            self.free(ty, idx);
+        }
+    }
+
+    /// Регистр под значение оператора: при нехватке пула сначала сливаются
+    /// прижатые локальные переменные.
+    fn stmt_alloc(&mut self, ty: Ty, span: Span) -> Result<usize, CodegenError> {
+        if let Some(i) = self.alloc(ty) {
+            return Ok(i);
+        }
+        self.flush_pins();
+        self.alloc_or(ty, span)
+    }
+
     // ---------- стек только для переполнения пула и границ `call` ----------
 
     fn spill_reg(&mut self, ty: Ty, idx: usize) {
@@ -513,7 +546,30 @@ impl Codegen {
 
     // ---------- доступ к слотам кадра ----------
 
+    /// Операнд значения переменной: регистр, если она прижата, иначе слот.
+    fn slot_or_pin(&self, name: &str) -> String {
+        let (off, _) = self.slots[name];
+        if let Some((idx, pty)) = self.pinned.get(&off).copied() {
+            return self.rn(pty, idx);
+        }
+        if cls_of(self.slots[name].1) == Cls::Int {
+            format!("qword [rbp{off}]")
+        } else {
+            format!("[rbp{off}]")
+        }
+    }
+
     fn load_slot(&mut self, off: i32, ty: Ty, idx: usize) {
+        if let Some((pidx, pty)) = self.pinned.get(&off).copied() {
+            if pidx != idx {
+                let (src, d) = (self.rn(pty, pidx), self.rn(ty, idx));
+                match cls_of(ty) {
+                    Cls::Int => self.ins(&format!("mov {d}, {src}")),
+                    _ => self.ins(&format!("vmovaps {d}, {src}")),
+                }
+            }
+            return;
+        }
         let r = self.rn(ty, idx);
         match cls_of(ty) {
             Cls::Int => self.ins(&format!("mov {r}, [rbp{off}]")),
@@ -556,6 +612,7 @@ impl Codegen {
     fn gen_fn(&mut self, f: &FnDef) -> Result<(), CodegenError> {
         self.slots.clear();
         self.promoted.clear();
+        self.pinned.clear();
         self.int_next = 0;
         self.vec_next = 0;
         // `_start` получает управление сразу от ядра: его rsp выровнен по 16,
@@ -652,10 +709,15 @@ impl Codegen {
             Stmt::Let { name, value, .. } => {
                 self.comment(&format!("(let {name} ...)"));
                 let (off, ty) = self.slots[name];
-                let idx = self.alloc_or(ty, s.span())?;
+                // Значение остаётся в регистре («прижато» к своему слоту):
+                // запись в память — только при переполнении пула или на
+                // границе блока.
+                let idx = match self.pinned.get(&off).copied() {
+                    Some((i, _)) => i,
+                    None => self.stmt_alloc(ty, s.span())?,
+                };
                 self.eval(value, idx, ty)?;
-                self.store_slot(off, ty, idx);
-                self.free(ty, idx);
+                self.pinned.insert(off, (idx, ty));
                 Ok(false)
             }
             Stmt::Set { name, value, .. } => {
@@ -665,13 +727,15 @@ impl Codegen {
                     return Ok(false);
                 }
                 let (off, ty) = self.slots[name];
-                if self.try_mem_rmw(name, value, off, ty) {
+                if !self.pinned.contains_key(&off) && self.try_mem_rmw(name, value, off, ty) {
                     return Ok(false);
                 }
-                let idx = self.alloc_or(ty, s.span())?;
+                let idx = match self.pinned.get(&off).copied() {
+                    Some((i, _)) => i,
+                    None => self.stmt_alloc(ty, s.span())?,
+                };
                 self.eval(value, idx, ty)?;
-                self.store_slot(off, ty, idx);
-                self.free(ty, idx);
+                self.pinned.insert(off, (idx, ty));
                 Ok(false)
             }
             Stmt::Ret { value, .. } => {
@@ -704,6 +768,9 @@ impl Codegen {
                 self.comment("(if ...)");
                 self.gen_cond(cond, &else_lbl, false)?;
                 let then_div = self.gen_block(then_body)?;
+                // Выход из ветки: прижатые значения сбрасываются в слоты,
+                // иначе другой путь оставит в регистре мусор.
+                self.flush_pins();
                 if !then_div {
                     self.ins(&format!("jmp {end_lbl}"));
                 }
@@ -712,6 +779,7 @@ impl Codegen {
                     Some(b) => self.gen_block(b)?,
                     None => false,
                 };
+                self.flush_pins();
                 self.label(&end_lbl);
                 Ok(then_div && else_div && else_body.is_some())
             }
@@ -719,6 +787,7 @@ impl Codegen {
                 let cond_lbl = self.new_label("while_cond");
                 let end_lbl = self.new_label("while_end");
                 self.comment("(while ...)");
+                self.flush_pins();
                 let promoted = self.begin_loop_promotion(body);
                 // Вращение цикла: условие проверяется внизу, тело
                 // выполняется без лишнего безусловного перехода.
@@ -726,6 +795,9 @@ impl Codegen {
                 self.ins(&format!("jmp {cond_lbl}"));
                 self.label(&body_lbl);
                 self.gen_block(body)?;
+                // Тело может не выполниться ни разу — прижатые значения
+                // нельзя выпускать за пределы цикла.
+                self.flush_pins();
                 self.label(&cond_lbl);
                 self.gen_cond(cond, &body_lbl, true)?;
                 self.label(&end_lbl);
@@ -835,15 +907,29 @@ impl Codegen {
         added
     }
 
-    fn end_loop_promotion(&mut self, added: Vec<(String, usize, Ty, bool)>) {
-        for (name, idx, ty, write_back) in added.iter().rev() {
-            if *write_back {
-                if let Some((off, _)) = self.slots.get(name).copied() {
-                    self.store_slot(off, *ty, *idx);
-                }
+    /// Выход из цикла: изменённые переменные не сбрасываются в память сразу,
+    /// а «прижимаются» к своим слотам — следующий оператор прочитает их из
+    /// регистра. В слоты они уйдут только при переполнении пула или на
+    /// границе блока (`flush_pins`).
+    fn end_loop_promotion(&mut self, mut added: Vec<(String, usize, Ty, bool)>) {
+        // Сначала более высокие регистры: освобождать можно только вершину пула.
+        added.sort_by(|a, b| b.1.cmp(&a.1));
+        for (name, idx, ty, write_back) in added {
+            self.promoted.remove(&name);
+            let Some((off, _)) = self.slots.get(&name).copied() else {
+                self.free(ty, idx);
+                continue;
+            };
+            let at_top = match cls_of(ty) {
+                Cls::Int => idx + 1 == self.int_next,
+                _ => idx + 1 == self.vec_next,
+            };
+            if write_back || !at_top {
+                // Значение остаётся в регистре и «прижимается» к слоту.
+                self.pinned.insert(off, (idx, ty));
+            } else {
+                self.free(ty, idx);
             }
-            self.promoted.remove(name);
-            self.free(*ty, *idx);
         }
     }
 
@@ -881,8 +967,8 @@ impl Codegen {
                             let rp = self.rn(pty, pidx);
                             self.ins(&format!("cmp {rd}, {rp}"));
                         } else {
-                            let (off, _) = self.slots[name];
-                            self.ins(&format!("cmp {rd}, qword [rbp{off}]"));
+                            let src = self.slot_or_pin(name);
+                            self.ins(&format!("cmp {rd}, {src}"));
                         }
                     }
                     other => {
@@ -1021,10 +1107,38 @@ impl Codegen {
             }
 
             "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.add_pd"
-            | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" | "sse.add_ps" | "sse.sub_ps"
-            | "sse.mul_ps" | "sse.div_ps" | "sse.add_epi32" | "sse.sub_epi32" | "sse.mul_epi32" => {
+            | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" | "avx.hadd_ps" | "sse.add_ps"
+            | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" | "sse.hadd_ps" | "sse.add_epi32"
+            | "sse.sub_epi32" | "sse.mul_epi32" => {
                 let vty = sema::builtin_sig(op).map(|s| s.ret).unwrap_or(Ty::Void);
                 self.vec_bin(op, vty, &args[0], &args[1], dst)
+            }
+
+            // Старшая половина ymm -> xmm: vextractf128 (AVX 1.0).
+            "avx.extract_f128_hi" => {
+                self.comment("(avx.extract_f128_hi)");
+                let s = self.alloc_or(Ty::Vec8f, span)?;
+                self.eval(&args[0], s, Ty::Vec8f)?;
+                let (rs, rd) = (format!("ymm{s}"), self.rn(ty, dst));
+                self.ins(&format!("vextractf128 {rd}, {rs}, 1"));
+                self.free(Ty::Vec8f, s);
+                Ok(())
+            }
+            // Младшая половина ymm — тот же физический регистр: копия нужна,
+            // только если регистр результата другой.
+            "avx.cast_f128_lo" => {
+                // Младшая половина ymmN — это тот же регистр xmmN: считается
+                // прямо в приёмник, без перемещений.
+                self.comment("(avx.cast_f128_lo)");
+                self.eval(&args[0], dst, Ty::Vec8f)?;
+                Ok(())
+            }
+            // Нулевой f32 у vec4f — младшие 32 бита того же xmm.
+            "sse.extract_f32_0" => {
+                // Нулевой f32 — младшие 32 бита того же xmm.
+                self.comment("(sse.extract_f32_0)");
+                self.eval(&args[0], dst, Ty::Vec4f)?;
+                Ok(())
             }
 
             "avx.broadcast_ss" | "avx.broadcast_sd" | "sse.broadcast_ss" => {
@@ -1136,12 +1250,11 @@ impl Codegen {
         // 4. Правый операнд — переменная: регистр (промоция) или слот кадра.
         if let Expr::Ident { name, .. } = rhs {
             let promoted = self.promoted.get(name).copied();
-            let off = self.slots[name].0;
             self.eval(lhs, dst, Ty::I64)?;
             let rd = self.rn(Ty::I64, dst);
             let src = match promoted {
                 Some((pidx, pty)) => self.rn(pty, pidx),
-                None => format!("qword [rbp{off}]"),
+                None => self.slot_or_pin(name),
             };
             if is_cmp {
                 self.ins(&format!("cmp {rd}, {src}"));
@@ -1222,7 +1335,7 @@ impl Codegen {
         if let Expr::Ident { name, .. } = rhs {
             let src = match self.promoted.get(name).copied() {
                 Some((pidx, pty)) => self.rn(pty, pidx),
-                None => format!("[rbp{}]", self.slots[name].0),
+                None => self.slot_or_pin(name),
             };
             self.ins(&format!("{mnem} {rd}, {rd}, {src}"));
             return Ok(());
@@ -1277,6 +1390,7 @@ impl Codegen {
                 "sub_ps" => "vsubps",
                 "mul_ps" => "vmulps",
                 "div_ps" => "vdivps",
+                "hadd_ps" => "vhaddps",
                 "add_pd" => "vaddpd",
                 "sub_pd" => "vsubpd",
                 "mul_pd" => "vmulpd",
@@ -1296,7 +1410,7 @@ impl Codegen {
         if let Expr::Ident { name, .. } = rhs {
             let src = match self.promoted.get(name).copied() {
                 Some((pidx, pty)) => self.rn(pty, pidx),
-                None => format!("[rbp{}]", self.slots[name].0),
+                None => self.slot_or_pin(name),
             };
             self.ins(&format!("{mnem} {rd}, {rd}, {src}"));
             return Ok(());
@@ -1409,25 +1523,91 @@ impl Codegen {
         Ok(())
     }
 
-    /// Операнд памяти для `ptr + off`: `[rcx]`, `[rcx+rax]`, `[rcx-16]`.
+    /// Регистр, в котором лежит целочисленная переменная (промоция или пин),
+    /// если она вообще в регистре.
+    fn value_reg(&self, e: &Expr) -> Option<String> {
+        let Expr::Ident { name, .. } = e else {
+            return None;
+        };
+        if let Some((idx, ty)) = self.promoted.get(name).copied() {
+            if cls_of(ty) == Cls::Int {
+                return Some(INT_POOL[idx].to_string());
+            }
+        }
+        let (slot, ty) = *self.slots.get(name)?;
+        if cls_of(ty) != Cls::Int {
+            return None;
+        }
+        let (idx, _) = self.pinned.get(&slot).copied()?;
+        Some(INT_POOL[idx].to_string())
+    }
+
+    /// Хвост адреса (`+rax+32`, `-16`, ``), если смещение сворачивается
+    /// в base+index+disp без вычислений в регистрах.
+    fn simple_off(&self, off: &Expr) -> Option<String> {
+        fn disp(v: i64) -> String {
+            if v == 0 {
+                String::new()
+            } else if v < 0 {
+                format!("{v}")
+            } else {
+                format!("+{v}")
+            }
+        }
+        match off {
+            Expr::Int { value, .. } => Some(disp(*value)),
+            Expr::Ident { .. } => self.value_reg(off).map(|r| format!("+{r}")),
+            Expr::Call { op, args, .. } if args.len() == 2 => {
+                let sign: i64 = match op.as_str() {
+                    "i64.add" => 1,
+                    "i64.sub" => -1,
+                    _ => return None,
+                };
+                let Expr::Int { value, .. } = &args[1] else {
+                    return None;
+                };
+                let base = self.simple_off(&args[0])?;
+                // Не больше одного индексного регистра в операнде.
+                if base.matches('+').count() > 1 {
+                    return None;
+                }
+                Some(format!("{base}{}", disp(value.checked_mul(sign)?)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Операнд памяти для `ptr + off`: `[rcx]`, `[rcx+rax]`, `[rcx+rax+32]`.
     /// Указатель из слота подгружается в скретч-регистр (слот хранит сам
-    /// адрес, поэтому в base+index его подставлять нельзя).
-    /// Возвращает операнд и временный регистр, который надо освободить.
+    /// адрес, поэтому в base+index его подставлять нельзя), а невыразимое
+    /// смещение считается в отдельный индексный регистр — базовый регистр
+    /// (особенно промотированный указатель) не мутируется.
+    /// Возвращает (операнд, временный базовый, временный индексный);
+    /// освобождать в обратном порядке: сначала индексный, потом базовый.
     fn addr_operand(
         &mut self,
         ptr: &Expr,
         off: &Expr,
-    ) -> Result<(String, Option<usize>), CodegenError> {
-        let (base, tmp) = match ptr {
-            Expr::Ident { name, .. } => match self.promoted.get(name).copied() {
-                Some((pidx, pty)) if cls_of(pty) == Cls::Int => (INT_POOL[pidx].to_string(), None),
-                _ => {
-                    let t = self.alloc_or(Ty::Ptr, ptr.span())?;
-                    let (slot, _) = self.slots[name];
-                    self.ins(&format!("mov {}, [rbp{slot}]", INT_POOL[t]));
-                    (INT_POOL[t].to_string(), Some(t))
+    ) -> Result<(String, Option<usize>, Option<usize>), CodegenError> {
+        let base = match ptr {
+            Expr::Ident { name, .. } => {
+                let (slot, _) = self.slots[name];
+                match self.promoted.get(name).copied() {
+                    Some((pidx, pty)) if cls_of(pty) == Cls::Int => {
+                        (INT_POOL[pidx].to_string(), None)
+                    }
+                    _ => match self.pinned.get(&slot).copied() {
+                        Some((pidx, pty)) if cls_of(pty) == Cls::Int => {
+                            (INT_POOL[pidx].to_string(), None)
+                        }
+                        _ => {
+                            let t = self.alloc_or(Ty::Ptr, ptr.span())?;
+                            self.ins(&format!("mov {}, [rbp{slot}]", INT_POOL[t]));
+                            (INT_POOL[t].to_string(), Some(t))
+                        }
+                    },
                 }
-            },
+            }
             _ => {
                 let t = self.alloc_or(Ty::Ptr, ptr.span())?;
                 self.gen_ptr_into(ptr, t)?;
@@ -1435,34 +1615,15 @@ impl Codegen {
             }
         };
 
-        let suffix = match off {
-            Expr::Int { value: 0, .. } => String::new(),
-            Expr::Int { value, .. } => {
-                if *value < 0 {
-                    format!("{value}")
-                } else {
-                    format!("+{value}")
-                }
-            }
-            Expr::Ident { name, .. } => match self.promoted.get(name).copied() {
-                Some((pidx, pty)) if cls_of(pty) == Cls::Int => format!("+{}", INT_POOL[pidx]),
-                _ => {
-                    let t = self.alloc_or(Ty::I64, off.span())?;
-                    self.eval(off, t, Ty::I64)?;
-                    self.ins(&format!("add {base}, {}", INT_POOL[t]));
-                    self.free(Ty::I64, t);
-                    String::new()
-                }
-            },
-            _ => {
+        let (suffix, idx_tmp) = match self.simple_off(off) {
+            Some(s) => (s, None),
+            None => {
                 let t = self.alloc_or(Ty::I64, off.span())?;
                 self.eval(off, t, Ty::I64)?;
-                self.ins(&format!("add {base}, {}", INT_POOL[t]));
-                self.free(Ty::I64, t);
-                String::new()
+                (format!("+{}", INT_POOL[t]), Some(t))
             }
         };
-        Ok((format!("[{base}{suffix}]"), tmp))
+        Ok((format!("[{}{suffix}]", base.0), base.1, idx_tmp))
     }
 
     /// Значение-указатель в регистре `dst` (для `alloc_aligned` — сразу `lea`).
@@ -1519,7 +1680,7 @@ impl Codegen {
         ty: Ty,
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off)"));
-        let (m, tmp) = self.addr_operand(ptr, off)?;
+        let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
         let rd = self.rn(ty, dst);
         match op {
             "load.i64" => self.ins(&format!("mov {rd}, {m}")),
@@ -1527,7 +1688,10 @@ impl Codegen {
             "load.f32" => self.ins(&format!("vmovss {rd}, {m}")),
             _ => unreachable!(),
         }
-        if let Some(t) = tmp {
+        if let Some(t) = idx_tmp {
+            self.free(Ty::I64, t);
+        }
+        if let Some(t) = base_tmp {
             self.free(Ty::Ptr, t);
         }
         Ok(())
@@ -1545,7 +1709,7 @@ impl Codegen {
         let vty = self.ty_of(val);
         let v = self.alloc_or(vty, span)?;
         self.eval(val, v, vty)?;
-        let (m, tmp) = self.addr_operand(ptr, off)?;
+        let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
         let rv = self.rn(vty, v);
         match op {
             "store.i64" => self.ins(&format!("mov {m}, {rv}")),
@@ -1553,7 +1717,10 @@ impl Codegen {
             "store.f32" => self.ins(&format!("vmovss {m}, {rv}")),
             _ => unreachable!(),
         }
-        if let Some(t) = tmp {
+        if let Some(t) = idx_tmp {
+            self.free(Ty::I64, t);
+        }
+        if let Some(t) = base_tmp {
             self.free(Ty::Ptr, t);
         }
         self.free(vty, v);
@@ -1569,7 +1736,7 @@ impl Codegen {
         ty: Ty,
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off)"));
-        let (m, tmp) = self.addr_operand(ptr, off)?;
+        let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
         let rd = self.rn(ty, dst);
         match op {
             "avx.load_ps" | "avx.load_pd" => self.ins(&format!("vmovups {rd}, {m}")),
@@ -1577,7 +1744,10 @@ impl Codegen {
             "sse.load_epi32" => self.ins(&format!("vmovdqu {rd}, {m}")),
             _ => unreachable!(),
         }
-        if let Some(t) = tmp {
+        if let Some(t) = idx_tmp {
+            self.free(Ty::I64, t);
+        }
+        if let Some(t) = base_tmp {
             self.free(Ty::Ptr, t);
         }
         Ok(())
@@ -1595,7 +1765,7 @@ impl Codegen {
         let vty = self.ty_of(val);
         let v = self.alloc_or(vty, span)?;
         self.eval(val, v, vty)?;
-        let (m, tmp) = self.addr_operand(ptr, off)?;
+        let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
         let rv = self.rn(vty, v);
         match op {
             "avx.store_ps" | "avx.store_pd" => self.ins(&format!("vmovups {m}, {rv}")),
@@ -1603,7 +1773,10 @@ impl Codegen {
             "sse.store_epi32" => self.ins(&format!("vmovdqu {m}, {rv}")),
             _ => unreachable!(),
         }
-        if let Some(t) = tmp {
+        if let Some(t) = idx_tmp {
+            self.free(Ty::I64, t);
+        }
+        if let Some(t) = base_tmp {
             self.free(Ty::Ptr, t);
         }
         self.free(vty, v);

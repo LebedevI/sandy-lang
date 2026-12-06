@@ -88,6 +88,19 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "sse.load_epi32" => sig(&[Ty::Ptr, Ty::I64], Ty::Vec4i),
         "sse.store_epi32" => sig(&[Ty::Ptr, Ty::I64, Ty::Vec4i], Ty::Void),
 
+        // ---- векторы: горизонтальные операции и извлечение половин ----
+        // vhaddps есть в AVX 1.0 (не AVX2): складывает соседние пары внутри
+        // каждой 128-битной половины.
+        "avx.hadd_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+        "sse.hadd_ps" => sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f),
+        // vextractf128 — AVX 1.0: старшая половина ymm -> xmm.
+        "avx.extract_f128_hi" => sig(&[Ty::Vec8f], Ty::Vec4f),
+        // Младшая половина ymm — это тот же регистр xmm; отдельной
+        // инструкции не требуется, только перемещение при dst != src.
+        "avx.cast_f128_lo" => sig(&[Ty::Vec8f], Ty::Vec4f),
+        // Нулевой float у vec4f — младшие 32 бита xmm.
+        "sse.extract_f32_0" => sig(&[Ty::Vec4f], Ty::F32),
+
         // ---- векторы: заполнение скаляром ----
         "avx.broadcast_ss" => sig(&[Ty::F32], Ty::Vec8f),
         "avx.broadcast_sd" => sig(&[Ty::F64], Ty::Vec4d),

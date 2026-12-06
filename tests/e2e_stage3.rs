@@ -136,10 +136,18 @@ fn vec8f_broadcast_mul() {
     let asm = asm_of(&d);
     assert!(has_op(&asm, "vmulps", "ymm"), "нет vmulps ymm:\n{asm}");
     // Broadcast обязан использовать форму с источником в памяти:
-    // регистровая форма на Sandy Bridge вызывает SIGILL.
+    // регистровая форма на Sandy Bridge вызывает SIGILL. Номер регистра
+    // выбирает аллокатор, поэтому проверяем форму, а не `ymm0`.
+    let mem_form = asm.lines().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("vbroadcastss ymm") && t.contains("dword [rsp]")
+    });
+    assert!(mem_form, "broadcast должен читать из памяти:\n{asm}");
     assert!(
-        asm.contains("vbroadcastss ymm0, dword [rsp]"),
-        "broadcast должен читать из памяти"
+        !asm.contains("vbroadcastss ymm0, xmm")
+            && !asm.contains("vbroadcastss ymm1, xmm")
+            && !asm.contains("vbroadcastss ymm2, xmm"),
+        "регистровая форма vbroadcastss — это AVX2"
     );
 }
 
