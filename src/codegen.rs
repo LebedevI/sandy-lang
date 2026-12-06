@@ -1370,6 +1370,35 @@ impl Codegen {
                 Ok(())
             }
 
+            // ---- адресная арифметика, атомики, futex, потоки ----
+            "ptr.add" => {
+                self.eval(&args[0], dst, Ty::Ptr)?;
+                let rd = self.rn(Ty::Ptr, dst);
+                self.comment("(ptr.add)");
+                if let Expr::Int { value, .. } = &args[1] {
+                    if i32::try_from(*value).is_ok() {
+                        self.ins(&format!("add {rd}, {value}"));
+                        return Ok(());
+                    }
+                }
+                let t = self.alloc_or(Ty::I64, span)?;
+                self.eval(&args[1], t, Ty::I64)?;
+                let rt = self.rn(Ty::I64, t);
+                self.ins(&format!("add {rd}, {rt}"));
+                self.free(Ty::I64, t);
+                Ok(())
+            }
+            "atomic.load_i64" => self.gen_load("load.i64", &args[0], &args[1], dst, Ty::I64),
+            "atomic.store_i64" => self.gen_store("store.i64", &args[0], &args[1], &args[2], span),
+            "atomic.add_i64" => self.atomic_add(&args[0], &args[1], &args[2], dst, span),
+            "cpu.pause" => {
+                self.comment("(cpu.pause)");
+                self.ins("pause");
+                Ok(())
+            }
+            "sys.futex_wait" | "sys.futex_wake" => self.futex(op, &args[0], &args[1], dst, span),
+            "thread.spawn" => self.gen_spawn(args, span, dst),
+
             "avx.load_ps" | "avx.load_pd" | "sse.load_ps" | "sse.load_epi32" => {
                 self.gen_vec_load(op, &args[0], &args[1], dst, ty)
             }
@@ -2004,6 +2033,137 @@ impl Codegen {
             let r = self.rn(*t, *i);
             self.restore_named(*t, &r);
         }
+    }
+
+    /// `lock xadd [addr+off], val` — атомарное сложение, возвращает прежнее
+    /// значение (в регистре, который был прибавлен).
+    fn atomic_add(
+        &mut self,
+        ptr: &Expr,
+        off: &Expr,
+        val: &Expr,
+        dst: usize,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        self.comment("(atomic.add_i64 ...)");
+        let t = self.alloc_or(Ty::I64, span)?;
+        self.eval(val, t, Ty::I64)?;
+        let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
+        let rt = self.rn(Ty::I64, t);
+        self.ins(&format!("lock xadd qword {m}, {rt}"));
+        if dst != t {
+            self.ins(&format!("mov {}, {}", self.rn(Ty::I64, dst), rt));
+        }
+        if let Some(x) = idx_tmp {
+            self.free(Ty::I64, x);
+        }
+        if let Some(x) = base_tmp {
+            self.free(Ty::Ptr, x);
+        }
+        self.free(Ty::I64, t);
+        Ok(())
+    }
+
+    /// futex, syscall 202: WAIT_PRIVATE (128) / WAKE_PRIVATE (129).
+    fn futex(
+        &mut self,
+        op: &str,
+        addr: &Expr,
+        val: &Expr,
+        dst: usize,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        self.comment(&format!("({op} ...)"));
+        let t0 = self.alloc_or(Ty::Ptr, span)?;
+        self.eval(addr, t0, Ty::Ptr)?;
+        let t1 = self.alloc_or(Ty::I64, span)?;
+        self.eval(val, t1, Ty::I64)?;
+
+        let args = [t0, t1];
+        let saved = self.save_live_for_call(&args, dst, Ty::I64);
+        self.spill_reg(Ty::Ptr, t0);
+        self.spill_reg(Ty::I64, t1);
+        self.restore_named(Ty::I64, "rdx");
+        self.restore_named(Ty::Ptr, "rdi");
+        let code = if op == "sys.futex_wait" { 128 } else { 129 };
+        self.ins(&format!("mov esi, {code}"));
+        self.ins("xor r10d, r10d");
+        self.ins("xor r8d, r8d");
+        self.ins("xor r9d, r9d");
+        self.ins("mov eax, 202");
+        self.ins("syscall");
+        if dst != 0 {
+            let d = self.rn(Ty::I64, dst);
+            self.ins(&format!("mov {d}, rax"));
+        }
+        self.restore_live(&saved);
+        self.free(Ty::I64, t1);
+        self.free(Ty::Ptr, t0);
+        Ok(())
+    }
+
+    /// `thread.spawn`: clone(CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM).
+    ///
+    /// На вершине нового стека лежат два слова: `[rsp]` — адрес воркера,
+    /// `[rsp+8]` — аргумент. Ребёнок снимает их, выравнивает rsp по 16,
+    /// вызывает воркер и завершает поток `exit(2)` (syscall 60), не трогая
+    /// родителя. Регистры родителя, которые затрёт syscall, сохранены на его
+    /// же стеке — ребёнок к ним не обращается (у него свой стек).
+    fn gen_spawn(&mut self, args: &[Expr], span: Span, dst: usize) -> Result<(), CodegenError> {
+        let Expr::Ident { name, .. } = &args[0] else {
+            return Err(CodegenError {
+                msg: "первый аргумент `thread.spawn` должен быть именем функции".into(),
+                span,
+            });
+        };
+        let fname = name.clone();
+        self.comment(&format!("(thread.spawn {fname} ...)"));
+
+        let top = self.alloc_or(Ty::Ptr, span)?;
+        self.eval(&args[1], top, Ty::Ptr)?;
+        let a = self.alloc_or(Ty::Ptr, span)?;
+        self.eval(&args[2], a, Ty::Ptr)?;
+
+        let saved = self.save_live_for_call(&[top, a], dst, Ty::I64);
+
+        self.ins(&format!("mov rsi, {}", self.rn(Ty::Ptr, top)));
+        self.ins("and rsi, -16");
+        self.ins(&format!("lea rax, [rel {fname}]"));
+        self.ins("mov [rsi-16], rax");
+        self.ins(&format!("mov rax, {}", self.rn(Ty::Ptr, a)));
+        self.ins("mov [rsi-8], rax");
+        self.ins("sub rsi, 16");
+        self.ins("mov edi, 0x50F00");
+        self.ins("xor edx, edx");
+        self.ins("xor r10d, r10d");
+        self.ins("xor r8d, r8d");
+        self.ins("mov eax, 56");
+        self.ins("syscall");
+
+        let child = self.new_label("spawn_child");
+        let end = self.new_label("spawn_end");
+        self.ins("test rax, rax");
+        self.ins(&format!("jz {child}"));
+        if dst != 0 {
+            self.ins(&format!("mov {}, rax", self.rn(Ty::I64, dst)));
+        }
+        self.restore_live(&saved);
+        self.ins(&format!("jmp {end}"));
+
+        self.label(&child);
+        self.ins("mov r9, [rsp]");
+        self.ins("mov rdi, [rsp+8]");
+        self.ins("add rsp, 16");
+        self.ins("xor ebp, ebp");
+        self.ins("call r9");
+        self.ins("xor edi, edi");
+        self.ins("mov eax, 60");
+        self.ins("syscall");
+        self.label(&end);
+
+        self.free(Ty::Ptr, a);
+        self.free(Ty::Ptr, top);
+        Ok(())
     }
 
     /// Вызов внутреннего рантайм-хелпера: аргументы через rdi/rsi/rdx,

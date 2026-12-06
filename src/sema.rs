@@ -140,6 +140,20 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "print.i64" => sig(&[Ty::I64], Ty::Void),
         "print.hex64" => sig(&[Ty::I64], Ty::Void),
 
+        // ---- адресная арифметика ----
+        // Без неё нельзя получить ни stack_top, ни адрес futex-слова.
+        "ptr.add" => sig(&[Ty::Ptr, Ty::I64], Ty::Ptr),
+
+        // ---- атомики и барьеры (x86-64 TSO) ----
+        "atomic.load_i64" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+        "atomic.store_i64" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
+        "atomic.add_i64" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::I64),
+        "cpu.pause" => sig(&[], Ty::Void),
+
+        // ---- futex (syscall 202, private) ----
+        "sys.futex_wait" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+        "sys.futex_wake" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+
         // ---- системные вызовы ----
         "sys.exit" => sig(&[Ty::I64], Ty::Never),
 
@@ -283,6 +297,9 @@ impl<'a> FnCtx<'a> {
     fn call_ty(&mut self, op: &str, args: &[Expr], span: Span) -> Ty {
         if op == "call" {
             return self.user_call_ty(args, span);
+        }
+        if op == "thread.spawn" {
+            return self.spawn_ty(args, span);
         }
 
         let Some(sig) = builtin_sig(op) else {
@@ -434,6 +451,58 @@ impl<'a> FnCtx<'a> {
             }
         }
         ret
+    }
+
+    /// `(thread.spawn fn stack_top arg)`: воркер обязан иметь вид
+    /// `(fn имя ((arg ptr)) void ...)`.
+    fn spawn_ty(&mut self, args: &[Expr], span: Span) -> Ty {
+        let Some(first) = args.first() else {
+            self.error("`thread.spawn` требует имя функции-воркера", span);
+            return Ty::Never;
+        };
+        let Expr::Ident { name, span: nspan } = first else {
+            self.error(
+                "первый аргумент `thread.spawn` должен быть именем функции",
+                first.span(),
+            );
+            return Ty::Never;
+        };
+        let Some(callee) = self.fns.get(name.as_str()) else {
+            self.error(format!("функция `{name}` не найдена"), *nspan);
+            return Ty::Never;
+        };
+        if callee.params.len() != 1 || callee.params[0].ty != Ty::Ptr || callee.ret != Ty::Void {
+            self.error(
+                format!("воркер `{name}` должен иметь вид `(fn {name} ((arg ptr)) void ...)`"),
+                *nspan,
+            );
+        }
+        if args.len() != 3 {
+            self.error(
+                format!(
+                    "`thread.spawn` ожидает 3 аргумента (fn stack_top arg), получено {}",
+                    args.len().saturating_sub(1)
+                ),
+                span,
+            );
+            return Ty::I64;
+        }
+        for i in [1usize, 2usize] {
+            let got = self.expr_ty(&args[i]);
+            if got != Ty::Never && got != Ty::Ptr {
+                let literal_ok = matches!(&args[i], Expr::Int { value, .. } if *value >= 0);
+                if !literal_ok {
+                    self.error(
+                        format!(
+                            "аргумент {} `thread.spawn`: ожидался `ptr`, получен `{got}`",
+                            i + 1
+                        ),
+                        args[i].span(),
+                    );
+                }
+            }
+        }
+        Ty::I64
     }
 
     /// Проверяет блок операторов в новой области видимости.
