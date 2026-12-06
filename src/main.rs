@@ -22,7 +22,7 @@ struct Options {
 
 fn usage() -> ! {
     eprintln!(
-        "sandyc — компилятор SandyLang v1.0.0 (x86-64 / Sandy Bridge)\n\n\
+        "sandyc — компилятор SandyLang v2.0.0 (x86-64 / Sandy Bridge)\n\n\
          Использование:\n  sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--bounds-check]\n\n\
          Опции:\n  \
          -o <path>       имя выходного ELF-бинарника (по умолчанию — имя файла без .sl)\n  \
