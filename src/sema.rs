@@ -73,6 +73,8 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
         | "avx.cmp_lt_ps" | "avx.and_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
         "avx.movemask_ps" => sig(&[Ty::Vec8f], Ty::I64),
+        "avx.cmp_lt_pd" | "avx.and_pd" => sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+        "avx.movemask_pd" => sig(&[Ty::Vec4d], Ty::I64),
         // vec4d — 256-бит f64 в YMM (AVX 1.0)
         "avx.add_pd" | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" => {
             sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d)

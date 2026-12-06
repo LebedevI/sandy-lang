@@ -12,3 +12,5 @@
 /projects/mlp_engine/mlp_engine
 /projects/mandelbrot/mandelbrot
 *.ppm
+/projects/mandelbrot_zoom/mandelbrot_zoom
+*.mp4

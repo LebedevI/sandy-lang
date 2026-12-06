@@ -1536,7 +1536,7 @@ impl Codegen {
             }
 
             "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
-            | "avx.cmp_lt_ps" | "avx.and_ps"
+            | "avx.cmp_lt_ps" | "avx.and_ps" | "avx.cmp_lt_pd" | "avx.and_pd"
             | "avx.add_pd"
             | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" | "avx.hadd_ps" | "avx.hadd_pd"
             | "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" | "sse.hadd_ps"
@@ -1579,14 +1579,19 @@ impl Codegen {
                 Ok(())
             }
 
-            // Сборка 8 знаковых битов маски сравнения в i64: vmovmskps.
-            "avx.movemask_ps" => {
-                self.comment("(avx.movemask_ps)");
-                let s = self.alloc_or(Ty::Vec8f, span)?;
-                self.eval(&args[0], s, Ty::Vec8f)?;
+            // Сборка знаковых битов маски сравнения в i64: vmovmskps/vmovmskpd.
+            "avx.movemask_ps" | "avx.movemask_pd" => {
+                self.comment(&format!("({op})"));
+                let (vty, mnem) = if op == "avx.movemask_pd" {
+                    (Ty::Vec4d, "vmovmskpd")
+                } else {
+                    (Ty::Vec8f, "vmovmskps")
+                };
+                let s = self.alloc_or(vty, span)?;
+                self.eval(&args[0], s, vty)?;
                 let (rs, rd) = (format!("ymm{s}"), self.rn(ty, dst));
-                self.ins(&format!("vmovmskps {rd}, {rs}"));
-                self.free(Ty::Vec8f, s);
+                self.ins(&format!("{mnem} {rd}, {rs}"));
+                self.free(vty, s);
                 Ok(())
             }
 
@@ -1886,6 +1891,8 @@ impl Codegen {
                 "max_ps" => "vmaxps",
                 "cmp_lt_ps" => "vcmpps",
                 "and_ps" => "vandps",
+                "cmp_lt_pd" => "vcmppd",
+                "and_pd" => "vandpd",
                 "hadd_ps" => "vhaddps",
                 "hadd_pd" => "vhaddpd",
                 "add_pd" => "vaddpd",
@@ -1902,7 +1909,11 @@ impl Codegen {
         };
 
         // vcmpps требует предикат: _CMP_LT_OQ = 1 (покомпонентное «a < b»).
-        let imm = if op.ends_with("cmp_lt_ps") { ", 1" } else { "" };
+        let imm = if op.ends_with("cmp_lt_ps") || op.ends_with("cmp_lt_pd") {
+            ", 1"
+        } else {
+            ""
+        };
 
         self.eval(lhs, dst, ty)?;
         let rd = self.rn(ty, dst);

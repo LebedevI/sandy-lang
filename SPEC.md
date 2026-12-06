@@ -315,6 +315,9 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
 | `avx.cmp_lt_ps` | `(vec8f,vec8f)->vec8f` | `vcmpps ymm, ymm, ymm, 1` (`_CMP_LT_OQ`) |
 | `avx.and_ps` | `(vec8f,vec8f)->vec8f` | `vandps ymm` |
 | `avx.movemask_ps` | `(vec8f)->i64` | `vmovmskps r64, ymm` |
+| `avx.cmp_lt_pd` | `(vec4d,vec4d)->vec4d` | `vcmppd ymm, ymm, ymm, 1` (`_CMP_LT_OQ`) |
+| `avx.and_pd` | `(vec4d,vec4d)->vec4d` | `vandpd ymm` |
+| `avx.movemask_pd` | `(vec4d)->i64` | `vmovmskpd r64, ymm` |
 | `avx.add_pd` | `(vec4d,vec4d)->vec4d` | `vaddpd ymm` |
 | `avx.sub_pd` | `(vec4d,vec4d)->vec4d` | `vsubpd ymm` |
 | `avx.mul_pd` | `(vec4d,vec4d)->vec4d` | `vmulpd ymm` |
@@ -328,6 +331,10 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
 | `sse.mul_epi32` | `(vec4i,vec4i)->vec4i` | `vpmulld xmm` (SSE4.1) |
 
 Векторные операции — покомпонентные (element-wise).
+
+`avx.cmp_lt_pd` — то же для `vec4d`: в 64-битном слоте маска `0xFFFFFFFFFFFFFFFF`,
+`avx.and_pd` маскирует вектор приращений, `avx.movemask_pd` собирает 4 бита
+(значения `0..15`).
 
 `avx.cmp_lt_ps` возвращает маску: в слоте, где `a < b`, лежит `0xFFFFFFFF`,
 иначе `0x00000000`. Как `f32` истинный слот — это NaN, поэтому маску нельзя
