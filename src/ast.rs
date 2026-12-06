@@ -110,6 +110,9 @@ pub struct FnDef {
     pub ret: Ty,
     pub body: Vec<Stmt>,
     pub span: Span,
+    /// `(inline fn ...)`: тело встраивается в каждое место вызова,
+    /// отдельной функции в сгенерированном коде нет.
+    pub inline: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -158,7 +158,25 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
         });
     }
 
+    for f in &prog.fns {
+        if f.inline && f.name == "_start" {
+            errs.push(SemaError {
+                msg: "`_start` нельзя объявить как `inline fn`: точка входа вызывается ядром, а не из кода".into(),
+                span: f.span,
+            });
+        }
+        if f.name.starts_with("__inl_") {
+            errs.push(SemaError {
+                msg: "имена, начинающиеся с `__inl_`, зарезервированы за встраиванием функций"
+                    .into(),
+                span: f.span,
+            });
+        }
+    }
+
     let table: HashMap<&str, &FnDef> = prog.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+
+    check_inline_rules(&prog.fns, &table, &mut errs);
 
     for f in &prog.fns {
         check_fn(f, &table, &mut errs);
@@ -198,6 +216,15 @@ impl<'a> FnCtx<'a> {
     }
 
     fn declare(&mut self, name: &str, ty: Ty, span: Span) {
+        if name.starts_with("__inl_") {
+            self.error(
+                format!(
+                    "имя `{name}` зарезервировано: префикс `__inl_` использует встраивание функций"
+                ),
+                span,
+            );
+            return;
+        }
         if !self.names.insert(name.to_string()) {
             self.error(
                 format!("переменная `{name}` уже объявлена в этой функции"),
@@ -487,6 +514,12 @@ impl<'a> FnCtx<'a> {
             }
             Stmt::While { cond, body, span } => {
                 self.check_cond(cond, "while");
+                if expr_has_inline_call(cond, self.fns) {
+                    self.error(
+                        "вызов `inline fn` в условии `while` не поддерживается: вынесите его в тело цикла",
+                        cond.span(),
+                    );
+                }
                 if body.is_empty() {
                     self.error("пустое тело `while`", *span);
                 }
@@ -548,4 +581,145 @@ fn check_fn(f: &FnDef, table: &HashMap<&str, &FnDef>, all_errs: &mut Vec<SemaErr
     }
 
     all_errs.extend(ctx.errs);
+}
+
+// ---------- проверки `inline fn` ----------
+
+/// Есть ли в выражении вызов inline-функции (на любой глубине).
+fn expr_has_inline_call(e: &Expr, table: &HashMap<&str, &FnDef>) -> bool {
+    match e {
+        Expr::Call { op, args, .. } => {
+            if op == "call" {
+                if let Some(Expr::Ident { name, .. }) = args.first() {
+                    if table.get(name.as_str()).is_some_and(|f| f.inline) {
+                        return true;
+                    }
+                }
+            }
+            args.iter().any(|a| expr_has_inline_call(a, table))
+        }
+        _ => false,
+    }
+}
+
+fn collect_callees_expr(e: &Expr, out: &mut Vec<String>) {
+    if let Expr::Call { op, args, .. } = e {
+        if op == "call" {
+            if let Some(Expr::Ident { name, .. }) = args.first() {
+                out.push(name.clone());
+            }
+        }
+        for a in args {
+            collect_callees_expr(a, out);
+        }
+    }
+}
+
+fn collect_callees_stmts(body: &[Stmt], out: &mut Vec<String>) {
+    for s in body {
+        match s {
+            Stmt::Let { value, .. } | Stmt::Set { value, .. } => collect_callees_expr(value, out),
+            Stmt::Ret { value, .. } => {
+                if let Some(v) = value {
+                    collect_callees_expr(v, out);
+                }
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_callees_expr(cond, out);
+                collect_callees_stmts(then_body, out);
+                if let Some(e) = else_body {
+                    collect_callees_stmts(e, out);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_callees_expr(cond, out);
+                collect_callees_stmts(body, out);
+            }
+            Stmt::Expr(e) => collect_callees_expr(e, out),
+        }
+    }
+}
+
+fn collect_rets(body: &[Stmt], out: &mut Vec<Span>) {
+    for s in body {
+        match s {
+            Stmt::Ret { span, .. } => out.push(*span),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_rets(then_body, out);
+                if let Some(e) = else_body {
+                    collect_rets(e, out);
+                }
+            }
+            Stmt::While { body, .. } => collect_rets(body, out),
+            _ => {}
+        }
+    }
+}
+
+/// Достижима ли `start` из `node` по графу вызовов (DFS).
+fn reaches(
+    start: &str,
+    node: &str,
+    table: &HashMap<&str, &FnDef>,
+    seen: &mut HashSet<String>,
+) -> bool {
+    let Some(f) = table.get(node) else {
+        return false;
+    };
+    let mut callees = Vec::new();
+    collect_callees_stmts(&f.body, &mut callees);
+    for c in callees {
+        if c == start {
+            return true;
+        }
+        if table.contains_key(c.as_str())
+            && seen.insert(c.clone())
+            && reaches(start, &c, table, seen)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn check_inline_rules(fns: &[FnDef], table: &HashMap<&str, &FnDef>, errs: &mut Vec<SemaError>) {
+    for f in fns.iter().filter(|f| f.inline) {
+        let mut rets = Vec::new();
+        collect_rets(&f.body, &mut rets);
+        let last_is_ret = matches!(f.body.last(), Some(Stmt::Ret { .. }));
+        if rets.len() > 1 || (!rets.is_empty() && !last_is_ret) {
+            errs.push(SemaError {
+                msg: format!(
+                    "`inline fn {}`: поддерживается только один `ret` — последним оператором тела (ранние возвраты из `if`/`while` пока не инлайнятся)",
+                    f.name
+                ),
+                span: rets[0],
+            });
+        }
+    }
+
+    // Рекурсия через inline-функцию (в том числе косвенная, через обычные
+    // функции) делает встраивание бесконечным.
+    for f in fns.iter().filter(|f| f.inline) {
+        let mut seen: HashSet<String> = HashSet::new();
+        seen.insert(f.name.clone());
+        if reaches(&f.name, &f.name, table, &mut seen) {
+            errs.push(SemaError {
+                msg: format!(
+                    "`inline fn {}` рекурсивна: встраивание такой функции невозможно",
+                    f.name
+                ),
+                span: f.span,
+            });
+        }
+    }
 }

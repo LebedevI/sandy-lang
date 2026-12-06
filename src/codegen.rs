@@ -766,6 +766,9 @@ impl Codegen {
                 let else_lbl = self.new_label("else");
                 let end_lbl = self.new_label("endif");
                 self.comment("(if ...)");
+                // Слоты должны быть актуальны ДО ветвления: путь, который не
+                // тронет переменную, прочитает её из слота после `if`.
+                self.flush_pins();
                 self.gen_cond(cond, &else_lbl, false)?;
                 let then_div = self.gen_block(then_body)?;
                 // Выход из ветки: прижатые значения сбрасываются в слоты,

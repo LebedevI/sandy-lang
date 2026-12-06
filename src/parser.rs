@@ -2,7 +2,7 @@
 //!
 //! Грамматика верхнего уровня:
 //!   program := fn*
-//!   fn      := '(' 'fn' IDENT '(' param* ')' TYPE stmt* ')'
+//!   fn      := '(' 'inline'? 'fn' IDENT '(' param* ')' TYPE stmt* ')'
 //!   param   := '(' IDENT TYPE ')'
 //!   stmt    := '(' 'let' '(' IDENT TYPE ')' expr ')'
 //!            | '(' 'ret' expr? ')'
@@ -139,12 +139,25 @@ impl<'a> Parser<'a> {
     fn parse_fn(&mut self) -> Result<FnDef, ParseError> {
         let span = self.expect_lparen("определении функции")?;
         let (head, hspan) = self.expect_ident("`fn`")?;
-        if head != "fn" {
-            return self.err(
-                format!("ожидалось определение `(fn ...)`, а встретилось `{head}`"),
-                hspan,
-            );
-        }
+        let inline = match head.as_str() {
+            "fn" => false,
+            "inline" => {
+                let (kw, kwspan) = self.expect_ident("`fn` после `inline`")?;
+                if kw != "fn" {
+                    return self.err(
+                        format!("ожидалось `fn` после `inline`, а встретилось `{kw}`"),
+                        kwspan,
+                    );
+                }
+                true
+            }
+            other => {
+                return self.err(
+                    format!("ожидалось определение `(fn ...)` или `(inline fn ...)`, а встретилось `{other}`"),
+                    hspan,
+                );
+            }
+        };
         let (name, _) = self.expect_ident("имя функции после `fn`")?;
 
         self.expect_lparen("списке параметров")?;
@@ -197,6 +210,7 @@ impl<'a> Parser<'a> {
             ret,
             body,
             span,
+            inline,
         })
     }
 

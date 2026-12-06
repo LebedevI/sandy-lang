@@ -2,6 +2,7 @@
 
 mod ast;
 mod codegen;
+mod inline;
 mod lexer;
 mod parser;
 mod sema;
@@ -97,7 +98,7 @@ fn run() -> Result<(), String> {
     let src_name = opts.input.display().to_string();
 
     if opts.verbose {
-        println!("[1/5] лексический анализ: {}", src_name);
+        println!("[1/6] лексический анализ: {}", src_name);
     }
     let tokens = match lexer::tokenize(&src) {
         Ok(t) => t,
@@ -110,7 +111,7 @@ fn run() -> Result<(), String> {
     };
 
     if opts.verbose {
-        println!("[2/5] разбор в AST ({} токенов)", tokens.len());
+        println!("[2/6] разбор в AST ({} токенов)", tokens.len());
     }
     let prog = match parser::parse(&tokens) {
         Ok(p) => p,
@@ -124,7 +125,7 @@ fn run() -> Result<(), String> {
 
     if opts.verbose {
         println!(
-            "[3/5] семантический анализ и проверка типов ({} функций)",
+            "[3/6] семантический анализ и проверка типов ({} функций)",
             prog.fns.len()
         );
     }
@@ -136,7 +137,15 @@ fn run() -> Result<(), String> {
     }
 
     if opts.verbose {
-        println!("[4/5] генерация ассемблера NASM");
+        println!("[4/6] встраивание `inline fn`");
+    }
+    let prog = inline::run(prog);
+
+    if opts.verbose {
+        println!(
+            "[5/6] генерация ассемблера NASM ({} функций)",
+            prog.fns.len()
+        );
     }
     let asm = match codegen::generate(&prog) {
         Ok(a) => a,
@@ -172,7 +181,7 @@ fn run() -> Result<(), String> {
     });
 
     if opts.verbose {
-        println!("[5/5] nasm + ld");
+        println!("[6/6] nasm + ld");
     }
 
     let nasm = find_tool("nasm", "SANDY_NASM").ok_or_else(|| {
