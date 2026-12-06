@@ -20,18 +20,18 @@
 //! вызова одной и той же функции в одном теле не конфликтуют (затенение в
 //! языке запрещено). Префикс `__inl_` зарезервирован (проверяется в sema).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::ast::{Expr, FnDef, Program, Span, Stmt, Ty};
 
 struct Inliner {
-    inline: HashMap<String, FnDef>,
+    inline: BTreeMap<String, FnDef>,
     counter: usize,
     changed: bool,
 }
 
 pub fn run(mut prog: Program) -> Program {
-    let inline: HashMap<String, FnDef> = prog
+    let inline: BTreeMap<String, FnDef> = prog
         .fns
         .iter()
         .filter(|f| f.inline)
@@ -232,7 +232,7 @@ impl Inliner {
         self.counter += 1;
         let pfx = format!("__inl_{id}_");
 
-        let mut map: HashMap<String, String> = HashMap::new();
+        let mut map: BTreeMap<String, String> = BTreeMap::new();
         for p in &f.params {
             map.insert(p.name.clone(), format!("{pfx}{}", p.name));
         }
@@ -308,7 +308,7 @@ fn collect_names(body: &[Stmt], out: &mut Vec<String>) {
     }
 }
 
-fn rename_stmts(body: &mut [Stmt], map: &HashMap<String, String>) {
+fn rename_stmts(body: &mut [Stmt], map: &BTreeMap<String, String>) {
     for s in body {
         match s {
             Stmt::Let { name, value, .. } => {
@@ -349,7 +349,7 @@ fn rename_stmts(body: &mut [Stmt], map: &HashMap<String, String>) {
     }
 }
 
-fn rename_expr(e: &mut Expr, map: &HashMap<String, String>) {
+fn rename_expr(e: &mut Expr, map: &BTreeMap<String, String>) {
     match e {
         Expr::Ident { name, .. } => {
             if let Some(n) = map.get(name) {

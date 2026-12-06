@@ -14,7 +14,7 @@
 //! SSE4.1 (`pmulld`), AVX 1.0 (VEX-формы, включая AVX-формы SSE-инструкций).
 //! 256-битные операции применяются ИСКЛЮЧИТЕЛЬНО к float/double.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::ast::{Expr, FnDef, Program, Span, Stmt, Ty};
@@ -285,7 +285,7 @@ __rt_print_f64:
 
 pub struct Codegen {
     out: String,
-    slots: HashMap<String, (i32, Ty)>,
+    slots: BTreeMap<String, (i32, Ty)>,
     label_id: usize,
     buf_id: usize,
     ro_id: usize,
@@ -293,7 +293,7 @@ pub struct Codegen {
     consts: Vec<(String, String)>,
     /// Строки в `.rodata`: метка и байты.
     strings: Vec<(String, Vec<u8>)>,
-    str_ids: HashMap<String, String>,
+    str_ids: BTreeMap<String, String>,
     /// `--bounds-check`: вставлять проверки границ перед каждым доступом.
     bounds_check: bool,
     /// Проверки реально вставлены — значит, нужен рантайм-хелпер и таблица.
@@ -304,16 +304,16 @@ pub struct Codegen {
     need_print_f64: bool,
     /// Сдвиг rsp относительно выровненного кадра — нужен для `call`.
     depth: usize,
-    fns: HashMap<String, (Vec<Ty>, Ty)>,
+    fns: BTreeMap<String, (Vec<Ty>, Ty)>,
     /// Занятые регистры. Стековая дисциплина: живые — индексы `0..next`.
     int_next: usize,
     vec_next: usize,
     int_ty: [Ty; 9],
     vec_ty: [Ty; VEC_POOL],
     /// Переменные, вынесенные в регистры на время цикла (`while`).
-    promoted: HashMap<String, (usize, Ty)>,
+    promoted: BTreeMap<String, (usize, Ty)>,
     /// Локальные переменные, значение которых лежит в регистре, а не в слоте.
-    pinned: HashMap<i32, (usize, Ty)>,
+    pinned: BTreeMap<i32, (usize, Ty)>,
 }
 
 /// Настройки кодогенератора (флаг CLI `--bounds-check`).
@@ -343,14 +343,14 @@ pub fn generate_with(prog: &Program, cfg: CodegenConfig) -> Result<String, Vec<C
 
     let mut cg = Codegen {
         out: String::new(),
-        slots: HashMap::new(),
+        slots: BTreeMap::new(),
         label_id: 0,
         buf_id: 0,
         ro_id: 0,
         buffers: Vec::new(),
         consts: Vec::new(),
         strings: Vec::new(),
-        str_ids: HashMap::new(),
+        str_ids: BTreeMap::new(),
         bounds_check: cfg.bounds_check,
         need_bounds_check: false,
         need_print_i64: false,
@@ -362,8 +362,8 @@ pub fn generate_with(prog: &Program, cfg: CodegenConfig) -> Result<String, Vec<C
         vec_next: 0,
         int_ty: [Ty::I64; 9],
         vec_ty: [Ty::Void; VEC_POOL],
-        promoted: HashMap::new(),
-        pinned: HashMap::new(),
+        promoted: BTreeMap::new(),
+        pinned: BTreeMap::new(),
     };
     let mut errs = Vec::new();
 
@@ -774,20 +774,21 @@ impl Codegen {
     /// Вызывается на границах блоков (ветки `if`, тело цикла, вход в цикл),
     /// где выше прижатых регистров нет временных значений.
     fn flush_pins(&mut self) {
-        self.flush_pins_dead(&std::collections::HashSet::new());
+        self.flush_pins_dead(&std::collections::BTreeSet::new());
     }
 
     /// То же, но для переменных, объявленных внутри блока (`dead` — смещения
     /// их слотов), запись в память пропускается: за пределами блока они не
     /// видны, следующая итерация/ветка объявит их заново. Регистры при этом
     /// всё равно освобождаются в стековом порядке.
-    fn flush_pins_dead(&mut self, dead: &std::collections::HashSet<i32>) {
+    fn flush_pins_dead(&mut self, dead: &std::collections::BTreeSet<i32>) {
         if self.pinned.is_empty() {
             return;
         }
-        let mut entries: Vec<(i32, usize, Ty)> = self
-            .pinned
-            .drain()
+        // BTreeMap не умеет drain(): забираем таблицу целиком (порядок обхода
+        // у BTreeMap лексикографический по смещению — детерминированный).
+        let mut entries: Vec<(i32, usize, Ty)> = std::mem::take(&mut self.pinned)
+            .into_iter()
             .map(|(off, (idx, ty))| (off, idx, ty))
             .collect();
         // Свобождать надо в порядке, обратном выделению.
@@ -801,7 +802,7 @@ impl Codegen {
     }
 
     /// Смещения слотов переменных, объявленных внутри блока.
-    fn block_dead_slots(&self, body: &[Stmt]) -> std::collections::HashSet<i32> {
+    fn block_dead_slots(&self, body: &[Stmt]) -> std::collections::BTreeSet<i32> {
         let mut names = Vec::new();
         collect_declared(body, &mut names);
         names
@@ -1288,9 +1289,8 @@ impl Codegen {
         // промотированные (write_back = true). Так на границе цикла нет ни
         // сброса в слот, ни обратной загрузки, и сохраняется стековый порядок
         // пула: промотированные регистры остаются ниже временных.
-        let pins: Vec<(i32, usize, Ty)> = self
-            .pinned
-            .drain()
+        let pins: Vec<(i32, usize, Ty)> = std::mem::take(&mut self.pinned)
+            .into_iter()
             .map(|(off, (idx, ty))| (off, idx, ty))
             .collect();
         for (off, idx, ty) in pins {

@@ -8,7 +8,7 @@
 //! операциях. Всё, чего в ней нет (AVX2, FMA, BMI, AVX-512, ...), отвергается
 //! с диагностикой, объясняющей причину.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Expr, FnDef, Program, Span, Stmt, Ty};
 
@@ -215,7 +215,7 @@ fn hint_unsupported(op: &str) -> &'static str {
 pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
     let mut errs = Vec::new();
 
-    let mut seen: HashSet<&str> = HashSet::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     for f in &prog.fns {
         if !seen.insert(f.name.as_str()) {
             errs.push(SemaError {
@@ -247,7 +247,7 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
         }
     }
 
-    let table: HashMap<&str, &FnDef> = prog.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+    let table: BTreeMap<&str, &FnDef> = prog.fns.iter().map(|f| (f.name.as_str(), f)).collect();
 
     check_inline_rules(&prog.fns, &table, &mut errs);
 
@@ -261,12 +261,12 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
 struct FnCtx<'a> {
     fname: &'a str,
     ret: Ty,
-    fns: &'a HashMap<&'a str, &'a FnDef>,
+    fns: &'a BTreeMap<&'a str, &'a FnDef>,
     /// Стек областей видимости: параметры + каждый блок.
-    scopes: Vec<HashMap<String, Ty>>,
+    scopes: Vec<BTreeMap<String, Ty>>,
     /// Все имена в функции: затенение запрещено, чтобы слоты в кадре
     /// однозначно соответствовали именам.
-    names: HashSet<String>,
+    names: BTreeSet<String>,
     errs: Vec<SemaError>,
 }
 
@@ -534,7 +534,7 @@ impl<'a> FnCtx<'a> {
     /// Проверяет блок операторов в новой области видимости.
     /// Возвращает true, если выполнение после блока не продолжается.
     fn check_block(&mut self, body: &[Stmt]) -> bool {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(BTreeMap::new());
         let mut diverged_at: Option<Span> = None;
 
         for s in body {
@@ -682,13 +682,13 @@ impl<'a> FnCtx<'a> {
     }
 }
 
-fn check_fn(f: &FnDef, table: &HashMap<&str, &FnDef>, all_errs: &mut Vec<SemaError>) {
+fn check_fn(f: &FnDef, table: &BTreeMap<&str, &FnDef>, all_errs: &mut Vec<SemaError>) {
     let mut ctx = FnCtx {
         fname: &f.name,
         ret: f.ret,
         fns: table,
-        scopes: vec![HashMap::new()],
-        names: HashSet::new(),
+        scopes: vec![BTreeMap::new()],
+        names: BTreeSet::new(),
         errs: Vec::new(),
     };
 
@@ -726,7 +726,7 @@ fn check_fn(f: &FnDef, table: &HashMap<&str, &FnDef>, all_errs: &mut Vec<SemaErr
 // ---------- проверки `inline fn` ----------
 
 /// Есть ли в выражении вызов inline-функции (на любой глубине).
-fn expr_has_inline_call(e: &Expr, table: &HashMap<&str, &FnDef>) -> bool {
+fn expr_has_inline_call(e: &Expr, table: &BTreeMap<&str, &FnDef>) -> bool {
     match e {
         Expr::Call { op, args, .. } => {
             if op == "call" {
@@ -809,8 +809,8 @@ fn collect_rets(body: &[Stmt], out: &mut Vec<Span>) {
 fn reaches(
     start: &str,
     node: &str,
-    table: &HashMap<&str, &FnDef>,
-    seen: &mut HashSet<String>,
+    table: &BTreeMap<&str, &FnDef>,
+    seen: &mut BTreeSet<String>,
 ) -> bool {
     let Some(f) = table.get(node) else {
         return false;
@@ -831,7 +831,7 @@ fn reaches(
     false
 }
 
-fn check_inline_rules(fns: &[FnDef], table: &HashMap<&str, &FnDef>, errs: &mut Vec<SemaError>) {
+fn check_inline_rules(fns: &[FnDef], table: &BTreeMap<&str, &FnDef>, errs: &mut Vec<SemaError>) {
     for f in fns.iter().filter(|f| f.inline) {
         let mut rets = Vec::new();
         collect_rets(&f.body, &mut rets);
@@ -850,7 +850,7 @@ fn check_inline_rules(fns: &[FnDef], table: &HashMap<&str, &FnDef>, errs: &mut V
     // Рекурсия через inline-функцию (в том числе косвенная, через обычные
     // функции) делает встраивание бесконечным.
     for f in fns.iter().filter(|f| f.inline) {
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         seen.insert(f.name.clone());
         if reaches(&f.name, &f.name, table, &mut seen) {
             errs.push(SemaError {
