@@ -72,7 +72,12 @@ fn parse_args() -> Options {
         usage();
     };
 
-    Options { input, output, asm_only, verbose }
+    Options {
+        input,
+        output,
+        asm_only,
+        verbose,
+    }
 }
 
 fn main() {
@@ -118,7 +123,10 @@ fn run() -> Result<(), String> {
     };
 
     if opts.verbose {
-        println!("[3/5] семантический анализ и проверка типов ({} функций)", prog.fns.len());
+        println!(
+            "[3/5] семантический анализ и проверка типов ({} функций)",
+            prog.fns.len()
+        );
     }
     if let Err(errs) = sema::check(&prog) {
         for e in &errs {
@@ -154,7 +162,12 @@ fn run() -> Result<(), String> {
 
     let obj_path = with_ext(&opts.input, "o");
     let exe_path = opts.output.clone().unwrap_or_else(|| {
-        let stem = opts.input.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        let stem = opts
+            .input
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         opts.input.with_file_name(stem)
     });
 

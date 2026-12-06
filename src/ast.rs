@@ -86,19 +86,9 @@ impl Ty {
         }
     }
 
-    /// Векторный тип, живущий в XMM/YMM.
-    pub fn is_vector(&self) -> bool {
-        matches!(self, Ty::Vec4i | Ty::Vec4f | Ty::Vec8f | Ty::Vec4d)
-    }
-
     /// 256-битный вектор (YMM). Только для float/double — AVX 1.0.
     pub fn is_ymm(&self) -> bool {
         matches!(self, Ty::Vec8f | Ty::Vec4d)
-    }
-
-    /// Целочисленный скаляр.
-    pub fn is_int(&self) -> bool {
-        matches!(self, Ty::I64 | Ty::U64 | Ty::Ptr)
     }
 }
 
@@ -178,9 +168,18 @@ impl Stmt {
 
 #[derive(Clone, Debug)]
 pub enum Expr {
-    Int { value: i64, span: Span },
-    Float { value: f64, span: Span },
-    Ident { name: String, span: Span },
+    Int {
+        value: i64,
+        span: Span,
+    },
+    Float {
+        value: f64,
+        span: Span,
+    },
+    Ident {
+        name: String,
+        span: Span,
+    },
     Call {
         op: String,
         args: Vec<Expr>,

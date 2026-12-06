@@ -1,0 +1,15 @@
+; SPEC 11.4: [1,2,3,4]*2 = [2,4,6,8], сумма 20
+(fn _start () void
+  (let (p ptr) (alloc_aligned 64 64))
+  (let (q ptr) (alloc_aligned 64 64))
+  (store.f64 p 0 (i64.to_f64 1))
+  (store.f64 p 8 (i64.to_f64 2))
+  (store.f64 p 16 (i64.to_f64 3))
+  (store.f64 p 24 (i64.to_f64 4))
+  (let (v vec4d) (avx.load_pd p 0))
+  (let (w vec4d) (avx.add_pd v v))
+  (avx.store_pd q 0 w)
+  (let (s1 f64) (f64.add (load.f64 q 0) (load.f64 q 8)))
+  (let (s2 f64) (f64.add s1 (load.f64 q 16)))
+  (let (s3 f64) (f64.add s2 (load.f64 q 24)))
+  (sys.exit (f64.to_i64 s3)))

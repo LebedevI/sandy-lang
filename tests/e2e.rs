@@ -48,8 +48,14 @@ fn compile(src: &str, name: &str) -> Artifacts {
 fn compile_and_run(src: &str, name: &str) -> i32 {
     let a = compile(src, name);
     let exe = a.dir.join("prog");
-    assert!(exe.is_file(), "не создан исполняемый файл {}", exe.display());
-    let run = Command::new(&exe).output().expect("не удалось запустить ELF");
+    assert!(
+        exe.is_file(),
+        "не создан исполняемый файл {}",
+        exe.display()
+    );
+    let run = Command::new(&exe)
+        .output()
+        .expect("не удалось запустить ELF");
     run.status.code().expect("процесс завершён по сигналу")
 }
 
@@ -116,10 +122,19 @@ fn asm_uses_only_sandy_bridge_safe_instructions() {
     let a = compile(src, "asm_check");
     let asm = a.asm.to_lowercase();
     for forbidden in ["vaddps", "ymm", "vpadd", "pdep", "pext", "tzcnt", "zmm"] {
-        assert!(!asm.contains(forbidden), "в ассемблере найдена запрещённая конструкция `{forbidden}`");
+        assert!(
+            !asm.contains(forbidden),
+            "в ассемблере найдена запрещённая конструкция `{forbidden}`"
+        );
     }
-    assert!(asm.contains("syscall"), "нет syscall в сгенерированном коде");
-    assert!(asm.contains("global _start"), "нет глобального символа _start");
+    assert!(
+        asm.contains("syscall"),
+        "нет syscall в сгенерированном коде"
+    );
+    assert!(
+        asm.contains("global _start"),
+        "нет глобального символа _start"
+    );
 }
 
 #[test]
@@ -135,9 +150,15 @@ fn type_error_is_rejected() {
     let file = dir.join("prog.sl");
     std::fs::write(&file, src).unwrap();
     let out = Command::new(BIN).arg(&file).output().unwrap();
-    assert!(!out.status.success(), "компилятор должен был отвергнуть программу");
+    assert!(
+        !out.status.success(),
+        "компилятор должен был отвергнуть программу"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("тип"), "в диагностике нет упоминания типа: {stderr}");
+    assert!(
+        stderr.contains("тип"),
+        "в диагностике нет упоминания типа: {stderr}"
+    );
 }
 
 #[test]

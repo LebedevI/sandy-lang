@@ -51,7 +51,9 @@ fn align_up(v: usize, a: usize) -> usize {
 /// Целочисленные регистры аргументов (System V AMD64 ABI).
 const ARG_REGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 /// Векторные/плавающие регистры аргументов.
-const XMM_REGS: [&str; 8] = ["xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"];
+const XMM_REGS: [&str; 8] = [
+    "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+];
 
 pub struct Codegen {
     out: String,
@@ -70,7 +72,12 @@ pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
     let fns = prog
         .fns
         .iter()
-        .map(|f| (f.name.clone(), (f.params.iter().map(|p| p.ty).collect::<Vec<_>>(), f.ret)))
+        .map(|f| {
+            (
+                f.name.clone(),
+                (f.params.iter().map(|p| p.ty).collect::<Vec<_>>(), f.ret),
+            )
+        })
         .collect();
 
     let mut cg = Codegen {
@@ -94,16 +101,25 @@ pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
     }
     cg.emit_data();
 
-    cg.out.push_str("\nsection .note.GNU-stack noalloc noexec nowrite progbits\n");
+    cg.out
+        .push_str("\nsection .note.GNU-stack noalloc noexec nowrite progbits\n");
 
-    if errs.is_empty() { Ok(cg.out) } else { Err(errs) }
+    if errs.is_empty() {
+        Ok(cg.out)
+    } else {
+        Err(errs)
+    }
 }
 
 fn collect_lets<'a>(body: &'a [Stmt], out: &mut Vec<(&'a str, Ty)>) {
     for s in body {
         match s {
             Stmt::Let { name, ty, .. } => out.push((name.as_str(), *ty)),
-            Stmt::If { then_body, else_body, .. } => {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
                 collect_lets(then_body, out);
                 if let Some(e) = else_body {
                     collect_lets(e, out);
@@ -136,9 +152,12 @@ impl Codegen {
     }
 
     fn emit_header(&mut self, prog: &Program) {
-        self.out.push_str("; Сгенерировано компилятором SandyLang\n");
-        self.out.push_str("; Цель: x86-64 (Sandy Bridge, AVX 1.0, без AVX2/FMA/BMI)\n");
-        self.out.push_str("; Синтаксис: NASM, System V AMD64 ABI\n\n");
+        self.out
+            .push_str("; Сгенерировано компилятором SandyLang\n");
+        self.out
+            .push_str("; Цель: x86-64 (Sandy Bridge, AVX 1.0, без AVX2/FMA/BMI)\n");
+        self.out
+            .push_str("; Синтаксис: NASM, System V AMD64 ABI\n\n");
         self.out.push_str("default rel\n");
         if prog.fns.iter().any(|f| f.name == "_start") {
             self.out.push_str("global _start\n");
@@ -166,7 +185,8 @@ impl Codegen {
     fn f64_const(&mut self, v: f64) -> String {
         self.ro_id += 1;
         let label = format!("f64c_{}", self.ro_id);
-        self.consts.push((label.clone(), format!("dq 0x{:016x}", v.to_bits())));
+        self.consts
+            .push((label.clone(), format!("dq 0x{:016x}", v.to_bits())));
         label
     }
 
@@ -256,14 +276,16 @@ impl Codegen {
         // возвратный адрес уже лежит на стеке, поэтому сдвига нет.
         self.depth = if f.name == "_start" { 8 } else { 0 };
 
-        let mut declared: Vec<(&str, Ty)> = f.params.iter().map(|p| (p.name.as_str(), p.ty)).collect();
+        let mut declared: Vec<(&str, Ty)> =
+            f.params.iter().map(|p| (p.name.as_str(), p.ty)).collect();
         collect_lets(&f.body, &mut declared);
 
         let mut offset = 0usize;
         for (name, ty) in &declared {
             let size = align_up(ty.size_bytes().max(1), 8);
             offset += size;
-            self.slots.insert((*name).to_string(), (-(offset as i32), *ty));
+            self.slots
+                .insert((*name).to_string(), (-(offset as i32), *ty));
         }
         let frame = align_up(offset, 16);
 
@@ -281,7 +303,9 @@ impl Codegen {
         let mut ints = 0usize;
         let mut vecs = 0usize;
         for p in &f.params {
-            let Some((off, _)) = self.slots.get(&p.name).copied() else { continue };
+            let Some((off, _)) = self.slots.get(&p.name).copied() else {
+                continue;
+            };
             match cls_of(p.ty) {
                 Cls::Int => {
                     if ints < ARG_REGS.len() {
@@ -303,7 +327,11 @@ impl Codegen {
                         } else {
                             format!("xmm{vecs}")
                         };
-                        let m = if p.ty == Ty::Vec4i { "vmovdqu" } else { "vmovups" };
+                        let m = if p.ty == Ty::Vec4i {
+                            "vmovdqu"
+                        } else {
+                            "vmovups"
+                        };
                         self.ins(&format!("{m} [rbp{off}], {reg}"));
                         vecs += 1;
                     }
@@ -357,7 +385,12 @@ impl Codegen {
                 self.ins("ret");
                 Ok(true)
             }
-            Stmt::If { cond, then_body, else_body, .. } => {
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
                 let else_lbl = self.new_label("else");
                 let end_lbl = self.new_label("endif");
                 self.comment("(if ...)");
@@ -453,7 +486,10 @@ impl Codegen {
                     self.load_from_slot(off, ty);
                     Ok(())
                 }
-                None => Err(CodegenError { msg: format!("нет слота для `{name}`"), span: *span }),
+                None => Err(CodegenError {
+                    msg: format!("нет слота для `{name}`"),
+                    span: *span,
+                }),
             },
             Expr::Call { op, args, span } => self.gen_call(op, args, *span),
         }
@@ -465,8 +501,8 @@ impl Codegen {
         }
 
         match op {
-            "i64.add" | "i64.sub" | "i64.mul" | "i64.eq" | "i64.ne" | "i64.lt" | "i64.le" | "i64.gt"
-            | "i64.ge" => self.gen_int_op(op, &args[0], &args[1]),
+            "i64.add" | "i64.sub" | "i64.mul" | "i64.eq" | "i64.ne" | "i64.lt" | "i64.le"
+            | "i64.gt" | "i64.ge" => self.gen_int_op(op, &args[0], &args[1]),
 
             "f64.add" | "f64.sub" | "f64.mul" | "f64.div" => {
                 self.gen_float_op(op, Ty::F64, &args[0], &args[1])
@@ -501,7 +537,9 @@ impl Codegen {
             }
 
             "load.i64" | "load.f64" | "load.f32" => self.gen_load(op, &args[0], &args[1]),
-            "store.i64" | "store.f64" | "store.f32" => self.gen_store(op, &args[0], &args[1], &args[2]),
+            "store.i64" | "store.f64" | "store.f32" => {
+                self.gen_store(op, &args[0], &args[1], &args[2])
+            }
 
             "avx.load_ps" | "avx.load_pd" | "sse.load_ps" | "sse.load_epi32" => {
                 self.gen_vec_load(op, &args[0], &args[1])
@@ -556,8 +594,13 @@ impl Codegen {
             }
 
             "alloc_aligned" => {
-                let (Expr::Int { value: size, span: sspan }, Expr::Int { value: align, .. }) =
-                    (&args[0], &args[1])
+                let (
+                    Expr::Int {
+                        value: size,
+                        span: sspan,
+                    },
+                    Expr::Int { value: align, .. },
+                ) = (&args[0], &args[1])
                 else {
                     return Err(CodegenError {
                         msg: "`alloc_aligned` принимает только целые константы".into(),
@@ -633,7 +676,13 @@ impl Codegen {
         Ok(())
     }
 
-    fn gen_float_op(&mut self, op: &str, ty: Ty, lhs: &Expr, rhs: &Expr) -> Result<(), CodegenError> {
+    fn gen_float_op(
+        &mut self,
+        op: &str,
+        ty: Ty,
+        lhs: &Expr,
+        rhs: &Expr,
+    ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ...)"));
         self.gen_expr(lhs)?;
         self.spill(ty);
@@ -722,7 +771,13 @@ impl Codegen {
         Ok(())
     }
 
-    fn gen_store(&mut self, op: &str, ptr: &Expr, off: &Expr, val: &Expr) -> Result<(), CodegenError> {
+    fn gen_store(
+        &mut self,
+        op: &str,
+        ptr: &Expr,
+        off: &Expr,
+        val: &Expr,
+    ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off value)"));
         let vty = self.ty_of(val);
         self.gen_expr(val)?;
@@ -756,7 +811,13 @@ impl Codegen {
         Ok(())
     }
 
-    fn gen_vec_store(&mut self, op: &str, ptr: &Expr, off: &Expr, val: &Expr) -> Result<(), CodegenError> {
+    fn gen_vec_store(
+        &mut self,
+        op: &str,
+        ptr: &Expr,
+        off: &Expr,
+        val: &Expr,
+    ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off value)"));
         let vty = self.ty_of(val);
         self.gen_expr(val)?;
@@ -782,7 +843,10 @@ impl Codegen {
             });
         };
         let Some((params, _ret)) = self.fns.get(name).cloned() else {
-            return Err(CodegenError { msg: format!("функция `{name}` не найдена"), span });
+            return Err(CodegenError {
+                msg: format!("функция `{name}` не найдена"),
+                span,
+            });
         };
 
         self.comment(&format!("(call {name} ...)"));

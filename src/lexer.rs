@@ -53,7 +53,11 @@ fn is_delim(c: char) -> bool {
 fn is_ident_char(c: char) -> bool {
     // Имена операций содержат `.` (`avx.add_ps`), `_`, `-`, а также
     // символы, полезные для будущих расширений словаря.
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '?' | '!' | '*' | '/' | '%' | '&' | '|' | '<' | '>' | '=' | '+')
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            '_' | '.' | '-' | '?' | '!' | '*' | '/' | '%' | '&' | '|' | '<' | '>' | '=' | '+'
+        )
 }
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
@@ -86,12 +90,18 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                 }
             }
             '(' => {
-                out.push(Token { kind: Tok::LParen, span: start });
+                out.push(Token {
+                    kind: Tok::LParen,
+                    span: start,
+                });
                 i += 1;
                 col += 1;
             }
             ')' => {
-                out.push(Token { kind: Tok::RParen, span: start });
+                out.push(Token {
+                    kind: Tok::RParen,
+                    span: start,
+                });
                 i += 1;
                 col += 1;
             }
@@ -100,7 +110,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                     || ((c == '-' || c == '+')
                         && i + 1 < chars.len()
                         && chars[i + 1].is_ascii_digit())
-                    || (c == '0' && i + 1 < chars.len() && matches!(chars[i + 1], 'x' | 'X' | 'b' | 'B'));
+                    || (c == '0'
+                        && i + 1 < chars.len()
+                        && matches!(chars[i + 1], 'x' | 'X' | 'b' | 'B'));
 
                 if is_num_start {
                     let mut end = i;
@@ -109,8 +121,14 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                     }
                     let text: String = chars[i..end].iter().collect();
                     match parse_number(&text) {
-                        Some(Tok::Int(v)) => out.push(Token { kind: Tok::Int(v), span: start }),
-                        Some(Tok::Float(v)) => out.push(Token { kind: Tok::Float(v), span: start }),
+                        Some(Tok::Int(v)) => out.push(Token {
+                            kind: Tok::Int(v),
+                            span: start,
+                        }),
+                        Some(Tok::Float(v)) => out.push(Token {
+                            kind: Tok::Float(v),
+                            span: start,
+                        }),
                         _ => errs.push(LexError {
                             msg: format!("некорректный числовой литерал `{text}`"),
                             span: start,
@@ -124,7 +142,10 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                         end += 1;
                     }
                     let text: String = chars[i..end].iter().collect();
-                    out.push(Token { kind: Tok::Ident(text), span: start });
+                    out.push(Token {
+                        kind: Tok::Ident(text),
+                        span: start,
+                    });
                     col += (end - i) as u32;
                     i = end;
                 } else {
@@ -139,7 +160,10 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
         }
     }
 
-    out.push(Token { kind: Tok::Eof, span: Span::new(line, col) });
+    out.push(Token {
+        kind: Tok::Eof,
+        span: Span::new(line, col),
+    });
 
     if errs.is_empty() { Ok(out) } else { Err(errs) }
 }

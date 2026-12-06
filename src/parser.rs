@@ -46,14 +46,20 @@ impl<'a> Parser<'a> {
     }
 
     fn err<T>(&self, msg: impl Into<String>, span: Span) -> Result<T, ParseError> {
-        Err(ParseError { msg: msg.into(), span })
+        Err(ParseError {
+            msg: msg.into(),
+            span,
+        })
     }
 
     fn expect_lparen(&mut self, what: &str) -> Result<Span, ParseError> {
         let t = self.bump();
         match t.kind {
             Tok::LParen => Ok(t.span),
-            other => self.err(format!("ожидалась `(` в {what}, а встретилось {}", other.describe()), t.span),
+            other => self.err(
+                format!("ожидалась `(` в {what}, а встретилось {}", other.describe()),
+                t.span,
+            ),
         }
     }
 
@@ -61,7 +67,10 @@ impl<'a> Parser<'a> {
         let t = self.bump();
         match t.kind {
             Tok::RParen => Ok(()),
-            other => self.err(format!("ожидалась `)` в {what}, а встретилось {}", other.describe()), t.span),
+            other => self.err(
+                format!("ожидалась `)` в {what}, а встретилось {}", other.describe()),
+                t.span,
+            ),
         }
     }
 
@@ -69,7 +78,10 @@ impl<'a> Parser<'a> {
         let t = self.bump();
         match t.kind {
             Tok::Ident(s) => Ok((s, t.span)),
-            other => self.err(format!("ожидался {what}, а встретилось {}", other.describe()), t.span),
+            other => self.err(
+                format!("ожидался {what}, а встретилось {}", other.describe()),
+                t.span,
+            ),
         }
     }
 
@@ -98,7 +110,11 @@ impl<'a> Parser<'a> {
             }
         }
 
-        if errs.is_empty() { Ok(Program { fns }) } else { Err(errs) }
+        if errs.is_empty() {
+            Ok(Program { fns })
+        } else {
+            Err(errs)
+        }
     }
 
     /// Аварийное восстановление: пропускаем токены до сбалансированного конца формы.
@@ -124,7 +140,10 @@ impl<'a> Parser<'a> {
         let span = self.expect_lparen("определении функции")?;
         let (head, hspan) = self.expect_ident("`fn`")?;
         if head != "fn" {
-            return self.err(format!("ожидалось определение `(fn ...)`, а встретилось `{head}`"), hspan);
+            return self.err(
+                format!("ожидалось определение `(fn ...)`, а встретилось `{head}`"),
+                hspan,
+            );
         }
         let (name, _) = self.expect_ident("имя функции после `fn`")?;
 
@@ -141,12 +160,19 @@ impl<'a> Parser<'a> {
                     let (pname, _) = self.expect_ident("имя параметра")?;
                     let (pty, _) = self.expect_type("тип параметра")?;
                     self.expect_rparen("параметре")?;
-                    params.push(Param { name: pname, ty: pty, span: pspan });
+                    params.push(Param {
+                        name: pname,
+                        ty: pty,
+                        span: pspan,
+                    });
                 }
                 _ => {
                     let t = self.peek().clone();
                     return self.err(
-                        format!("ожидался параметр вида `(имя тип)` или `)`, а встретилось {}", t.kind.describe()),
+                        format!(
+                            "ожидался параметр вида `(имя тип)` или `)`, а встретилось {}",
+                            t.kind.describe()
+                        ),
                         t.span,
                     );
                 }
@@ -165,7 +191,13 @@ impl<'a> Parser<'a> {
         }
         self.expect_rparen("теле функции")?;
 
-        Ok(FnDef { name, params, ret, body, span })
+        Ok(FnDef {
+            name,
+            params,
+            ret,
+            body,
+            span,
+        })
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
@@ -180,7 +212,12 @@ impl<'a> Parser<'a> {
                 self.expect_rparen("объявлении `let`")?;
                 let value = self.parse_expr()?;
                 self.expect_rparen("форме `let`")?;
-                Ok(Stmt::Let { name, ty, value, span })
+                Ok(Stmt::Let {
+                    name,
+                    ty,
+                    value,
+                    span,
+                })
             }
             "set" => {
                 let (name, _) = self.expect_ident("имя переменной в `set`")?;
@@ -208,7 +245,11 @@ impl<'a> Parser<'a> {
                     args.push(self.parse_expr()?);
                 }
                 self.expect_rparen("вызове")?;
-                Ok(Stmt::Expr(Expr::Call { op: head, args, span }))
+                Ok(Stmt::Expr(Expr::Call {
+                    op: head,
+                    args,
+                    span,
+                }))
             }
         }
     }
@@ -238,7 +279,12 @@ impl<'a> Parser<'a> {
         }
 
         self.expect_rparen("форме `if`")?;
-        Ok(Stmt::If { cond, then_body, else_body, span })
+        Ok(Stmt::If {
+            cond,
+            then_body,
+            else_body,
+            span,
+        })
     }
 
     /// `(` `while` expr stmt* `)`
@@ -274,11 +320,17 @@ impl<'a> Parser<'a> {
         match t.kind {
             Tok::Int(value) => {
                 self.bump();
-                Ok(Expr::Int { value, span: t.span })
+                Ok(Expr::Int {
+                    value,
+                    span: t.span,
+                })
             }
             Tok::Float(value) => {
                 self.bump();
-                Ok(Expr::Float { value, span: t.span })
+                Ok(Expr::Float {
+                    value,
+                    span: t.span,
+                })
             }
             Tok::Ident(name) => {
                 self.bump();

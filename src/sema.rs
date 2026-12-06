@@ -168,7 +168,10 @@ struct FnCtx<'a> {
 
 impl<'a> FnCtx<'a> {
     fn error(&mut self, msg: impl Into<String>, span: Span) {
-        self.errs.push(SemaError { msg: msg.into(), span });
+        self.errs.push(SemaError {
+            msg: msg.into(),
+            span,
+        });
     }
 
     fn lookup(&mut self, name: &str, span: Span) -> Option<Ty> {
@@ -183,7 +186,10 @@ impl<'a> FnCtx<'a> {
 
     fn declare(&mut self, name: &str, ty: Ty, span: Span) {
         if !self.names.insert(name.to_string()) {
-            self.error(format!("переменная `{name}` уже объявлена в этой функции"), span);
+            self.error(
+                format!("переменная `{name}` уже объявлена в этой функции"),
+                span,
+            );
             return;
         }
         if let Some(scope) = self.scopes.last_mut() {
@@ -218,7 +224,11 @@ impl<'a> FnCtx<'a> {
 
         if args.len() != sig.params.len() {
             self.error(
-                format!("операция `{op}` ожидает {} арг., получено {}", sig.params.len(), args.len()),
+                format!(
+                    "операция `{op}` ожидает {} арг., получено {}",
+                    sig.params.len(),
+                    args.len()
+                ),
                 span,
             );
             return sig.ret;
@@ -234,7 +244,10 @@ impl<'a> FnCtx<'a> {
                     && matches!(arg, Expr::Int { value, .. } if *value >= 0);
             if !ok {
                 self.error(
-                    format!("аргумент {} операции `{op}`: ожидался тип `{want}`, получен `{got}`", i + 1),
+                    format!(
+                        "аргумент {} операции `{op}`: ожидался тип `{want}`, получен `{got}`",
+                        i + 1
+                    ),
                     arg.span(),
                 );
             }
@@ -253,19 +266,33 @@ impl<'a> FnCtx<'a> {
                 Expr::Int { value, .. } if *value > 0 => {}
                 Expr::Int { value, span } => {
                     self.error(
-                        format!("аргумент {} `alloc_aligned` должен быть > 0, получено {value}", i + 1),
+                        format!(
+                            "аргумент {} `alloc_aligned` должен быть > 0, получено {value}",
+                            i + 1
+                        ),
                         *span,
                     );
                 }
-                other => self.error("`alloc_aligned` принимает только целые константы", other.span()),
+                other => self.error(
+                    "`alloc_aligned` принимает только целые константы",
+                    other.span(),
+                ),
             }
         }
-        if let (Expr::Int { value: size, .. }, Expr::Int { value: align, .. }) = (&args[0], &args[1]) {
+        if let (Expr::Int { value: size, .. }, Expr::Int { value: align, .. }) =
+            (&args[0], &args[1])
+        {
             if align & (align - 1) != 0 {
-                self.error(format!("выравнивание {align} должно быть степенью двойки"), span);
+                self.error(
+                    format!("выравнивание {align} должно быть степенью двойки"),
+                    span,
+                );
             }
             if size < align {
-                self.error(format!("размер буфера {size} меньше выравнивания {align}"), span);
+                self.error(
+                    format!("размер буфера {size} меньше выравнивания {align}"),
+                    span,
+                );
             }
         }
     }
@@ -276,21 +303,32 @@ impl<'a> FnCtx<'a> {
             return Ty::Never;
         };
         let Expr::Ident { name, span: nspan } = first else {
-            self.error("первый аргумент `call` должен быть именем функции", first.span());
+            self.error(
+                "первый аргумент `call` должен быть именем функции",
+                first.span(),
+            );
             return Ty::Never;
         };
         let Some(callee) = self.fns.get(name.as_str()) else {
             self.error(format!("функция `{name}` не найдена"), *nspan);
             return Ty::Never;
         };
-        let params: Vec<(String, Ty)> = callee.params.iter().map(|p| (p.name.clone(), p.ty)).collect();
+        let params: Vec<(String, Ty)> = callee
+            .params
+            .iter()
+            .map(|p| (p.name.clone(), p.ty))
+            .collect();
         let ret = callee.ret;
         let cname = callee.name.clone();
 
         let given = &args[1..];
         if given.len() != params.len() {
             self.error(
-                format!("функция `{cname}` ожидает {} арг., передано {}", params.len(), given.len()),
+                format!(
+                    "функция `{cname}` ожидает {} арг., передано {}",
+                    params.len(),
+                    given.len()
+                ),
                 span,
             );
             return ret;
@@ -337,7 +375,12 @@ impl<'a> FnCtx<'a> {
     /// Возвращает true, если после этого оператора управление не продолжается.
     fn check_stmt(&mut self, s: &Stmt) -> bool {
         match s {
-            Stmt::Let { name, ty, value, span } => {
+            Stmt::Let {
+                name,
+                ty,
+                value,
+                span,
+            } => {
                 if matches!(ty, Ty::Void | Ty::Never) {
                     self.error(format!("нельзя объявить переменную типа `{ty}`"), *span);
                 }
@@ -363,7 +406,10 @@ impl<'a> FnCtx<'a> {
                         let literal_ok = (t == Ty::U64 || t == Ty::Ptr)
                             && matches!(value, Expr::Int { value, .. } if *value >= 0);
                         if !literal_ok {
-                            self.error(format!("`set {name}`: ожидался тип `{t}`, получен `{vty}`"), value.span());
+                            self.error(
+                                format!("`set {name}`: ожидался тип `{t}`, получен `{vty}`"),
+                                value.span(),
+                            );
                         }
                     }
                 }
@@ -376,28 +422,45 @@ impl<'a> FnCtx<'a> {
                         let vt = self.expr_ty(v);
                         if vt != Ty::Never {
                             self.error(
-                                format!("функция `{}` объявлена как void, но возвращает `{vt}`", self.fname),
+                                format!(
+                                    "функция `{}` объявлена как void, но возвращает `{vt}`",
+                                    self.fname
+                                ),
                                 *span,
                             );
                         }
                     }
                     (ret, None) => {
-                        self.error(format!("функция `{}` должна вернуть значение типа `{ret}`", self.fname), *span);
+                        self.error(
+                            format!(
+                                "функция `{}` должна вернуть значение типа `{ret}`",
+                                self.fname
+                            ),
+                            *span,
+                        );
                     }
                     (ret, Some(v)) => {
                         let vt = self.expr_ty(v);
                         if vt != Ty::Never && vt != ret {
-                            let literal_ok =
-                                (ret == Ty::U64 || ret == Ty::Ptr) && matches!(v, Expr::Int { value, .. } if *value >= 0);
+                            let literal_ok = (ret == Ty::U64 || ret == Ty::Ptr)
+                                && matches!(v, Expr::Int { value, .. } if *value >= 0);
                             if !literal_ok {
-                                self.error(format!("`ret`: ожидался тип `{ret}`, получен `{vt}`"), v.span());
+                                self.error(
+                                    format!("`ret`: ожидался тип `{ret}`, получен `{vt}`"),
+                                    v.span(),
+                                );
                             }
                         }
                     }
                 }
                 true
             }
-            Stmt::If { cond, then_body, else_body, span } => {
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                span,
+            } => {
                 self.check_cond(cond, "if");
                 let then_div = self.check_block(then_body);
                 let else_div = match else_body {
@@ -425,7 +488,10 @@ impl<'a> FnCtx<'a> {
     fn check_cond(&mut self, cond: &Expr, form: &str) {
         let t = self.expr_ty(cond);
         if t != Ty::Never && t != Ty::I64 {
-            self.error(format!("условие `{form}` должно иметь тип `i64`, получен `{t}`"), cond.span());
+            self.error(
+                format!("условие `{form}` должно иметь тип `i64`, получен `{t}`"),
+                cond.span(),
+            );
         }
     }
 }
@@ -442,7 +508,10 @@ fn check_fn(f: &FnDef, table: &HashMap<&str, &FnDef>, all_errs: &mut Vec<SemaErr
 
     for p in &f.params {
         if matches!(p.ty, Ty::Void | Ty::Never) {
-            ctx.error(format!("параметр `{}` не может иметь тип `{}`", p.name, p.ty), p.span);
+            ctx.error(
+                format!("параметр `{}` не может иметь тип `{}`", p.name, p.ty),
+                p.span,
+            );
         }
         ctx.declare(&p.name, p.ty, p.span);
     }
@@ -457,7 +526,10 @@ fn check_fn(f: &FnDef, table: &HashMap<&str, &FnDef>, all_errs: &mut Vec<SemaErr
     // вызовом (sys.exit / бесконечный цикл).
     if f.ret != Ty::Void && !diverts {
         ctx.error(
-            format!("функция `{}` возвращает `{}`, но не заканчивается на `ret`", f.name, f.ret),
+            format!(
+                "функция `{}` возвращает `{}`, но не заканчивается на `ret`",
+                f.name, f.ret
+            ),
             f.span,
         );
     }

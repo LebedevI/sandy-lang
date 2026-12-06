@@ -16,7 +16,10 @@ fn run_compiler(name: &str, src: &str) -> (PathBuf, Output) {
     let dir = workdir(name);
     let file = dir.join("prog.sl");
     std::fs::write(&file, src).expect("не удалось записать исходник");
-    let out = Command::new(BIN).arg(&file).output().expect("компилятор не запустился");
+    let out = Command::new(BIN)
+        .arg(&file)
+        .output()
+        .expect("компилятор не запустился");
     (dir, out)
 }
 
@@ -58,7 +61,10 @@ fn spec_example_add_vecs_compiles() {
 "#;
     let d = compile_ok("spec_example", src);
     let asm = asm_of(&d);
-    assert!(asm.contains("vaddps ymm0, ymm1, ymm0"), "нет vaddps ymm в ассемблере:\n{asm}");
+    assert!(
+        asm.contains("vaddps ymm0, ymm1, ymm0"),
+        "нет vaddps ymm в ассемблере:\n{asm}"
+    );
     assert_eq!(exit_code(&d), 0);
 }
 
@@ -121,7 +127,10 @@ fn vec8f_broadcast_mul() {
     assert!(asm.contains("vmulps ymm0, ymm1, ymm0"), "нет vmulps ymm");
     // Broadcast обязан использовать форму с источником в памяти:
     // регистровая форма на Sandy Bridge вызывает SIGILL.
-    assert!(asm.contains("vbroadcastss ymm0, dword [rsp]"), "broadcast должен читать из памяти");
+    assert!(
+        asm.contains("vbroadcastss ymm0, dword [rsp]"),
+        "broadcast должен читать из памяти"
+    );
 }
 
 /// 128-бит целые: vpaddd (SSE2/AVX-форма, только XMM).
@@ -141,7 +150,10 @@ fn vec4i_add_epi32() {
     assert_eq!(exit_code(&d), 2);
     let asm = asm_of(&d).to_lowercase();
     assert!(asm.contains("vpaddd xmm0, xmm1, xmm0"));
-    assert!(!asm.contains("vpaddd ymm"), "256-битное целочисленное сложение запрещено на Sandy Bridge");
+    assert!(
+        !asm.contains("vpaddd ymm"),
+        "256-битное целочисленное сложение запрещено на Sandy Bridge"
+    );
 }
 
 /// Никаких 256-битных целочисленных операций во всём сгенерированном коде.
@@ -161,8 +173,22 @@ fn no_256bit_integer_ops_in_any_output() {
 "#;
     let d = compile_ok("isa_guard", src);
     let asm = asm_of(&d).to_lowercase();
-    for bad in ["vpaddd ymm", "vpsubd ymm", "vpmulld ymm", "vpaddq ymm", "vpxor ymm", "vfmadd", "zmm", "pdep", "pext", "tzcnt"] {
-        assert!(!asm.contains(bad), "запрещённая конструкция `{bad}` в ассемблере");
+    for bad in [
+        "vpaddd ymm",
+        "vpsubd ymm",
+        "vpmulld ymm",
+        "vpaddq ymm",
+        "vpxor ymm",
+        "vfmadd",
+        "zmm",
+        "pdep",
+        "pext",
+        "tzcnt",
+    ] {
+        assert!(
+            !asm.contains(bad),
+            "запрещённая конструкция `{bad}` в ассемблере"
+        );
     }
 }
 

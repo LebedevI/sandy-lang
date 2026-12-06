@@ -16,7 +16,10 @@ fn run_compiler(name: &str, src: &str) -> (PathBuf, Output) {
     let dir = workdir(name);
     let file = dir.join("prog.sl");
     std::fs::write(&file, src).expect("не удалось записать исходник");
-    let out = Command::new(BIN).arg(&file).output().expect("компилятор не запустился");
+    let out = Command::new(BIN)
+        .arg(&file)
+        .output()
+        .expect("компилятор не запустился");
     (dir, out)
 }
 
@@ -145,7 +148,10 @@ fn alloc_aligned_is_really_64_byte_aligned() {
     let mut found = false;
     for line in text.lines() {
         if line.contains("buf_1") {
-            let addr = line.split_whitespace().nth(1).expect("нет адреса в строке символа");
+            let addr = line
+                .split_whitespace()
+                .nth(1)
+                .expect("нет адреса в строке символа");
             let addr = u64::from_str_radix(addr, 16).expect("адрес не hex");
             assert_eq!(addr % 64, 0, "буфер выровнен не по 64 байта: 0x{addr:x}");
             found = true;
@@ -164,9 +170,15 @@ fn unreachable_after_both_branches_exit() {
   (sys.exit 3))
 "#;
     let (_dir, out) = run_compiler("unreachable", src);
-    assert!(!out.status.success(), "недостижимый код должен быть отвергнут");
+    assert!(
+        !out.status.success(),
+        "недостижимый код должен быть отвергнут"
+    );
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("недостижим"), "нет диагностики о недостижимом коде: {err}");
+    assert!(
+        err.contains("недостижим"),
+        "нет диагностики о недостижимом коде: {err}"
+    );
 }
 
 #[test]
