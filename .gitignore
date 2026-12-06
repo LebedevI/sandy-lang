@@ -10,3 +10,5 @@
 /bench_mt
 /bench_pi
 /projects/mlp_engine/mlp_engine
+/projects/mandelbrot/mandelbrot
+*.ppm

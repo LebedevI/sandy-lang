@@ -342,6 +342,26 @@ fn collect_assigned<'a>(body: &'a [Stmt], out: &mut Vec<&'a str>) {
     }
 }
 
+/// Читает ли выражение переменную `name` (для `set`, где приёмник — тот же
+/// регистр, что и читаемое значение).
+fn expr_mentions(e: &Expr, name: &str) -> bool {
+    match e {
+        Expr::Ident { name: n, .. } => n == name,
+        Expr::Call { args, .. } => args.iter().any(|a| expr_mentions(a, name)),
+        Expr::Int { .. } | Expr::Float { .. } | Expr::Str { .. } => false,
+    }
+}
+
+/// Первый операнд выражения — сама переменная (`(set v (op v ...))`)?
+/// В этом случае вычисление в регистр `v` безопасно: левый операнд читается
+/// оттуда же и ничего не затирает.
+fn lhs_is_self(e: &Expr, name: &str) -> bool {
+    match e {
+        Expr::Call { args, .. } => matches!(args.first(), Some(Expr::Ident { name: n, .. }) if n == name),
+        _ => false,
+    }
+}
+
 /// Имена, объявленные через `let` внутри тела, рекурсивно.
 fn collect_declared<'a>(body: &'a [Stmt], out: &mut Vec<&'a str>) {
     for s in body {
@@ -943,20 +963,51 @@ impl Codegen {
             }
             Stmt::Set { name, value, .. } => {
                 self.comment(&format!("(set {name} ...)"));
+                // Если выражение читает саму переменную, вычислять в её же
+                // регистр нельзя: первый операнд затрёт старое значение,
+                // которое понадобится правому. Считаем в темп и переносим.
+                let self_read = expr_mentions(value, name);
+                let mut target: Option<(usize, Ty)> = None;
+                let mut promoted_hit = false;
                 if let Some((pidx, pty)) = self.promoted.get(name).copied() {
-                    self.eval(value, pidx, pty)?;
-                    return Ok(false);
+                    if !self_read {
+                        self.eval(value, pidx, pty)?;
+                        return Ok(false);
+                    }
+                    promoted_hit = true;
+                    target = Some((pidx, pty));
                 }
                 let (off, ty) = self.slots[name];
-                if !self.pinned.contains_key(&off) && self.try_mem_rmw(name, value, off, ty) {
+                if target.is_none()
+                    && !self.pinned.contains_key(&off)
+                    && self.try_mem_rmw(name, value, off, ty)
+                {
                     return Ok(false);
                 }
-                let idx = match self.pinned.get(&off).copied() {
+                let idx = match target {
                     Some((i, _)) => i,
-                    None => self.stmt_alloc(ty, s.span())?,
+                    None => match self.pinned.get(&off).copied() {
+                        Some((i, _)) => i,
+                        None => self.stmt_alloc(ty, s.span())?,
+                    },
                 };
-                self.eval(value, idx, ty)?;
-                self.pinned.insert(off, (idx, ty));
+                if self_read && !lhs_is_self(value, name) {
+                    let t = self.alloc_or(ty, s.span())?;
+                    self.eval(value, t, ty)?;
+                    let (src, dst) = (self.rn(ty, t), self.rn(ty, idx));
+                    match cls_of(ty) {
+                        Cls::Int => self.ins(&format!("mov {dst}, {src}")),
+                        _ => self.ins(&format!("vmovaps {dst}, {src}")),
+                    }
+                    self.free(ty, t);
+                } else {
+                    self.eval(value, idx, ty)?;
+                }
+                // Промотированную переменную не прижимаем: иначе flush_pins
+                // освободит её регистр, а промоция продолжит в него писать.
+                if !promoted_hit {
+                    self.pinned.insert(off, (idx, ty));
+                }
                 Ok(false)
             }
             Stmt::Ret { value, .. } => {
@@ -1485,6 +1536,7 @@ impl Codegen {
             }
 
             "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
+            | "avx.cmp_lt_ps" | "avx.and_ps"
             | "avx.add_pd"
             | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" | "avx.hadd_ps" | "avx.hadd_pd"
             | "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" | "sse.hadd_ps"
@@ -1524,6 +1576,17 @@ impl Codegen {
                 // Нулевой f32 — младшие 32 бита того же xmm.
                 self.comment("(sse.extract_f32_0)");
                 self.eval(&args[0], dst, Ty::Vec4f)?;
+                Ok(())
+            }
+
+            // Сборка 8 знаковых битов маски сравнения в i64: vmovmskps.
+            "avx.movemask_ps" => {
+                self.comment("(avx.movemask_ps)");
+                let s = self.alloc_or(Ty::Vec8f, span)?;
+                self.eval(&args[0], s, Ty::Vec8f)?;
+                let (rs, rd) = (format!("ymm{s}"), self.rn(ty, dst));
+                self.ins(&format!("vmovmskps {rd}, {rs}"));
+                self.free(Ty::Vec8f, s);
                 Ok(())
             }
 
@@ -1821,6 +1884,8 @@ impl Codegen {
                 "mul_ps" => "vmulps",
                 "div_ps" => "vdivps",
                 "max_ps" => "vmaxps",
+                "cmp_lt_ps" => "vcmpps",
+                "and_ps" => "vandps",
                 "hadd_ps" => "vhaddps",
                 "hadd_pd" => "vhaddpd",
                 "add_pd" => "vaddpd",
@@ -1836,6 +1901,9 @@ impl Codegen {
             }
         };
 
+        // vcmpps требует предикат: _CMP_LT_OQ = 1 (покомпонентное «a < b»).
+        let imm = if op.ends_with("cmp_lt_ps") { ", 1" } else { "" };
+
         self.eval(lhs, dst, ty)?;
         let rd = self.rn(ty, dst);
 
@@ -1844,12 +1912,12 @@ impl Codegen {
                 Some((pidx, pty)) => self.rn(pty, pidx),
                 None => self.slot_or_pin(name),
             };
-            self.ins(&format!("{mnem} {rd}, {rd}, {src}"));
+            self.ins(&format!("{mnem} {rd}, {rd}, {src}{imm}"));
             return Ok(());
         }
 
         if let Some(m) = self.mem_of(rhs) {
-            self.ins(&format!("{mnem} {rd}, {rd}, {m}"));
+            self.ins(&format!("{mnem} {rd}, {rd}, {m}{imm}"));
             return Ok(());
         }
 
@@ -1857,7 +1925,7 @@ impl Codegen {
             Some(t) => {
                 self.eval(rhs, t, ty)?;
                 let rt = self.rn(ty, t);
-                self.ins(&format!("{mnem} {rd}, {rd}, {rt}"));
+                self.ins(&format!("{mnem} {rd}, {rd}, {rt}{imm}"));
                 self.free(ty, t);
             }
             None => {
@@ -1874,7 +1942,7 @@ impl Codegen {
                 self.eval(rhs, dst, ty)?;
                 self.spill_reg(ty, dst);
                 self.ins(&format!("{m} {rd}, [rsp+{sz}]"));
-                self.ins(&format!("{mnem} {rd}, {rd}, [rsp]"));
+                self.ins(&format!("{mnem} {rd}, {rd}, [rsp]{imm}"));
                 self.ins(&format!("add rsp, {}", sz * 2));
                 self.depth -= sz * 2;
             }

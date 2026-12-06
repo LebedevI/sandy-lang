@@ -122,3 +122,27 @@ fn call_in_loop_keeps_accumulator() {
     assert_eq!(code, 0);
     assert_eq!(out, "999000\n");
 }
+
+/// `set v (op a v)`: приёмник — регистр самой переменной, поэтому первый
+/// операнд выражения не должен затирать её старое значение.
+#[test]
+fn set_keeps_its_own_old_value() {
+    let src = r#"
+(fn _start () void
+  (let (p ptr) (alloc_aligned 64 64))
+  (let (i i64) 0)
+  (while (i64.lt i 8)
+    (store.f32 p (i64.mul i 4) (i64.to_f32 3))
+    (set i (i64.add i 1)))
+  (let (one vec8f) (avx.broadcast_ss (i64.to_f32 1)))
+  (let (v vec8f) (avx.load_ps p 0))
+  (set v (avx.sub_ps one v))
+  (avx.store_ps p 0 v)
+  (print.f64 (f32.to_f64 (load.f32 p 0)))
+  (sys.exit 0))
+"#;
+    let d = compile_ok("set_self_value", src);
+    let (code, out) = run_prog(&d);
+    assert_eq!(code, 0);
+    assert_eq!(out, "-2.000000000000000\n");
+}
