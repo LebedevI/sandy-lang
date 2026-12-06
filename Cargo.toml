@@ -2,5 +2,7 @@
 name = "sandyc"
 version = "2.0.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/LebedevI/sandy-lang"
 
 [dependencies]
