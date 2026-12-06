@@ -350,6 +350,13 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Ok(Expr::Ident { name, span: t.span })
             }
+            Tok::Str(value) => {
+                self.bump();
+                Ok(Expr::Str {
+                    value,
+                    span: t.span,
+                })
+            }
             Tok::LParen => {
                 let span = self.expect_lparen("вызове операции")?;
                 let (op, _) = self.expect_ident("имя операции")?;

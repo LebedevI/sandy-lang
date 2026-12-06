@@ -82,6 +82,81 @@ const INT_POOL8: [&str; 9] = ["al", "cl", "dl", "sil", "dil", "r8b", "r9b", "r10
 /// Количество векторных регистров (xmm0–xmm15 / ymm0–ymm15).
 const VEC_POOL: usize = 16;
 
+/// Рантайм: печать знакового i64 с переводом строки (значение в rdi).
+/// Только caller-saved регистры, поэтому хелперу нечего сохранять.
+const RT_PRINT_I64: &str = r#"
+; ---- рантайм: печать знакового i64 + '\n' (rdi = значение) ----
+__rt_print_i64:
+    sub rsp, 40
+    mov rax, rdi
+    lea rsi, [rsp+39]
+    mov byte [rsi], 10
+    xor r10d, r10d
+    test rax, rax
+    jns .digits
+    mov r10d, 1
+    neg rax
+.digits:
+    mov r9, 10
+.loop:
+    xor edx, edx
+    div r9
+    add dl, 48
+    dec rsi
+    mov [rsi], dl
+    test rax, rax
+    jnz .loop
+    test r10d, r10d
+    jz .write
+    dec rsi
+    mov byte [rsi], 45
+.write:
+    lea rdx, [rsp+40]
+    sub rdx, rsi
+    mov edi, 1
+    mov eax, 1
+    syscall
+    add rsp, 40
+    ret
+"#;
+
+/// Рантайм: печать 64-битного числа в hex с префиксом `0x` и '\n'.
+const RT_PRINT_HEX64: &str = r#"
+; ---- рантайм: печать hex64 + '\n' (rdi = значение) ----
+__rt_print_hex64:
+    sub rsp, 24
+    lea rsi, [rsp+23]
+    mov byte [rsi], 10
+    mov rax, rdi
+    mov ecx, 16
+.hexloop:
+    mov rdx, rax
+    and rdx, 15
+    cmp dl, 10
+    jb .dec
+    add dl, 87
+    jmp .store
+.dec:
+    add dl, 48
+.store:
+    dec rsi
+    mov [rsi], dl
+    shr rax, 4
+    dec ecx
+    jnz .hexloop
+    dec rsi
+    mov byte [rsi], 120
+    dec rsi
+    mov byte [rsi], 48
+    lea rdx, [rsp+24]
+    sub rdx, rsi
+    mov edi, 1
+    mov eax, 1
+    syscall
+    add rsp, 24
+    ret
+"#;
+
 pub struct Codegen {
     out: String,
     slots: HashMap<String, (i32, Ty)>,
@@ -90,6 +165,12 @@ pub struct Codegen {
     ro_id: usize,
     buffers: Vec<(String, usize, usize)>,
     consts: Vec<(String, String)>,
+    /// Строки в `.rodata`: метка и байты.
+    strings: Vec<(String, Vec<u8>)>,
+    str_ids: HashMap<String, String>,
+    /// Нужно ли печатать число: рантайм-хелперы добавляются только тогда.
+    need_print_i64: bool,
+    need_print_hex64: bool,
     /// Сдвиг rsp относительно выровненного кадра — нужен для `call`.
     depth: usize,
     fns: HashMap<String, (Vec<Ty>, Ty)>,
@@ -124,6 +205,10 @@ pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
         ro_id: 0,
         buffers: Vec::new(),
         consts: Vec::new(),
+        strings: Vec::new(),
+        str_ids: HashMap::new(),
+        need_print_i64: false,
+        need_print_hex64: false,
         depth: 0,
         fns,
         int_next: 0,
@@ -141,6 +226,7 @@ pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
             errs.push(e);
         }
     }
+    cg.emit_runtime();
     cg.emit_data();
 
     cg.out
@@ -348,12 +434,35 @@ impl Codegen {
         self.out.push_str("\nsection .text\n");
     }
 
+    /// Рантайм-хелперы добавляются только если ими пользуются.
+    fn emit_runtime(&mut self) {
+        if self.need_print_i64 {
+            self.out.push_str(RT_PRINT_I64);
+        }
+        if self.need_print_hex64 {
+            self.out.push_str(RT_PRINT_HEX64);
+        }
+    }
+
     fn emit_data(&mut self) {
-        if !self.consts.is_empty() {
+        let consts = std::mem::take(&mut self.consts);
+        let strings = std::mem::take(&mut self.strings);
+        if !consts.is_empty() || !strings.is_empty() {
             self.out.push_str("\nsection .rodata\n");
-            let consts = std::mem::take(&mut self.consts);
             for (label, directive) in consts {
                 let _ = writeln!(self.out, "alignb 8\n{label}: {directive}");
+            }
+            for (label, bytes) in strings {
+                let _ = writeln!(self.out, "{label}:");
+                if bytes.is_empty() {
+                    let _ = writeln!(self.out, "    db 0");
+                } else {
+                    for chunk in bytes.chunks(16) {
+                        let list: Vec<String> =
+                            chunk.iter().map(|b| format!("0x{b:02x}")).collect();
+                        let _ = writeln!(self.out, "    db {}", list.join(", "));
+                    }
+                }
             }
         }
         if !self.buffers.is_empty() {
@@ -363,6 +472,17 @@ impl Codegen {
                 let _ = writeln!(self.out, "alignb {align}\n{label}: resb {size}");
             }
         }
+    }
+
+    /// Метка строки в `.rodata`; одинаковые литералы переиспользуют метку.
+    fn intern_str(&mut self, s: &str) -> String {
+        if let Some(label) = self.str_ids.get(s) {
+            return label.clone();
+        }
+        let label = format!("str_{}", self.str_ids.len());
+        self.str_ids.insert(s.to_string(), label.clone());
+        self.strings.push((label.clone(), s.as_bytes().to_vec()));
+        label
     }
 
     fn f64_const(&mut self, v: f64) -> String {
@@ -377,6 +497,7 @@ impl Codegen {
         match e {
             Expr::Int { .. } => Ty::I64,
             Expr::Float { .. } => Ty::F64,
+            Expr::Str { .. } => Ty::Ptr,
             Expr::Ident { name, .. } => self.slots.get(name).map(|(_, t)| *t).unwrap_or(Ty::I64),
             Expr::Call { op, args, .. } => {
                 if op == "call" {
@@ -1129,6 +1250,11 @@ impl Codegen {
                     }
                 }
             }
+            Expr::Str { value, .. } => {
+                let label = self.intern_str(value);
+                let r = self.rn(Ty::Ptr, dst);
+                self.ins(&format!("lea {r}, [rel {label}]"));
+            }
             Expr::Call { op, args, span } => return self.eval_op(op, args, *span, dst, ty),
         }
         Ok(())
@@ -1192,9 +1318,56 @@ impl Codegen {
                 Ok(())
             }
 
-            "load.i64" | "load.f64" | "load.f32" => self.gen_load(op, &args[0], &args[1], dst, ty),
-            "store.i64" | "store.f64" | "store.f32" => {
+            "load.i64" | "load.f64" | "load.f32" | "load.u8" => {
+                self.gen_load(op, &args[0], &args[1], dst, ty)
+            }
+            "store.i64" | "store.f64" | "store.f32" | "store.u8" => {
                 self.gen_store(op, &args[0], &args[1], &args[2], span)
+            }
+
+            "i64.div" | "i64.rem" => self.int_div(op, &args[0], &args[1], dst, span),
+
+            // ---- ввод-вывод и строки ----
+            "sys.write" => self.sys_write(&args[0], &args[1], &args[2], dst, span),
+            "str.ptr" => {
+                let Expr::Str { value, .. } = &args[0] else {
+                    return Err(CodegenError {
+                        msg: "`str.ptr` требует строковый литерал".into(),
+                        span,
+                    });
+                };
+                let label = self.intern_str(value);
+                let rd = self.rn(Ty::Ptr, dst);
+                self.comment("(str.ptr)");
+                self.ins(&format!("lea {rd}, [rel {label}]"));
+                Ok(())
+            }
+            "str.len" => {
+                let Expr::Str { value, .. } = &args[0] else {
+                    return Err(CodegenError {
+                        msg: "`str.len` требует строковый литерал".into(),
+                        span,
+                    });
+                };
+                let rd = self.rn(Ty::I64, dst);
+                self.comment("(str.len)");
+                self.ins(&format!("mov {rd}, {}", value.len()));
+                Ok(())
+            }
+            "print.str" => self.print_str(&args[0], dst),
+            "print.i64" | "print.hex64" => {
+                let t = self.alloc_or(Ty::I64, span)?;
+                self.eval(&args[0], t, Ty::I64)?;
+                let label = if op == "print.i64" {
+                    self.need_print_i64 = true;
+                    "__rt_print_i64"
+                } else {
+                    self.need_print_hex64 = true;
+                    "__rt_print_hex64"
+                };
+                self.call_rt(label, &[(t, Ty::I64)], Ty::Void, dst)?;
+                self.free(Ty::I64, t);
+                Ok(())
             }
 
             "avx.load_ps" | "avx.load_pd" | "sse.load_ps" | "sse.load_epi32" => {
@@ -1663,6 +1836,212 @@ impl Codegen {
         Ok(())
     }
 
+    /// Знаковое деление/остаток: `idiv` берёт делимое из `rdx:rax`, поэтому
+    /// rdx и rax на время операции сохраняются, если в них есть чужие
+    /// значения, а делитель переселяется из rax/rdx в свободный регистр.
+    fn int_div(
+        &mut self,
+        op: &str,
+        lhs: &Expr,
+        rhs: &Expr,
+        dst: usize,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        self.comment(&format!("({op} ...)"));
+        self.eval(lhs, dst, Ty::I64)?;
+        let t = self.alloc_or(Ty::I64, span)?;
+        self.eval(rhs, t, Ty::I64)?;
+
+        let mut divisor = t;
+        let mut extra = None;
+        if divisor == 0 || divisor == 2 {
+            let s = self.alloc_or(Ty::I64, span)?;
+            self.ins(&format!(
+                "mov {}, {}",
+                self.rn(Ty::I64, s),
+                self.rn(Ty::I64, t)
+            ));
+            divisor = s;
+            extra = Some(s);
+        }
+
+        // Сохраняем чужие rax/rdx: cqo и idiv их перезапишут.
+        let mut saved: Vec<usize> = Vec::new();
+        for idx in [0usize, 2usize] {
+            if idx == dst || idx == divisor || extra == Some(idx) {
+                continue;
+            }
+            if idx < self.int_next {
+                self.spill_reg(Ty::I64, idx);
+                saved.push(idx);
+            }
+        }
+
+        if dst != 0 {
+            self.ins(&format!("mov rax, {}", self.rn(Ty::I64, dst)));
+        }
+        self.ins("cqo");
+        self.ins(&format!("idiv {}", self.rn(Ty::I64, divisor)));
+
+        let src = if op == "i64.rem" { 2usize } else { 0usize };
+        if dst != src {
+            self.ins(&format!(
+                "mov {}, {}",
+                self.rn(Ty::I64, dst),
+                self.rn(Ty::I64, src)
+            ));
+        }
+        for idx in saved.iter().rev() {
+            let r = self.rn(Ty::I64, *idx);
+            self.restore_named(Ty::I64, &r);
+        }
+        if let Some(s) = extra {
+            self.free(Ty::I64, s);
+        }
+        self.free(Ty::I64, t);
+        Ok(())
+    }
+
+    /// `sys.write(fd, buf, len)` — syscall 1. Аргументы кладутся в стек и
+    /// снимаются прямо в rdi/rsi/rdx (это снимает проблему перекрытия
+    /// регистров), syscall затирает rax/rcx/r11 — живые значения сохраняются.
+    fn sys_write(
+        &mut self,
+        fd: &Expr,
+        buf: &Expr,
+        len: &Expr,
+        dst: usize,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        self.comment("(sys.write ...)");
+        let t0 = self.alloc_or(Ty::I64, span)?;
+        self.eval(fd, t0, Ty::I64)?;
+        let t1 = self.alloc_or(Ty::Ptr, span)?;
+        self.eval(buf, t1, Ty::Ptr)?;
+        let t2 = self.alloc_or(Ty::I64, span)?;
+        self.eval(len, t2, Ty::I64)?;
+
+        let args = [t0, t1, t2];
+        let saved = self.save_live_for_call(&args, dst, Ty::I64);
+        self.spill_reg(Ty::I64, t0);
+        self.spill_reg(Ty::Ptr, t1);
+        self.spill_reg(Ty::I64, t2);
+        self.restore_named(Ty::I64, "rdx");
+        self.restore_named(Ty::Ptr, "rsi");
+        self.restore_named(Ty::I64, "rdi");
+        self.ins("mov eax, 1");
+        self.ins("syscall");
+        if dst != 0 {
+            let d = self.rn(Ty::I64, dst);
+            self.ins(&format!("mov {d}, rax"));
+        }
+        self.restore_live(&saved);
+        self.free(Ty::I64, t2);
+        self.free(Ty::Ptr, t1);
+        self.free(Ty::I64, t0);
+        Ok(())
+    }
+
+    /// `print.str`: литерал уже в `.rodata`, пишем его одним syscall.
+    fn print_str(&mut self, arg: &Expr, dst: usize) -> Result<(), CodegenError> {
+        let Expr::Str { value, .. } = arg else {
+            return Err(CodegenError {
+                msg: "`print.str` требует строковый литерал".into(),
+                span: arg.span(),
+            });
+        };
+        let label = self.intern_str(value);
+        let len = value.len();
+        self.comment("(print.str)");
+        let mut saved: Vec<(Ty, usize)> = Vec::new();
+        for i in 0..self.int_next {
+            if i == dst {
+                continue;
+            }
+            saved.push((self.int_ty[i], i));
+        }
+        for i in 0..self.vec_next {
+            saved.push((self.vec_ty[i], i));
+        }
+        for (t, i) in &saved {
+            self.spill_reg(*t, *i);
+        }
+        self.ins("mov edi, 1");
+        self.ins(&format!("lea rsi, [rel {label}]"));
+        self.ins(&format!("mov edx, {len}"));
+        self.ins("mov eax, 1");
+        self.ins("syscall");
+        self.restore_live(&saved);
+        Ok(())
+    }
+
+    /// Сохранить живые регистры пула на стек (кроме `skip` и dst результата).
+    fn save_live_for_call(&mut self, skip: &[usize], dst: usize, rty: Ty) -> Vec<(Ty, usize)> {
+        let mut saved: Vec<(Ty, usize)> = Vec::new();
+        for i in 0..self.int_next {
+            if skip.contains(&i) {
+                continue;
+            }
+            if rty != Ty::Void && i == dst {
+                continue;
+            }
+            saved.push((self.int_ty[i], i));
+        }
+        for i in 0..self.vec_next {
+            if rty != Ty::Void && i == dst {
+                continue;
+            }
+            saved.push((self.vec_ty[i], i));
+        }
+        for (t, i) in &saved {
+            self.spill_reg(*t, *i);
+        }
+        saved
+    }
+
+    fn restore_live(&mut self, saved: &[(Ty, usize)]) {
+        for (t, i) in saved.iter().rev() {
+            let r = self.rn(*t, *i);
+            self.restore_named(*t, &r);
+        }
+    }
+
+    /// Вызов внутреннего рантайм-хелпера: аргументы через rdi/rsi/rdx,
+    /// живые регистры сохраняются, rsp выравнивается по 16.
+    fn call_rt(
+        &mut self,
+        label: &str,
+        args: &[(usize, Ty)],
+        rty: Ty,
+        dst: usize,
+    ) -> Result<(), CodegenError> {
+        self.comment(&format!("(call {label})"));
+        let idx: Vec<usize> = args.iter().map(|(r, _)| *r).collect();
+        let saved = self.save_live_for_call(&idx, dst, rty);
+        for (r, t) in args {
+            self.spill_reg(*t, *r);
+        }
+        let abi = ["rdi", "rsi", "rdx"];
+        for i in (0..args.len()).rev() {
+            self.restore_named(args[i].1, abi[i]);
+        }
+        let pad = (16 - self.depth % 16) % 16;
+        if pad > 0 {
+            self.ins(&format!("sub rsp, {pad}"));
+            self.depth += pad;
+        }
+        self.ins(&format!("call {label}"));
+        if pad > 0 {
+            self.ins(&format!("add rsp, {pad}"));
+            self.depth -= pad;
+        }
+        if rty != Ty::Void && dst != 0 {
+            self.ins(&format!("mov {}, rax", self.rn(rty, dst)));
+        }
+        self.restore_live(&saved);
+        Ok(())
+    }
+
     /// Операнд памяти для «чистой» загрузки через промотированный указатель
     /// (`p` уже в регистре). Для переменной в слоте так делать нельзя: слот
     /// хранит сам адрес, и `[rbp-8+rax]` указывал бы в кадр, а не в буфер.
@@ -1911,6 +2290,7 @@ impl Codegen {
             "load.i64" => self.ins(&format!("mov {rd}, {m}")),
             "load.f64" => self.ins(&format!("vmovsd {rd}, {m}")),
             "load.f32" => self.ins(&format!("vmovss {rd}, {m}")),
+            "load.u8" => self.ins(&format!("movzx {rd}, byte {m}")),
             _ => unreachable!(),
         }
         if let Some(t) = idx_tmp {
@@ -1951,6 +2331,10 @@ impl Codegen {
             "store.i64" => self.ins(&format!("mov {m}, {rv}")),
             "store.f64" => self.ins(&format!("vmovsd {m}, {rv}")),
             "store.f32" => self.ins(&format!("vmovss {m}, {rv}")),
+            "store.u8" => {
+                let r8 = self.reg8(&rv);
+                self.ins(&format!("mov byte {m}, {r8}"));
+            }
             _ => unreachable!(),
         }
         if let Some(t) = idx_tmp {
@@ -1989,6 +2373,15 @@ impl Codegen {
             self.free(Ty::Ptr, t);
         }
         Ok(())
+    }
+
+    /// 8-битное имя того же регистра (`rax` -> `al`).
+    fn reg8(&self, r64: &str) -> String {
+        INT_POOL
+            .iter()
+            .position(|r| *r == r64)
+            .map(|i| INT_POOL8[i].to_string())
+            .unwrap_or_else(|| "al".to_string())
     }
 
     /// Регистр, в котором уже лежит переменная `name` нужного типа

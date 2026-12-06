@@ -12,6 +12,8 @@ pub enum Tok {
     Ident(String),
     Int(i64),
     Float(f64),
+    /// Строковый литерал: уже раскодированные байты (UTF-8 источника).
+    Str(String),
     Eof,
 }
 
@@ -23,6 +25,7 @@ impl Tok {
             Tok::Ident(s) => format!("идентификатор `{s}`"),
             Tok::Int(v) => format!("число `{v}`"),
             Tok::Float(v) => format!("число `{v}`"),
+            Tok::Str(_) => "строка".into(),
             Tok::Eof => "конец файла".into(),
         }
     }
@@ -104,6 +107,68 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                 });
                 i += 1;
                 col += 1;
+            }
+            '"' => {
+                // Строковый литерал с escape-последовательностями.
+                i += 1;
+                col += 1;
+                let mut value = String::new();
+                let mut closed = false;
+                while i < chars.len() {
+                    match chars[i] {
+                        '"' => {
+                            i += 1;
+                            col += 1;
+                            closed = true;
+                            break;
+                        }
+                        '\\' => {
+                            i += 1;
+                            col += 1;
+                            if i >= chars.len() {
+                                break;
+                            }
+                            let esc = chars[i];
+                            match esc {
+                                'n' => value.push('\n'),
+                                't' => value.push('\t'),
+                                'r' => value.push('\r'),
+                                '\\' => value.push('\\'),
+                                '"' => value.push('"'),
+                                other => errs.push(LexError {
+                                    msg: format!(
+                                        "неизвестная escape-последовательность `\\{other}`; допустимы \\n \\t \\r \\\\ \\\""
+                                    ),
+                                    span: Span::new(line, col),
+                                }),
+                            }
+                            i += 1;
+                            col += 1;
+                        }
+                        '\n' => {
+                            value.push('\n');
+                            i += 1;
+                            line += 1;
+                            col = 1;
+                        }
+                        c => {
+                            value.push(c);
+                            i += 1;
+                            col += 1;
+                        }
+                    }
+                }
+                if closed {
+                    out.push(Token {
+                        kind: Tok::Str(value),
+                        span: start,
+                    });
+                } else {
+                    errs.push(LexError {
+                        msg: "незакрытая строка: нет закрывающей `\"`".into(),
+                        span: start,
+                    });
+                }
             }
             _ => {
                 let is_num_start = c.is_ascii_digit()

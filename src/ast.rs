@@ -183,6 +183,11 @@ pub enum Expr {
         name: String,
         span: Span,
     },
+    /// Строковый литерал; живёт в `.rodata`, имеет тип `ptr`.
+    Str {
+        value: String,
+        span: Span,
+    },
     Call {
         op: String,
         args: Vec<Expr>,
@@ -196,6 +201,7 @@ impl Expr {
             Expr::Int { span, .. } => *span,
             Expr::Float { span, .. } => *span,
             Expr::Ident { span, .. } => *span,
+            Expr::Str { span, .. } => *span,
             Expr::Call { span, .. } => *span,
         }
     }

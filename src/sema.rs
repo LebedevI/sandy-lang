@@ -59,7 +59,13 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "store.f64" => sig(&[Ty::Ptr, Ty::I64, Ty::F64], Ty::Void),
         "load.f32" => sig(&[Ty::Ptr, Ty::I64], Ty::F32),
         "store.f32" => sig(&[Ty::Ptr, Ty::I64, Ty::F32], Ty::Void),
+        // Байтовый доступ: movzx / mov byte (для строк и форматирования).
+        "load.u8" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+        "store.u8" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
         "alloc_aligned" => sig(&[Ty::I64, Ty::I64], Ty::Ptr),
+
+        // ---- целочисленное деление (cqo + idiv) ----
+        "i64.div" | "i64.rem" => sig(&[Ty::I64, Ty::I64], Ty::I64),
 
         // ---- векторы: арифметика ----
         // vec8f — 256-бит f32 в YMM (AVX 1.0)
@@ -122,6 +128,17 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         // Биты трактуются как беззнаковые; отдельного u64->i64 в языке нет,
         // поэтому результат — i64 с нулевой верхней половиной.
         "sse4.crc32_u64" => sig(&[Ty::I64, Ty::I64], Ty::I64),
+
+        // ---- ввод-вывод ----
+        // sys.write(fd, buf, len) -> число записанных байт (syscall 1).
+        "sys.write" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+        // Строковые литералы: адрес в .rodata и длина в байтах.
+        "str.ptr" => sig(&[Ty::Ptr], Ty::Ptr),
+        "str.len" => sig(&[Ty::Ptr], Ty::I64),
+        // Печать в stdout: строка, знаковое i64, 64-битный hex.
+        "print.str" => sig(&[Ty::Ptr], Ty::Void),
+        "print.i64" => sig(&[Ty::I64], Ty::Void),
+        "print.hex64" => sig(&[Ty::I64], Ty::Void),
 
         // ---- системные вызовы ----
         "sys.exit" => sig(&[Ty::I64], Ty::Never),
@@ -257,6 +274,7 @@ impl<'a> FnCtx<'a> {
         match e {
             Expr::Int { .. } => Ty::I64,
             Expr::Float { .. } => Ty::F64,
+            Expr::Str { .. } => Ty::Ptr,
             Expr::Ident { name, span } => self.lookup(name, *span).unwrap_or(Ty::Never),
             Expr::Call { op, args, span } => self.call_ty(op, args, *span),
         }
@@ -311,6 +329,17 @@ impl<'a> FnCtx<'a> {
 
         if op == "alloc_aligned" {
             self.check_alloc(args, span);
+        }
+
+        // Строковые операции принимают только литерал: длина известна на
+        // этапе компиляции, а не из значения-указателя.
+        if matches!(op, "str.ptr" | "str.len" | "print.str")
+            && !matches!(args.first(), Some(Expr::Str { .. }))
+        {
+            self.error(
+                format!("операция `{op}` требует строковый литерал в аргументе"),
+                span,
+            );
         }
 
         sig.ret
