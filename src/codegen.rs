@@ -79,6 +79,7 @@ const INT_POOL32: [&str; 9] = [
     "eax", "ecx", "edx", "esi", "edi", "r8d", "r9d", "r10d", "r11d",
 ];
 const INT_POOL8: [&str; 9] = ["al", "cl", "dl", "sil", "dil", "r8b", "r9b", "r10b", "r11b"];
+const INT_POOL16: [&str; 9] = ["ax", "cx", "dx", "si", "di", "r8w", "r9w", "r10w", "r11w"];
 /// Количество векторных регистров (xmm0–xmm15 / ymm0–ymm15).
 const VEC_POOL: usize = 16;
 
@@ -1443,10 +1444,10 @@ impl Codegen {
                 Ok(())
             }
 
-            "load.i64" | "load.f64" | "load.f32" | "load.u8" => {
+            "load.i64" | "load.f64" | "load.f32" | "load.u8" | "load.u16" | "load.u32" => {
                 self.gen_load(op, &args[0], &args[1], dst, ty)
             }
-            "store.i64" | "store.f64" | "store.f32" | "store.u8" => {
+            "store.i64" | "store.f64" | "store.f32" | "store.u8" | "store.u16" | "store.u32" => {
                 self.gen_store(op, &args[0], &args[1], &args[2], span)
             }
 
@@ -1454,6 +1455,14 @@ impl Codegen {
 
             // ---- ввод-вывод и строки ----
             "sys.write" => self.sys_write(&args[0], &args[1], &args[2], dst, span),
+            "sys.read" => self.sys_n(0, args, dst, span),
+            "sys.close" => self.sys_n(3, args, dst, span),
+            "sys.socket" => self.sys_n(41, args, dst, span),
+            "sys.setsockopt" => self.sys_n(54, args, dst, span),
+            "sys.bind" => self.sys_n(49, args, dst, span),
+            "sys.listen" => self.sys_n(50, args, dst, span),
+            "sys.accept" => self.sys_n(43, args, dst, span),
+            "sys.sig_ignore" => self.sys_sig_ignore(&args[0], dst, span),
             "str.ptr" => {
                 let Expr::Str { value, .. } = &args[0] else {
                     return Err(CodegenError {
@@ -2741,6 +2750,11 @@ impl Codegen {
             "load.f64" => self.ins(&format!("vmovsd {rd}, {m}")),
             "load.f32" => self.ins(&format!("vmovss {rd}, {m}")),
             "load.u8" => self.ins(&format!("movzx {rd}, byte {m}")),
+            "load.u16" => self.ins(&format!("movzx {rd}, word {m}")),
+            "load.u32" => {
+                let r32 = self.reg_n(&rd, &INT_POOL32);
+                self.ins(&format!("mov {r32}, dword {m}"));
+            }
             _ => unreachable!(),
         }
         if let Some(t) = idx_tmp {
@@ -2785,6 +2799,14 @@ impl Codegen {
                 let r8 = self.reg8(&rv);
                 self.ins(&format!("mov byte {m}, {r8}"));
             }
+            "store.u16" => {
+                let r16 = self.reg_n(&rv, &INT_POOL16);
+                self.ins(&format!("mov word {m}, {r16}"));
+            }
+            "store.u32" => {
+                let r32 = self.reg_n(&rv, &INT_POOL32);
+                self.ins(&format!("mov dword {m}, {r32}"));
+            }
             _ => unreachable!(),
         }
         if let Some(t) = idx_tmp {
@@ -2826,6 +2848,91 @@ impl Codegen {
     }
 
     /// 8-битное имя того же регистра (`rax` -> `al`).
+    /// 16/32-битное имя регистра из пула (для `word`/`dword`-операндов).
+    fn reg_n(&self, r64: &str, table: &[&'static str; 9]) -> String {
+        INT_POOL
+            .iter()
+            .position(|r| *r == r64)
+            .map(|i| table[i].to_string())
+            .unwrap_or_else(|| table[0].to_string())
+    }
+
+    /// `(sys.sig_ignore sig)` — rt_sigaction(sig, SIG_IGN) без структуры в
+    /// пользовательской памяти: кадр {SIG_IGN,0,0,0} строится на стеке.
+    /// Без этого запись в закрытый клиентом сокет убивает процесс SIGPIPE.
+    fn sys_sig_ignore(
+        &mut self,
+        sig: &Expr,
+        dst: usize,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        self.comment("(sys.sig_ignore ...)");
+        let t0 = self.alloc_or(Ty::I64, span)?;
+        self.eval(sig, t0, Ty::I64)?;
+        let saved = self.save_live_for_call(&[(Ty::I64, t0)], dst, Ty::I64);
+        self.spill_reg(Ty::I64, t0);
+        // сначала снимаем аргумент со стека (push/pop — LIFO), потом двигаем rsp:
+        // иначе pop заберёт слово из кадра sigaction и rsp разъедется
+        self.restore_named(Ty::I64, "rdi");
+        self.ins("sub rsp, 32");
+        self.ins("mov qword [rsp], 1");
+        self.ins("mov qword [rsp + 8], 0");
+        self.ins("mov qword [rsp + 16], 0");
+        self.ins("mov qword [rsp + 24], 0");
+        self.ins("mov rsi, rsp");
+        self.ins("xor edx, edx");
+        self.ins("mov r10d, 8");
+        self.ins("mov eax, 13");
+        self.ins("syscall");
+        self.ins("add rsp, 32");
+        if dst != 0 {
+            let d = self.rn(Ty::I64, dst);
+            self.ins(&format!("mov {d}, rax"));
+        }
+        self.restore_live(&saved);
+        self.free(Ty::I64, t0);
+        Ok(())
+    }
+
+    /// Системный вызов ядра с 1–5 целочисленными аргументами.
+    fn sys_n(
+        &mut self,
+        nr: i64,
+        args: &[Expr],
+        dst: usize,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        self.comment(&format!("(syscall {nr} ...)"));
+        let mut tys: Vec<Ty> = Vec::new();
+        let mut regs: Vec<(Ty, usize)> = Vec::new();
+        for a in args {
+            let t = self.ty_of(a);
+            let r = self.alloc_or(t, span)?;
+            self.eval(a, r, t)?;
+            tys.push(t);
+            regs.push((t, r));
+        }
+        let saved = self.save_live_for_call(&regs, dst, Ty::I64);
+        for (t, r) in regs.iter() {
+            self.spill_reg(*t, *r);
+        }
+        const ABI: [&str; 5] = ["rdi", "rsi", "rdx", "r10", "r8"];
+        for i in (0..regs.len()).rev() {
+            self.restore_named(tys[i], ABI[i]);
+        }
+        self.ins(&format!("mov eax, {nr}"));
+        self.ins("syscall");
+        if dst != 0 {
+            let d = self.rn(Ty::I64, dst);
+            self.ins(&format!("mov {d}, rax"));
+        }
+        self.restore_live(&saved);
+        for (t, r) in regs.iter().rev() {
+            self.free(*t, *r);
+        }
+        Ok(())
+    }
+
     fn reg8(&self, r64: &str) -> String {
         INT_POOL
             .iter()

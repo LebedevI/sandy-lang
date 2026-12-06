@@ -63,7 +63,11 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "store.f32" => sig(&[Ty::Ptr, Ty::I64, Ty::F32], Ty::Void),
         // Байтовый доступ: movzx / mov byte (для строк и форматирования).
         "load.u8" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+        "load.u16" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+        "load.u32" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
         "store.u8" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
+        "store.u16" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
+        "store.u32" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
         "alloc_aligned" => sig(&[Ty::I64, Ty::I64], Ty::Ptr),
 
         // ---- целочисленное деление (cqo + idiv) ----
@@ -145,6 +149,14 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         // ---- ввод-вывод ----
         // sys.write(fd, buf, len) -> число записанных байт (syscall 1).
         "sys.write" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+        "sys.read" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+        "sys.close" => sig(&[Ty::I64], Ty::I64),
+        "sys.socket" => sig(&[Ty::I64, Ty::I64, Ty::I64], Ty::I64),
+        "sys.setsockopt" => sig(&[Ty::I64, Ty::I64, Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+        "sys.bind" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+        "sys.listen" => sig(&[Ty::I64, Ty::I64], Ty::I64),
+        "sys.accept" => sig(&[Ty::I64, Ty::Ptr, Ty::Ptr], Ty::I64),
+        "sys.sig_ignore" => sig(&[Ty::I64], Ty::I64),
         // Строковые литералы: адрес в .rodata и длина в байтах.
         "str.ptr" => sig(&[Ty::Ptr], Ty::Ptr),
         "str.len" => sig(&[Ty::Ptr], Ty::I64),

@@ -415,10 +415,28 @@ v2+v3, v2+v3]` — поэтому в редукции его применяют 
 |---|---|---|
 | `sys.exit` | `(i64)->!` | `mov rdi, code; mov eax, 60; syscall` |
 | `sys.write` | `(i64,ptr,i64)->i64` | `mov eax, 1; syscall`; fd, buf, len → rdi, rsi, rdx |
+| `sys.read` | `(i64,ptr,i64)->i64` | `mov eax, 0`; fd, buf, len → rdi, rsi, rdx |
+| `sys.close` | `(i64)->i64` | `mov eax, 3`; fd → rdi |
+| `sys.socket` | `(i64,i64,i64)->i64` | `mov eax, 41`; domain, type, protocol |
+| `sys.setsockopt` | `(i64,i64,i64,ptr,i64)->i64` | `mov eax, 54`; fd, level, optname → rdi,rsi,rdx; optval, optlen → **r10, r8** |
+| `sys.bind` | `(i64,ptr,i64)->i64` | `mov eax, 49`; fd, sockaddr*, addrlen |
+| `sys.listen` | `(i64,i64)->i64` | `mov eax, 50`; fd, backlog |
+| `sys.accept` | `(i64,ptr,ptr)->i64` | `mov eax, 43`; listen_fd, addr*, addrlen* → возвращает client_fd |
+| `sys.sig_ignore` | `(i64)->i64` | `rt_sigaction(sig, {SIG_IGN,0,0,0}, NULL, 8)`, syscall 13; кадр строится на стеке |
 
-Системных вызовов ровно два. Ввода нет; результат работы программы можно
-наблюдать через код возврата (0–255) и через вывод в stdout/stderr
-(см. 6.13). `sys.write` возвращает число записанных байт.
+Все сетевые вызовы возвращают `i64`: дескриптор, длину или **отрицательный
+`-errno`** (например `-9` = EBADF, `-22` = EINVAL, `-32` = EPIPE). Проверять
+результат обязательно: отрицательное значение — не падение, а ошибка ядра.
+
+Порядок аргументов у `syscall` жёстко задан ABI (`rdi, rsi, rdx, r10, r8,
+r9`), поэтому пятый аргумент `sys.setsockopt` идёт в `r10`, а не в `rcx`
+(`rcx` ядро затирает адресом возврата). Кодоген сохраняет все живые регистры
+пула перед `syscall`: `syscall` разрушает `rcx` и `r11`, и они входят в пул.
+
+`sys.sig_ignore` нужен сетевому коду: запись в сокет, закрытый клиентом,
+поднимает SIGPIPE и убивает процесс до того, как `sys.write` вернёт `-EPIPE`.
+`rt_sigaction` принимает структуру `{sa_handler, sa_flags, sa_restorer,
+sa_mask}`; для SIG_IGN достаточно `sa_handler = 1`.
 
 ### 6.10. AES-NI (128-битные блоки в XMM)
 
@@ -461,6 +479,10 @@ AES-NI в Sandy Bridge есть только в legacy SSE-кодировке: `
 |---|---|---|
 | `load.u8` | `(ptr,i64)->i64` | `movzx r64, byte [ptr+off]` |
 | `store.u8` | `(ptr,i64,i64)->void` | `mov byte [ptr+off], r8b` |
+| `load.u16` | `(ptr,i64)->i64` | `movzx r64, word [ptr+off]` |
+| `store.u16` | `(ptr,i64,i64)->void` | `mov word [ptr+off], r16` |
+| `load.u32` | `(ptr,i64)->i64` | `mov r32, dword [ptr+off]` (обнуляет старшие 32 бита) |
+| `store.u32` | `(ptr,i64,i64)->void` | `mov dword [ptr+off], r32` |
 | `i64.div` | `(i64,i64)->i64` | `cqo; idiv` — частное (rax) |
 | `i64.rem` | `(i64,i64)->i64` | `cqo; idiv` — остаток (rdx) |
 
