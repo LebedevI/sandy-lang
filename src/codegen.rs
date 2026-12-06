@@ -3,7 +3,8 @@
 //! Стратегия кодогенерации: простой и предсказуемый «стековый» бэкенд.
 //! Выражения вычисляются в `rax`, промежуточные значения складываются в стек,
 //! локальные переменные живут в кадре `[rbp - N]`. Это не оптимально, но
-//! корректно, легко проверяемо и не использует ничего, кроме базового x86-64.
+//! корректно, легко проверяемо и не использует ничего, кроме базового x86-64
+//! (плюс AVX 1.0 для векторов на Этапе 3).
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -22,19 +23,26 @@ impl std::fmt::Display for CodegenError {
     }
 }
 
+/// Статический буфер в .bss, созданный `alloc_aligned`.
+struct Buffer {
+    label: String,
+    size: usize,
+    align: usize,
+}
+
 pub struct Codegen {
     out: String,
     slots: HashMap<String, i32>,
     label_id: usize,
-    /// Насколько сдвинут rsp относительно выровненного кадра (для call).
-    depth: usize,
+    buf_id: usize,
+    buffers: Vec<Buffer>,
 }
 
 fn align_up(v: usize, a: usize) -> usize {
-    (v + a - 1) / a * a
+    v.div_ceil(a) * a
 }
 
-/// Регистры для первых шести целочисленных аргументов по System V AMD64 ABI.
+/// Регистры первых шести целочисленных аргументов по System V AMD64 ABI.
 const ARG_REGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 
 pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
@@ -42,7 +50,8 @@ pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
         out: String::new(),
         slots: HashMap::new(),
         label_id: 0,
-        depth: 0,
+        buf_id: 0,
+        buffers: Vec::new(),
     };
     let mut errs = Vec::new();
 
@@ -54,9 +63,35 @@ pub fn generate(prog: &Program) -> Result<String, Vec<CodegenError>> {
         }
     }
 
+    if !cg.buffers.is_empty() {
+        cg.out.push_str("\nsection .bss\n");
+        // Копируем, чтобы обойти заимствование self.out.
+        let bufs: Vec<(String, usize, usize)> =
+            cg.buffers.iter().map(|b| (b.label.clone(), b.size, b.align)).collect();
+        for (label, size, align) in bufs {
+            let _ = writeln!(cg.out, "alignb {align}\n{label}: resb {size}");
+        }
+    }
+
     cg.out.push_str("\nsection .note.GNU-stack noalloc noexec nowrite progbits\n");
 
     if errs.is_empty() { Ok(cg.out) } else { Err(errs) }
+}
+
+fn collect_lets<'a>(body: &'a [Stmt], out: &mut Vec<(&'a str, Ty)>) {
+    for s in body {
+        match s {
+            Stmt::Let { name, ty, .. } => out.push((name.as_str(), *ty)),
+            Stmt::If { then_body, else_body, .. } => {
+                collect_lets(then_body, out);
+                if let Some(e) = else_body {
+                    collect_lets(e, out);
+                }
+            }
+            Stmt::While { body, .. } => collect_lets(body, out),
+            _ => {}
+        }
+    }
 }
 
 impl Codegen {
@@ -83,23 +118,24 @@ impl Codegen {
         let _ = writeln!(self.out, "    ; {s}");
     }
 
+    fn new_label(&mut self, kind: &str) -> String {
+        self.label_id += 1;
+        // Без ведущей точки: `.` в NASM делает метку локальной для
+        // предшествующей глобальной, а нам нужны уникальные имена в файле.
+        format!("lbl_{kind}_{}", self.label_id)
+    }
+
     fn gen_fn(&mut self, f: &FnDef) -> Result<(), CodegenError> {
-        // --- раскладка кадра: сначала параметры, затем let-переменные ---
+        // --- раскладка кадра: параметры, затем все let-переменные функции ---
         self.slots.clear();
+        let mut declared: Vec<(&str, Ty)> = f.params.iter().map(|p| (p.name.as_str(), p.ty)).collect();
+        collect_lets(&f.body, &mut declared);
+
         let mut offset = 0usize;
-        let mut ordered: Vec<(&String, Ty)> = Vec::new();
-        for p in &f.params {
-            ordered.push((&p.name, p.ty));
-        }
-        for s in &f.body {
-            if let Stmt::Let { name, ty, .. } = s {
-                ordered.push((name, *ty));
-            }
-        }
-        for (name, ty) in &ordered {
+        for (name, ty) in &declared {
             let size = align_up(ty.size_bytes().max(1), 8);
             offset += size;
-            self.slots.insert((*name).clone(), -(offset as i32));
+            self.slots.insert((*name).to_string(), -(offset as i32));
         }
         let frame = align_up(offset, 16);
 
@@ -113,25 +149,16 @@ impl Codegen {
             self.ins(&format!("sub rsp, {frame}"));
         }
 
-        // Перелив входящих аргументов из регистров в их слоты.
         for (i, p) in f.params.iter().enumerate() {
             if i >= ARG_REGS.len() {
                 break;
             }
-            if let Some(off) = self.slots.get(&p.name) {
-                self.ins(&format!("mov [rbp{off}], {}", ARG_REGS[i]));
-            }
+            let off = self.slots[&p.name];
+            self.ins(&format!("mov [rbp{off}], {}", ARG_REGS[i]));
         }
 
-        let mut ended = false;
-        for s in &f.body {
-            if ended {
-                break;
-            }
-            ended = self.gen_stmt(s)?;
-        }
+        let ended = self.gen_block(&f.body)?;
 
-        // Если функция «проваливается» в конец, закрываем кадр аккуратно.
         if !ended {
             self.comment("эпилог");
             self.ins("leave");
@@ -141,11 +168,30 @@ impl Codegen {
         Ok(())
     }
 
-    /// Возвращает true, если управление после оператора не продолжается.
+    /// Генерирует блок операторов. Возвращает true, если блок гарантированно
+    /// завершает управление (после него код недостижим).
+    fn gen_block(&mut self, body: &[Stmt]) -> Result<bool, CodegenError> {
+        let mut ended = false;
+        for s in body {
+            if ended {
+                break;
+            }
+            ended = self.gen_stmt(s)?;
+        }
+        Ok(ended)
+    }
+
     fn gen_stmt(&mut self, s: &Stmt) -> Result<bool, CodegenError> {
         match s {
             Stmt::Let { name, value, .. } => {
                 self.comment(&format!("(let {name} ...)"));
+                self.gen_expr(value)?;
+                let off = self.slots[name];
+                self.ins(&format!("mov [rbp{off}], rax"));
+                Ok(false)
+            }
+            Stmt::Set { name, value, .. } => {
+                self.comment(&format!("(set {name} ...)"));
                 self.gen_expr(value)?;
                 let off = self.slots[name];
                 self.ins(&format!("mov [rbp{off}], rax"));
@@ -160,7 +206,43 @@ impl Codegen {
                 self.ins("ret");
                 Ok(true)
             }
-            Stmt::Expr(e) => self.gen_expr(e).map(|_| matches!(e, Expr::Call { op, .. } if op == "sys.exit")),
+            Stmt::If { cond, then_body, else_body, .. } => {
+                let else_lbl = self.new_label("else");
+                let end_lbl = self.new_label("endif");
+                self.comment("(if ...)");
+                self.gen_expr(cond)?;
+                self.ins("test rax, rax");
+                self.ins(&format!("jz {else_lbl}"));
+                let then_div = self.gen_block(then_body)?;
+                if !then_div {
+                    self.ins(&format!("jmp {end_lbl}"));
+                }
+                self.label(&else_lbl);
+                let else_div = match else_body {
+                    Some(b) => self.gen_block(b)?,
+                    None => false,
+                };
+                self.label(&end_lbl);
+                Ok(then_div && else_div && else_body.is_some())
+            }
+            Stmt::While { cond, body, .. } => {
+                let cond_lbl = self.new_label("while_cond");
+                let end_lbl = self.new_label("while_end");
+                self.comment("(while ...)");
+                self.label(&cond_lbl);
+                self.gen_expr(cond)?;
+                self.ins("test rax, rax");
+                self.ins(&format!("jz {end_lbl}"));
+                self.gen_block(body)?;
+                self.ins(&format!("jmp {cond_lbl}"));
+                self.label(&end_lbl);
+                // Бесконечный цикл `(while 1 ...)` не возвращает управление.
+                Ok(matches!(cond, Expr::Int { value, .. } if *value != 0))
+            }
+            Stmt::Expr(e) => {
+                self.gen_expr(e)?;
+                Ok(matches!(e, Expr::Call { op, .. } if op == "sys.exit"))
+            }
         }
     }
 
@@ -189,20 +271,55 @@ impl Codegen {
     fn gen_call(&mut self, op: &str, args: &[Expr], span: Span) -> Result<(), CodegenError> {
         match op {
             "i64.add" | "i64.sub" | "i64.mul" => {
-                self.comment(&format!("({op} ...)"));
+                self.gen_binop(op, &args[0], &args[1])?;
+                Ok(())
+            }
+            "i64.eq" | "i64.ne" | "i64.lt" | "i64.le" | "i64.gt" | "i64.ge" => {
+                self.gen_cmp(op, &args[0], &args[1])?;
+                Ok(())
+            }
+            "load.i64" => {
+                self.comment("(load.i64 ptr off)");
                 self.gen_expr(&args[0])?;
                 self.ins("push rax");
-                self.depth += 8;
                 self.gen_expr(&args[1])?;
                 self.ins("pop rcx");
-                self.depth -= 8;
-                match op {
-                    "i64.add" => self.ins("add rcx, rax"),
-                    "i64.sub" => self.ins("sub rcx, rax"),
-                    "i64.mul" => self.ins("imul rcx, rax"),
-                    _ => unreachable!(),
+                self.ins("mov rax, [rcx + rax]");
+                Ok(())
+            }
+            "store.i64" => {
+                self.comment("(store.i64 ptr off value)");
+                self.gen_expr(&args[0])?;
+                self.ins("push rax");
+                self.gen_expr(&args[1])?;
+                self.ins("push rax");
+                self.gen_expr(&args[2])?;
+                self.ins("pop rcx");
+                self.ins("pop rdx");
+                self.ins("mov [rdx + rcx], rax");
+                Ok(())
+            }
+            "alloc_aligned" => {
+                let (Expr::Int { value: size, span: sspan }, Expr::Int { value: align, .. }) = (&args[0], &args[1])
+                else {
+                    return Err(CodegenError {
+                        msg: "`alloc_aligned` принимает только целые константы".into(),
+                        span,
+                    });
+                };
+                let size = *size as usize;
+                let align = *align as usize;
+                if size == 0 || align == 0 || align & (align - 1) != 0 {
+                    return Err(CodegenError {
+                        msg: "`alloc_aligned`: размер > 0, выравнивание — степень двойки".into(),
+                        span: *sspan,
+                    });
                 }
-                self.ins("mov rax, rcx");
+                self.buf_id += 1;
+                let label = format!("buf_{}", self.buf_id);
+                self.comment(&format!("(alloc_aligned {size} {align}) -> {label}"));
+                self.buffers.push(Buffer { label: label.clone(), size, align });
+                self.ins(&format!("lea rax, [rel {label}]"));
                 Ok(())
             }
             "sys.exit" => {
@@ -218,5 +335,42 @@ impl Codegen {
                 span,
             }),
         }
+    }
+
+    fn gen_binop(&mut self, op: &str, lhs: &Expr, rhs: &Expr) -> Result<(), CodegenError> {
+        self.comment(&format!("({op} ...)"));
+        self.gen_expr(lhs)?;
+        self.ins("push rax");
+        self.gen_expr(rhs)?;
+        self.ins("pop rcx");
+        match op {
+            "i64.add" => self.ins("add rcx, rax"),
+            "i64.sub" => self.ins("sub rcx, rax"),
+            "i64.mul" => self.ins("imul rcx, rax"),
+            _ => unreachable!(),
+        }
+        self.ins("mov rax, rcx");
+        Ok(())
+    }
+
+    fn gen_cmp(&mut self, op: &str, lhs: &Expr, rhs: &Expr) -> Result<(), CodegenError> {
+        self.comment(&format!("({op} ...) -> 0/1"));
+        self.gen_expr(lhs)?;
+        self.ins("push rax");
+        self.gen_expr(rhs)?;
+        self.ins("pop rcx");
+        self.ins("cmp rcx, rax");
+        let set = match op {
+            "i64.eq" => "sete",
+            "i64.ne" => "setne",
+            "i64.lt" => "setl",
+            "i64.le" => "setle",
+            "i64.gt" => "setg",
+            "i64.ge" => "setge",
+            _ => unreachable!(),
+        };
+        self.ins(&format!("{set} al"));
+        self.ins("movzx rax, al");
+        Ok(())
     }
 }

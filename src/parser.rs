@@ -170,7 +170,7 @@ impl<'a> Parser<'a> {
 
     fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
         let span = self.expect_lparen("форме")?;
-        let (head, hspan) = self.expect_ident("имя формы")?;
+        let (head, _) = self.expect_ident("имя формы")?;
 
         match head.as_str() {
             "let" => {
@@ -182,6 +182,12 @@ impl<'a> Parser<'a> {
                 self.expect_rparen("форме `let`")?;
                 Ok(Stmt::Let { name, ty, value, span })
             }
+            "set" => {
+                let (name, _) = self.expect_ident("имя переменной в `set`")?;
+                let value = self.parse_expr()?;
+                self.expect_rparen("форме `set`")?;
+                Ok(Stmt::Set { name, value, span })
+            }
             "ret" => {
                 let value = match self.peek().kind {
                     Tok::RParen => None,
@@ -190,10 +196,8 @@ impl<'a> Parser<'a> {
                 self.expect_rparen("форме `ret`")?;
                 Ok(Stmt::Ret { value, span })
             }
-            "if" | "while" => self.err(
-                format!("форма `{head}` появится на Этапе 2 и пока не поддержана"),
-                hspan,
-            ),
+            "if" => self.parse_if(span),
+            "while" => self.parse_while(span),
             _ => {
                 let mut args = Vec::new();
                 while !matches!(self.peek().kind, Tok::RParen) {
@@ -207,6 +211,62 @@ impl<'a> Parser<'a> {
                 Ok(Stmt::Expr(Expr::Call { op: head, args, span }))
             }
         }
+    }
+
+    /// `(` `if` expr stmt* [`(` `else` stmt* `)`] `)` — внешние скобки и `if` уже съедены.
+    fn parse_if(&mut self, span: Span) -> Result<Stmt, ParseError> {
+        let cond = self.parse_expr()?;
+        let mut then_body = Vec::new();
+        let mut else_body = None;
+
+        loop {
+            if matches!(self.peek().kind, Tok::RParen) {
+                break;
+            }
+            if matches!(self.peek().kind, Tok::Eof) {
+                let s = self.peek().span;
+                return self.err("не закрыта форма `if`: нет `)`", s);
+            }
+            if self.at_else() {
+                self.bump(); // (
+                self.bump(); // else
+                else_body = Some(self.parse_block("ветви `else`")?);
+                self.expect_rparen("ветви `else`")?;
+                break;
+            }
+            then_body.push(self.parse_stmt()?);
+        }
+
+        self.expect_rparen("форме `if`")?;
+        Ok(Stmt::If { cond, then_body, else_body, span })
+    }
+
+    /// `(` `while` expr stmt* `)`
+    fn parse_while(&mut self, span: Span) -> Result<Stmt, ParseError> {
+        let cond = self.parse_expr()?;
+        let body = self.parse_block("теле `while`")?;
+        self.expect_rparen("форме `while`")?;
+        Ok(Stmt::While { cond, body, span })
+    }
+
+    /// Читает операторы до `)`, не съедая саму скобку.
+    fn parse_block(&mut self, what: &str) -> Result<Vec<Stmt>, ParseError> {
+        let mut out = Vec::new();
+        loop {
+            match self.peek().kind {
+                Tok::RParen => return Ok(out),
+                Tok::Eof => {
+                    let s = self.peek().span;
+                    return self.err(format!("{what}: неожиданный конец файла, нет `)`"), s);
+                }
+                _ => out.push(self.parse_stmt()?),
+            }
+        }
+    }
+
+    fn at_else(&self) -> bool {
+        matches!(self.peek().kind, Tok::LParen)
+            && matches!(self.toks.get(self.pos + 1).map(|t| &t.kind), Some(Tok::Ident(s)) if s == "else")
     }
 
     fn parse_expr(&mut self) -> Result<Expr, ParseError> {

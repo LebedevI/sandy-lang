@@ -137,8 +137,27 @@ pub enum Stmt {
         value: Expr,
         span: Span,
     },
+    /// `(set <имя> <expr>)` — присваивание уже объявленной переменной.
+    Set {
+        name: String,
+        value: Expr,
+        span: Span,
+    },
     Ret {
         value: Option<Expr>,
+        span: Span,
+    },
+    /// `(if <cond> <stmt>* (else <stmt>*)?)`
+    If {
+        cond: Expr,
+        then_body: Vec<Stmt>,
+        else_body: Option<Vec<Stmt>>,
+        span: Span,
+    },
+    /// `(while <cond> <stmt>*)`
+    While {
+        cond: Expr,
+        body: Vec<Stmt>,
         span: Span,
     },
     Expr(Expr),
@@ -148,7 +167,10 @@ impl Stmt {
     pub fn span(&self) -> Span {
         match self {
             Stmt::Let { span, .. } => *span,
+            Stmt::Set { span, .. } => *span,
             Stmt::Ret { span, .. } => *span,
+            Stmt::If { span, .. } => *span,
+            Stmt::While { span, .. } => *span,
             Stmt::Expr(e) => e.span(),
         }
     }
