@@ -51,6 +51,7 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "i64.to_f32" => sig(&[Ty::I64], Ty::F32),
         "f64.to_i64" => sig(&[Ty::F64], Ty::I64),
         "f32.to_i64" => sig(&[Ty::F32], Ty::I64),
+        "f32.to_f64" => sig(&[Ty::F32], Ty::F64),
 
         // ---- память: скаляры ----
         "load.i64" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
@@ -69,7 +70,7 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
 
         // ---- векторы: арифметика ----
         // vec8f — 256-бит f32 в YMM (AVX 1.0)
-        "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" => {
+        "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps" => {
             sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f)
         }
         // vec4d — 256-бит f64 в YMM (AVX 1.0)

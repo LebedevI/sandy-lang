@@ -1382,6 +1382,15 @@ impl Codegen {
                 self.free(Ty::F32, t);
                 Ok(())
             }
+            "f32.to_f64" => {
+                self.comment("(f32.to_f64)");
+                let t = self.alloc_or(Ty::F32, span)?;
+                self.eval(&args[0], t, Ty::F32)?;
+                let (rs, rd) = (self.rn(Ty::F32, t), self.rn(Ty::F64, dst));
+                self.ins(&format!("vcvtss2sd {rd}, {rd}, {rs}"));
+                self.free(Ty::F32, t);
+                Ok(())
+            }
 
             "load.i64" | "load.f64" | "load.f32" | "load.u8" => {
                 self.gen_load(op, &args[0], &args[1], dst, ty)
@@ -1475,7 +1484,8 @@ impl Codegen {
                 self.gen_vec_store(op, &args[0], &args[1], &args[2], span)
             }
 
-            "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.add_pd"
+            "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
+            | "avx.add_pd"
             | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" | "avx.hadd_ps" | "avx.hadd_pd"
             | "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" | "sse.hadd_ps"
             | "sse.add_epi32" | "sse.sub_epi32" | "sse.mul_epi32" | "sse.xor_si128" => {
@@ -1810,6 +1820,7 @@ impl Codegen {
                 "sub_ps" => "vsubps",
                 "mul_ps" => "vmulps",
                 "div_ps" => "vdivps",
+                "max_ps" => "vmaxps",
                 "hadd_ps" => "vhaddps",
                 "hadd_pd" => "vhaddpd",
                 "add_pd" => "vaddpd",
@@ -2039,7 +2050,7 @@ impl Codegen {
         let t2 = self.alloc_or(Ty::I64, span)?;
         self.eval(len, t2, Ty::I64)?;
 
-        let args = [t0, t1, t2];
+        let args = [(Ty::I64, t0), (Ty::Ptr, t1), (Ty::I64, t2)];
         let saved = self.save_live_for_call(&args, dst, Ty::I64);
         self.spill_reg(Ty::I64, t0);
         self.spill_reg(Ty::Ptr, t1);
@@ -2120,7 +2131,7 @@ impl Codegen {
         self.comment("(print.f64)");
         let t = self.alloc_or(Ty::F64, span)?;
         self.eval(arg, t, Ty::F64)?;
-        let saved = self.save_live_for_call(&[t], dst, Ty::Void);
+        let saved = self.save_live_for_call(&[(Ty::F64, t)], dst, Ty::Void);
         self.ins(&format!("vmovsd xmm0, {}", self.rn(Ty::F64, t)));
         let pad = (16 - self.depth % 16) % 16;
         if pad > 0 {
@@ -2139,19 +2150,26 @@ impl Codegen {
     }
 
     /// Сохранить живые регистры пула на стек (кроме `skip` и dst результата).
-    fn save_live_for_call(&mut self, skip: &[usize], dst: usize, rty: Ty) -> Vec<(Ty, usize)> {
+    /// `skip` типизирован: индексы целочисленного и векторного пулов считаются
+    /// независимо, поэтому сравнивать их без класса типа нельзя.
+    fn save_live_for_call(&mut self, skip: &[(Ty, usize)], dst: usize, rty: Ty) -> Vec<(Ty, usize)> {
         let mut saved: Vec<(Ty, usize)> = Vec::new();
+        let int_res = rty != Ty::Void && cls_of(rty) == Cls::Int;
+        let vec_res = rty != Ty::Void && cls_of(rty) != Cls::Int;
         for i in 0..self.int_next {
-            if skip.contains(&i) {
+            if skip.iter().any(|(t, r)| *r == i && cls_of(*t) == Cls::Int) {
                 continue;
             }
-            if rty != Ty::Void && i == dst {
+            if int_res && i == dst {
                 continue;
             }
             saved.push((self.int_ty[i], i));
         }
         for i in 0..self.vec_next {
-            if rty != Ty::Void && i == dst {
+            if skip.iter().any(|(t, r)| *r == i && cls_of(*t) != Cls::Int) {
+                continue;
+            }
+            if vec_res && i == dst {
                 continue;
             }
             saved.push((self.vec_ty[i], i));
@@ -2213,7 +2231,7 @@ impl Codegen {
         let t1 = self.alloc_or(Ty::I64, span)?;
         self.eval(val, t1, Ty::I64)?;
 
-        let args = [t0, t1];
+        let args = [(Ty::Ptr, t0), (Ty::I64, t1)];
         let saved = self.save_live_for_call(&args, dst, Ty::I64);
         self.spill_reg(Ty::Ptr, t0);
         self.spill_reg(Ty::I64, t1);
@@ -2258,7 +2276,7 @@ impl Codegen {
         let a = self.alloc_or(Ty::Ptr, span)?;
         self.eval(&args[2], a, Ty::Ptr)?;
 
-        let saved = self.save_live_for_call(&[top, a], dst, Ty::I64);
+        let saved = self.save_live_for_call(&[(Ty::Ptr, top), (Ty::Ptr, a)], dst, Ty::I64);
 
         self.ins(&format!("mov rsi, {}", self.rn(Ty::Ptr, top)));
         self.ins("and rsi, -16");
@@ -2310,7 +2328,7 @@ impl Codegen {
         dst: usize,
     ) -> Result<(), CodegenError> {
         self.comment(&format!("(call {label})"));
-        let idx: Vec<usize> = args.iter().map(|(r, _)| *r).collect();
+        let idx: Vec<(Ty, usize)> = args.iter().map(|(r, t)| (*t, *r)).collect();
         let saved = self.save_live_for_call(&idx, dst, rty);
         for (r, t) in args {
             self.spill_reg(*t, *r);
@@ -2773,6 +2791,33 @@ impl Codegen {
         self.comment(&format!("(call {name} ...)"));
         let given = &args[1..];
 
+        // 1. Живые значения пула сохраняем на стек ДО аргументов: пул
+        //    пересекается с rdi/rsi/rdx/rcx/r8/r9 и xmm/ymm0..7, поэтому
+        //    снятие аргументов в ABI-регистры затёрло бы закреплённые
+        //    переменные. `dst` жив до вызова только формально.
+
+        // 3. Живые значения пула сохраняем ДО снятия аргументов в ABI-регистры:
+        //    пул пересекается с rdi/rsi/rdx/rcx/r8/r9 и xmm/ymm0..7, поэтому
+        //    раздача аргументов затёрла бы закреплённые переменные.
+        //    `dst` жив до вызова только формально: его перезапишет результат.
+        let mut saved: Vec<(Ty, usize)> = Vec::new();
+        let is_int_res = cls_of(rty) == Cls::Int && rty != Ty::Void;
+        for i in 0..self.int_next {
+            if is_int_res && i == dst {
+                continue;
+            }
+            saved.push((self.int_ty[i], i));
+        }
+        for i in 0..self.vec_next {
+            if !is_int_res && rty != Ty::Void && i == dst {
+                continue;
+            }
+            saved.push((self.vec_ty[i], i));
+        }
+        for (t, i) in &saved {
+            self.spill_reg(*t, *i);
+        }
+
         // 1. Вычисляем аргументы и складываем их в стек в порядке объявления.
         let mut tys = Vec::with_capacity(given.len());
         for (arg, pty) in given.iter().zip(params.iter()) {
@@ -2815,31 +2860,11 @@ impl Codegen {
             }
         }
 
-        // 3. Снимаем со стека в обратном порядке.
+        // 4. Теперь безопасно снимаем аргументы со стека в ABI-регистры.
         for i in (0..tys.len()).rev() {
             let t = tys[i];
             let d = dsts[i].clone();
             self.restore_named(t, &d);
-        }
-
-        // 4. Живые значения пула callee не пощадит — сохраняем их.
-        //    `dst` жив до вызова только формально: его перезапишет результат.
-        let mut saved: Vec<(Ty, usize)> = Vec::new();
-        let is_int_res = cls_of(rty) == Cls::Int && rty != Ty::Void;
-        for i in 0..self.int_next {
-            if is_int_res && i == dst {
-                continue;
-            }
-            saved.push((self.int_ty[i], i));
-        }
-        for i in 0..self.vec_next {
-            if !is_int_res && rty != Ty::Void && i == dst {
-                continue;
-            }
-            saved.push((self.vec_ty[i], i));
-        }
-        for (t, i) in &saved {
-            self.spill_reg(*t, *i);
         }
 
         // 5. Выравниваем rsp по 16 байт перед call (System V AMD64 ABI).

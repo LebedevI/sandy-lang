@@ -265,6 +265,7 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
 | `i64.to_f32` | `(i64)->f32` | `vcvtsi2ss` |
 | `f64.to_i64` | `(f64)->i64` | `vcvttsd2si` (усечение к нулю) |
 | `f32.to_i64` | `(f32)->i64` | `vcvttss2si` (усечение к нулю) |
+| `f32.to_f64` | `(f32)->f64` | `vcvtss2sd` |
 
 Других способов получить `f32`/`f64` из целого нет: литерал `1.5` имеет
 тип `f64`, поэтому для `f32` используйте `(i64.to_f32 2)`.
@@ -310,6 +311,7 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
 | `avx.sub_ps` | `(vec8f,vec8f)->vec8f` | `vsubps ymm` |
 | `avx.mul_ps` | `(vec8f,vec8f)->vec8f` | `vmulps ymm` |
 | `avx.div_ps` | `(vec8f,vec8f)->vec8f` | `vdivps ymm` |
+| `avx.max_ps` | `(vec8f,vec8f)->vec8f` | `vmaxps ymm` |
 | `avx.add_pd` | `(vec4d,vec4d)->vec4d` | `vaddpd ymm` |
 | `avx.sub_pd` | `(vec4d,vec4d)->vec4d` | `vsubpd ymm` |
 | `avx.mul_pd` | `(vec4d,vec4d)->vec4d` | `vmulpd ymm` |
