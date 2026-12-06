@@ -75,6 +75,11 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         // ---- целочисленное деление (cqo + idiv) ----
         "i64.div" | "i64.rem" => sig(&[Ty::I64, Ty::I64], Ty::I64),
 
+        // ---- побитовые операции и сдвиги ----
+        "i64.and" | "i64.or" | "i64.xor" => sig(&[Ty::I64, Ty::I64], Ty::I64),
+        // shl/shr — логические, sar — арифметический (знаковый)
+        "i64.shl" | "i64.shr" | "i64.sar" => sig(&[Ty::I64, Ty::I64], Ty::I64),
+
         // ---- векторы: арифметика ----
         // vec8f — 256-бит f32 в YMM (AVX 1.0)
         "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
@@ -168,6 +173,10 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
             Ty::Ptr,
         ),
         "sys.munmap" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+        // syscall 228: rdi = clock_id (0 REALTIME, 1 MONOTONIC), rsi = 16-байтный timespec
+        "sys.clock_gettime" => sig(&[Ty::I64, Ty::Ptr], Ty::I64),
+        // монотонное время в наносекундах, без буфера у вызывающего
+        "time.now_ns" => sig(&[], Ty::I64),
         "sse.broadcast_u8" => sig(&[Ty::I64], Ty::Vec4i),
         "sse.cmpeq_epi8" => sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
         "sse.and_epi32" => sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),

@@ -21,3 +21,4 @@
 /projects/ml_runtime/export_model
 /projects/ml_runtime/ml_infer
 *.slm
+/projects/self_bench/self_bench

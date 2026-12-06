@@ -1549,7 +1549,12 @@ impl Codegen {
             "call" => self.gen_user_call(args, span, dst, ty),
 
             "i64.add" | "i64.sub" | "i64.mul" | "i64.eq" | "i64.ne" | "i64.lt" | "i64.le"
-            | "i64.gt" | "i64.ge" => self.int_bin(op, &args[0], &args[1], dst),
+            | "i64.gt" | "i64.ge" | "i64.and" | "i64.or" | "i64.xor" => {
+                self.int_bin(op, &args[0], &args[1], dst)
+            }
+            "i64.shl" | "i64.shr" | "i64.sar" => self.int_shift(op, &args[0], &args[1], dst, span),
+            "sys.clock_gettime" => self.sys_clock_gettime(args, dst, span),
+            "time.now_ns" => self.time_now_ns(dst),
 
             "f64.add" | "f64.sub" | "f64.mul" | "f64.div" => {
                 self.fp_bin(op, Ty::F64, &args[0], &args[1], dst)
@@ -1951,6 +1956,122 @@ impl Codegen {
         self.ins(&format!("movzx {r64}, {r8}"));
     }
 
+    /// `(i64.shl|shr|sar a n)`. Постоянный сдвиг кодируется как `imm8`,
+    /// переменный — только через `cl`: BMI2 (`shlx`/`shrx`) на Sandy Bridge
+    /// нет. `rcx` входит в пул скретч-регистров, поэтому его либо освобождают,
+    /// либо сохраняют на стек (сдвигаемое значение при этом остаётся в rcx —
+    /// тогда сдвиг делается прямо в сохранённом слоте).
+    fn int_shift(
+        &mut self,
+        op: &str,
+        lhs: &Expr,
+        rhs: &Expr,
+        dst: usize,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        let mnem = match op {
+            "i64.shl" => "shl",
+            "i64.shr" => "shr",
+            _ => "sar",
+        };
+        self.comment(&format!("({op} ...)"));
+        self.eval(lhs, dst, Ty::I64)?;
+        let rd = self.rn(Ty::I64, dst);
+
+        // x86 маскирует счётчик шестью битами — повторяем это для константы.
+        if let Expr::Int { value, .. } = rhs {
+            let n = (*value as u64) & 63;
+            self.ins(&format!("{mnem} {rd}, {n}"));
+            return Ok(());
+        }
+
+        let t = self.alloc_or(Ty::I64, span)?;
+        self.eval(rhs, t, Ty::I64)?;
+        let rt = self.rn(Ty::I64, t);
+        if rt == "rcx" {
+            // счётчик уже в cl
+            self.ins(&format!("{mnem} {rd}, cl"));
+        } else if rd == "rcx" {
+            // сдвигаемое значение в rcx: сдвигаем его прямо в стеке
+            self.ins("push rcx");
+            self.ins(&format!("mov rcx, {rt}"));
+            self.ins(&format!("{mnem} qword [rsp], cl"));
+            self.ins("pop rcx");
+        } else if self.int_next > 1 {
+            // rcx занят живой переменной пула
+            self.ins("push rcx");
+            self.ins(&format!("mov rcx, {rt}"));
+            self.ins(&format!("{mnem} {rd}, cl"));
+            self.ins("pop rcx");
+        } else {
+            self.ins(&format!("mov rcx, {rt}"));
+            self.ins(&format!("{mnem} {rd}, cl"));
+        }
+        self.free(Ty::I64, t);
+        Ok(())
+    }
+
+    /// `(sys.clock_gettime clock_id ts)` — syscall 228. Буфер 16 байт
+    /// (`tv_sec` + `tv_nsec`) под `--bounds-check` проверяется до вызова.
+    fn sys_clock_gettime(
+        &mut self,
+        args: &[Expr],
+        dst: usize,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        self.comment("(sys.clock_gettime ...)");
+        let saved = self.save_live_for_call(&[(Ty::I64, dst)], dst, Ty::I64);
+        let t0 = self.alloc_or(Ty::I64, span)?;
+        self.eval(&args[0], t0, Ty::I64)?;
+        let t1 = self.alloc_or(Ty::Ptr, span)?;
+        self.eval(&args[1], t1, Ty::Ptr)?;
+        self.spill_reg(Ty::I64, t0);
+        self.spill_reg(Ty::Ptr, t1);
+        if self.bounds_check {
+            // живые регистры уже в стеке, поэтому вызов рантайма ничего не портит
+            self.need_bounds_check = true;
+            self.ins("mov rdi, [rsp]");
+            self.ins("mov esi, 16");
+            self.ins("call __rt_check_bounds");
+        }
+        // стек: [rsp] = буфер (сдвинут последним), [rsp+8] = clock_id
+        self.restore_named(Ty::Ptr, "rsi");
+        self.restore_named(Ty::I64, "rdi");
+        self.ins("mov eax, 228");
+        self.ins("syscall");
+        if dst != 0 {
+            let d = self.rn(Ty::I64, dst);
+            self.ins(&format!("mov {d}, rax"));
+        }
+        self.restore_live(&saved);
+        // освобождать строго в обратном порядке: пул регистров — стек
+        self.free(Ty::Ptr, t1);
+        self.free(Ty::I64, t0);
+        Ok(())
+    }
+
+    /// `(time.now_ns)` — CLOCK_MONOTONIC (1) в наносекундах: timespec на стеке,
+    /// `tv_sec * 1e9 + tv_nsec`, без буфера у вызывающего.
+    fn time_now_ns(&mut self, dst: usize) -> Result<(), CodegenError> {
+        self.comment("(time.now_ns)");
+        let saved = self.save_live_for_call(&[(Ty::I64, dst)], dst, Ty::I64);
+        self.ins("sub rsp, 16");
+        self.ins("mov rdi, 1");
+        self.ins("mov rsi, rsp");
+        self.ins("mov eax, 228");
+        self.ins("syscall");
+        self.ins("mov rax, [rsp]");
+        self.ins("imul rax, rax, 1000000000");
+        self.ins("add rax, [rsp + 8]");
+        if dst != 0 {
+            let d = self.rn(Ty::I64, dst);
+            self.ins(&format!("mov {d}, rax"));
+        }
+        self.ins("add rsp, 16");
+        self.restore_live(&saved);
+        Ok(())
+    }
+
     fn int_bin(
         &mut self,
         op: &str,
@@ -1966,8 +2087,23 @@ impl Codegen {
         let arith = match op {
             "i64.add" => "add",
             "i64.sub" => "sub",
+            "i64.and" => "and",
+            "i64.or" => "or",
+            "i64.xor" => "xor",
             _ => "",
         };
+
+        // `(i64.xor x x)` — заведомый ноль: xor reg, reg короче и быстрее.
+        if op == "i64.xor" {
+            if let (Expr::Ident { name: a, .. }, Expr::Ident { name: b, .. }) = (lhs, rhs) {
+                if a == b {
+                    self.eval(lhs, dst, Ty::I64)?;
+                    let rd = self.rn(Ty::I64, dst);
+                    self.ins(&format!("xor {rd}, {rd}"));
+                    return Ok(());
+                }
+            }
+        }
 
         // 1. Правый операнд — константа: второй регистр не нужен, но только
         //    если она влезает в sign-extended imm32. `cmp/add/imul r64, imm64`
