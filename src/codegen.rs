@@ -929,7 +929,11 @@ impl Codegen {
                 let _ = writeln!(self.out, "    dq {label}\n    dq {size}");
             }
             for (label, bytes) in &strings {
-                let _ = writeln!(self.out, "    dq {label}\n    dq {}", bytes.len().max(1));
+                // +1 — завершающий \0 в .rodata: сканирование литерала как
+                // C-строки (strlen-цикл, пути для sys.open) обязано быть
+                // законным, иначе под --bounds-check такие программы падают
+                // ложным PANIC на последнем байте.
+                let _ = writeln!(self.out, "    dq {label}\n    dq {}", bytes.len() + 1);
             }
             self.out.push_str("__rt_argv_slot:\n    dq 0\n    dq 0\n");
             msgs.push((
@@ -1946,12 +1950,15 @@ impl Codegen {
             "sys.socket" => self.sys_n(41, args, dst, span),
             "sys.setsockopt" => self.sys_n(54, args, dst, span),
             "sys.bind" => self.sys_n(49, args, dst, span),
+            "sys.connect" => self.sys_n(42, args, dst, span),
             "sys.listen" => self.sys_n(50, args, dst, span),
             "sys.accept" => self.sys_n(43, args, dst, span),
             "sys.sig_ignore" => self.sys_sig_ignore(&args[0], dst, span),
             "sys.argc" => self.sys_argc(dst),
             "sys.argv" => self.sys_argv(&args[0], dst, span),
             "sys.open" => self.sys_n(2, args, dst, span),
+            "sys.getuid" => self.sys_n(102, args, dst, span),
+            "sys.getdents64" => self.sys_n(217, args, dst, span),
             "sys.fstat" => self.sys_n(5, args, dst, span),
             "sys.mmap" => self.sys_mmap(args, dst, span),
             "sys.munmap" => self.sys_munmap(args, dst, span),

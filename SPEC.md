@@ -449,12 +449,15 @@ v2+v3, v2+v3]` — поэтому в редукции его применяют 
 | `sys.socket` | `(i64,i64,i64)->i64` | `mov eax, 41`; domain, type, protocol |
 | `sys.setsockopt` | `(i64,i64,i64,ptr,i64)->i64` | `mov eax, 54`; fd, level, optname → rdi,rsi,rdx; optval, optlen → **r10, r8** |
 | `sys.bind` | `(i64,ptr,i64)->i64` | `mov eax, 49`; fd, sockaddr*, addrlen |
+| `sys.connect` | `(i64,ptr,i64)->i64` | `mov eax, 42`; fd, sockaddr*, addrlen → 0 при успехе, отрицательный `-errno` иначе (AF_UNIX — путь в `sockaddr_un`, для abstract-имени первый байт `sun_path` = 0) |
 | `sys.listen` | `(i64,i64)->i64` | `mov eax, 50`; fd, backlog |
 | `sys.accept` | `(i64,ptr,ptr)->i64` | `mov eax, 43`; listen_fd, addr*, addrlen* → возвращает client_fd |
 | `sys.sig_ignore` | `(i64)->i64` | `rt_sigaction(sig, {SIG_IGN,0,0,0}, NULL, 8)`, syscall 13; кадр строится на стеке |
 | `sys.argc` | `()->i64` | читает `argc` из сохранённого при входе `rsp` |
 | `sys.argv` | `(i64)->ptr` | `argv[i]`, C-строка (ядро кладёт `\0`); индекс проверяется по `argc` в рантайме: `i < 0` или `i >= argc` → PANIC `argv index out of range`, код 101 |
 | `sys.open` | `(ptr,i64,i64)->i64` | `mov eax, 2`; path, flags (`O_RDONLY`=0), mode |
+| `sys.getuid` | `()->i64` | `mov eax, 102`; реальный uid процесса |
+| `sys.getdents64` | `(i64,ptr,i64)->i64` | `mov eax, 217`; fd каталога, буфер, длина → число прочитанных байт; записи `linux_dirent64` (d_reclen +16, d_name +19), каталог открывается `sys.open` с `O_DIRECTORY`=0x10000 |
 | `sys.fstat` | `(i64,ptr)->i64` | `mov eax, 5`; fd, буфер ≥144 Б; размер — `(load.i64 st 48)` |
 | `sys.mmap` | `(ptr,i64,i64,i64,i64,i64)->ptr` | `mov eax, 9`; addr, len, prot, flags → **r10**, fd, offset → **r9** |
 | `sys.munmap` | `(ptr,i64)->i64` | `mov eax, 11` |
@@ -488,6 +491,9 @@ sa_mask}`; для SIG_IGN достаточно `sa_handler = 1`.
 Строковые литералы в `.rodata` **завершаются нулевым байтом** — литерал можно
 сразу передавать в `sys.open`/`sys.argv`-подобные вызовы; на длины
 `print.str`/`sys.write` этот байт не влияет (длина известна компилятору).
+Под `--bounds-check` литерал регистрируется с длиной **`len+1`**: завершающий
+`\0` входит в разрешённый диапазон, поэтому скан литерала как C-строки
+(`strlen`-цикл, построение пути) не даёт ложного `PANIC` на последнем байте.
 
 `--bounds-check` и файлы: `sys.mmap` с флагом регистрирует пару
 `(адрес, длина)` в **динамической** таблице отображений `__rt_mmap_tbl`

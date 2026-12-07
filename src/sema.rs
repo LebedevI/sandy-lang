@@ -162,12 +162,17 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "sys.socket" => sig(&[Ty::I64, Ty::I64, Ty::I64], Ty::I64),
         "sys.setsockopt" => sig(&[Ty::I64, Ty::I64, Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
         "sys.bind" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+        // syscall 42: подключение к сокету (AF_UNIX — путь в sockaddr_un)
+        "sys.connect" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
         "sys.listen" => sig(&[Ty::I64, Ty::I64], Ty::I64),
         "sys.accept" => sig(&[Ty::I64, Ty::Ptr, Ty::Ptr], Ty::I64),
         "sys.sig_ignore" => sig(&[Ty::I64], Ty::I64),
         "sys.argc" => sig(&[], Ty::I64),
         "sys.argv" => sig(&[Ty::I64], Ty::Ptr),
         "sys.open" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::I64),
+        // syscall 102 / 217: uid процесса и чтение каталога (linux_dirent64)
+        "sys.getuid" => sig(&[], Ty::I64),
+        "sys.getdents64" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
         "sys.fstat" => sig(&[Ty::I64, Ty::Ptr], Ty::I64),
         "sys.mmap" => sig(
             &[Ty::Ptr, Ty::I64, Ty::I64, Ty::I64, Ty::I64, Ty::I64],
