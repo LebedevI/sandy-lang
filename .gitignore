@@ -26,3 +26,11 @@
 /projects/synth/track.wav
 /projects/nbody/nbody
 /projects/x11_window/x11_window
+/bench/vs_c/*_sandy
+/bench/vs_c/*_c_O2
+/bench/vs_c/*_c_O3
+/bench/vs_c/*_c_novec
+/bench/vs_c/*.bin
+/bench/vs_c/b1_order
+/bench/vs_c/results.json
+/bench/vs_c/bench_log.txt
