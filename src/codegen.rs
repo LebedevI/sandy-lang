@@ -603,6 +603,237 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
     }
 }
 
+/// `(i64.eq X 0)` / `(i64.ne X 0)`, где `X` — `(i64.and v K)` с `K`, влезающим
+/// в imm32. `test v, K` выставляет ZF в значение `((v & K) == 0)` — в точности
+/// как `and` + `cmp ..., 0`, но это две инструкции вместо четырёх (`mov`/`and`/
+/// `cmp` + переход) и без промежуточного регистра. С `i64.or` такая замена
+/// неверна: `(v | K) == 0` выполняется только при `v == 0` И `K == 0`, а
+/// `test v, K` даёт `ZF=1` всегда, когда у `v` и `K` нет общих бит.
+fn mask_vs_zero<'a>(op: &str, lhs: &'a Expr, rhs: &'a Expr) -> Option<(&'a Expr, i64)> {
+    if !matches!(op, "i64.eq" | "i64.ne") {
+        return None;
+    }
+    let x = match (lhs, rhs) {
+        (x, Expr::Int { value: 0, .. }) => x,
+        (Expr::Int { value: 0, .. }, x) => x,
+        _ => return None,
+    };
+    let Expr::Call { op: mop, args, .. } = x else {
+        return None;
+    };
+    if mop.as_str() != "i64.and" || args.len() != 2 {
+        return None;
+    }
+    // `and`/`or` коммутативны: константа может стоять с любой стороны.
+    let (v, k) = match (&args[0], &args[1]) {
+        (v, Expr::Int { value, .. }) => (v, *value),
+        (Expr::Int { value, .. }, v) => (v, *value),
+        _ => return None,
+    };
+    // `test r64, imm32` — единственная доступная форма.
+    if i32::try_from(k).is_err() {
+        return None;
+    }
+    Some((v, k))
+}
+
+/// Число вхождений переменной в выражение.
+fn count_mentions(e: &Expr, name: &str) -> usize {
+    match e {
+        Expr::Ident { name: n, .. } => usize::from(n == name),
+        Expr::Call { args, .. } => args.iter().map(|a| count_mentions(a, name)).sum(),
+        _ => 0,
+    }
+}
+
+/// Левонёсная цепочка чистых целочисленных операций `op1(op2(...(opk v r)...))`,
+/// где `v` встречается в выражении РОВНО ОДИН раз — первым листом в порядке
+/// вычисления. Для всех таких операций `eval` сначала вычисляет левый операнд
+/// в приёмник, то есть старое значение `v` прочитано до первой записи в его
+/// регистр — `(set v expr)` можно считать прямо в регистр `v`, без темпа и
+/// переноса (в регрессии Этапа 15 это было неверно: `expr` мог читать `v`
+/// после того, как затрёт его).
+fn int_chain_into_var(e: &Expr, name: &str) -> bool {
+    const OPS: &[&str] = &[
+        "i64.add", "i64.sub", "i64.and", "i64.or", "i64.xor", "i64.mul", "i64.shl", "i64.shr",
+        "i64.sar",
+    ];
+    match e {
+        Expr::Ident { name: n, .. } => n == name,
+        Expr::Call { op, args, .. } => {
+            OPS.contains(&op.as_str())
+                && args.len() == 2
+                && int_chain_into_var(&args[0], name)
+                && count_mentions(e, name) == 1
+        }
+        _ => false,
+    }
+}
+
+/// Слова операнда NASM: `qword [rcx+rcx*8]` → "qword", "rcx", "rcx", "8".
+fn operand_words(opnd: &str) -> impl Iterator<Item = &str> {
+    opnd.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+}
+
+/// Читает ли операнд один из алиасов регистра (полные и частичные имена).
+fn operand_mentions(opnd: &str, aliases: &[&str; 4]) -> bool {
+    operand_words(opnd).any(|w| aliases.contains(&w))
+}
+
+/// Читает/пишет ли строка ассемблера один из алиасов регистра. Консервативно:
+/// неизвестная инструкция считается читающей и пишущей все операнды.
+fn line_rw(line: &str, aliases: &[&str; 4]) -> (bool, bool) {
+    let code = line.split(';').next().unwrap_or("").trim();
+    if code.is_empty() || code.ends_with(':') {
+        return (false, false);
+    }
+    let all: Vec<&str> = code.split_whitespace().collect();
+    let (mnem, skip) = match all.first() {
+        Some(&"lock") => (all.get(1).copied().unwrap_or(""), 2), // `lock xadd`
+        Some(m) => (*m, 1),
+        None => ("", 1),
+    };
+    let rest = all[skip.min(all.len())..].join(" ");
+    let ops: Vec<&str> = rest
+        .split(',')
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+        .collect();
+    let first = ops.first().map_or(false, |o| operand_mentions(o, aliases));
+    let any = ops.iter().any(|o| operand_mentions(o, aliases));
+    let rest_mentions = ops.len() > 1 && any;
+    match mnem {
+        // запись в op0, чтение op1
+        "mov" | "movzx" | "movsx" | "movsxd" | "lea" => (rest_mentions, first),
+        // чтение+запись op0
+        "neg" | "not" | "inc" | "dec" => (first, first),
+        // чтение+запись op0, чтение op1
+        "add" | "sub" | "and" | "or" | "xor" | "shl" | "shr" | "sar" | "rol" | "ror" | "xadd" => {
+            (any, first)
+        }
+        // imul rd, rs / imul rd, rs, imm: запись op0, чтение остальных
+        "imul" => (rest_mentions, first),
+        // только чтение
+        "cmp" | "test" | "push" => (any, false),
+        // только запись
+        "pop" | "sete" | "setne" | "setl" | "setle" | "setg" | "setge" | "seta" | "setae"
+        | "setb" | "setbe" => (false, first),
+        // cqo портит rax/rdx мимо операндов
+        "cqo" => (false, aliases[0] == "rax" || aliases[0] == "rdx"),
+        _ => (any, any),
+    }
+}
+
+/// Точка вставки отложенного инкремента: смещение конца строки с последним
+/// ЧТЕНИЕМ алиаса регистра. None, если после неё регистр кто-то пишет
+/// (спилл/восстановление вокруг вызова, `syscall` и т.п.) — тогда переносить
+/// нельзя: запись затрёт прибавку.
+fn deferred_insert_offset(text: &str, aliases: &[&str; 4]) -> Option<usize> {
+    let mut last_read_end: Option<usize> = None;
+    let mut write_after_read = false;
+    let mut pos = 0usize;
+    for line in text.split_inclusive('\n') {
+        let end = pos + line.len();
+        let (r, w) = line_rw(line, aliases);
+        if r {
+            last_read_end = Some(end);
+            write_after_read = false;
+        } else if w && last_read_end.is_some() {
+            write_after_read = true;
+        }
+        pos = end;
+    }
+    if write_after_read {
+        None
+    } else {
+        last_read_end
+    }
+}
+
+/// Тело пригодно для отложенного инкремента: без ветвлений, возвратов и
+/// вызовов, кроме «чистых» встроенных операций (арифметика, векторы, память —
+/// их генерация не содержит вызовов и syscall'ов). Всё остальное (print, sys,
+/// time, thread, alloc, вызовы функций) запрещает перенос: рядом с ними
+/// регистры сохраняются и восстанавливаются, и простой текстовый поиск точки
+/// вставки перестаёт быть корректным.
+fn stmt_blocks_deferred(s: &Stmt) -> bool {
+    match s {
+        Stmt::If { .. } | Stmt::While { .. } | Stmt::Ret { .. } => true,
+        Stmt::Let { value, .. } | Stmt::Set { value, .. } => expr_blocks_deferred(value),
+        Stmt::Expr(e) => expr_blocks_deferred(e),
+    }
+}
+
+fn expr_blocks_deferred(e: &Expr) -> bool {
+    match e {
+        Expr::Call { op, args, .. } => {
+            let pure = matches!(
+                op.split('.').next(),
+                Some(
+                    "i64"
+                        | "f32"
+                        | "f64"
+                        | "avx"
+                        | "sse"
+                        | "sse4"
+                        | "load"
+                        | "store"
+                        | "atomic"
+                        | "ptr"
+                        | "aes"
+                        | "cpu"
+                )
+            );
+            !pure || args.iter().any(expr_blocks_deferred)
+        }
+        _ => false,
+    }
+}
+
+/// `(i64.mul X K)` с `K ∈ {3,5,9}` — операнд и масштаб для lea `[X+X*K]`.
+fn mul_scale(e: &Expr) -> Option<(&Expr, i32)> {
+    let Expr::Call { op, args, .. } = e else {
+        return None;
+    };
+    if op != "i64.mul" || args.len() != 2 {
+        return None;
+    }
+    let scale = |k: i64| -> Option<i32> {
+        match k {
+            3 => Some(2),
+            5 => Some(4),
+            9 => Some(8),
+            _ => None,
+        }
+    };
+    match (&args[0], &args[1]) {
+        (x, Expr::Int { value, .. }) => Some((x, scale(*value)?)),
+        (Expr::Int { value, .. }, x) => Some((x, scale(*value)?)),
+        _ => None,
+    }
+}
+
+/// Доказуемо неотрицательное значение (Этап 30): константа ≥ 0, `and` с
+/// неотрицательной маской, беззнаковый сдвиг вправо на ≥ 1, произведение и
+/// сумма неотрицательных. Только для них `div/rem` на степень двойки можно
+/// заменять `shr/and` — для отрицательных знаковое деление округляет к нулю,
+/// а `shr` дал бы огромное положительное.
+fn provably_non_negative(e: &Expr) -> bool {
+    match e {
+        Expr::Int { value, .. } => *value >= 0,
+        Expr::Call { op, args, .. } => match op.as_str() {
+            "i64.and" => args
+                .iter()
+                .any(|a| matches!(a, Expr::Int { value, .. } if *value >= 0)),
+            "i64.shr" => matches!(&args[1], Expr::Int { value, .. } if *value >= 1),
+            "i64.mul" | "i64.add" => args.iter().all(provably_non_negative),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Первый операнд выражения — сама переменная (`(set v (op v ...))`)?
 /// В этом случае вычисление в регистр `v` безопасно: левый операнд читается
 /// оттуда же и ничего не затирает.
@@ -1469,6 +1700,12 @@ impl Codegen {
                             self.free(ty, t);
                         }
                     }
+                } else if int_chain_into_var(value, name) {
+                    // Единственное чтение v — первым листом в порядке вычисления
+                    // (левонёсная цепочка add/sub/and/or/xor/mul/shift): старое
+                    // значение прочитано до записи, считаем прямо в регистр v —
+                    // без темпа и переноса `mov dst, t` (Этап 30).
+                    self.eval(value, idx, ty)?;
                 } else {
                     let t = self.alloc_or(ty, s.span())?;
                     self.eval(value, t, ty)?;
@@ -1550,7 +1787,11 @@ impl Codegen {
                 let body_lbl = self.new_label("while_body");
                 self.ins(&format!("jmp {cond_lbl}"));
                 self.label(&body_lbl);
-                self.gen_block(body)?;
+                // Этап 30: отложенный инкремент счётчика — если паттерн не
+                // подошёл, тело эмитится как обычно.
+                if !self.try_deferred_increment(body)? {
+                    self.gen_block(body)?;
+                }
                 // Тело может не выполниться ни разу — прижатые значения
                 // нельзя выпускать за пределы цикла. Локальные для тела
                 // переменные в память не пишутся: снаружи их не видно.
@@ -1611,6 +1852,79 @@ impl Codegen {
             _ => return false,
         }
         true
+    }
+
+    /// Этап 30: «отложенный инкремент» счётчика цикла (Sandy Bridge). Если
+    /// последним оператором тела `while` идёт `(set c (i64.add|sub c K))`,
+    /// переменная `c` промотирована в регистр, а остальное тело прямолинейно
+    /// (нет ветвлений и вызовов), то прибавка переносится на место сразу ПОСЛЕ
+    /// последнего чтения регистра `c` в теле. Инкремент перестаёт ждать
+    /// результат всей цепочки выражений, а `cmp` условия получает новое `c`
+    /// на такт раньше (b1_int: 495 → 405 млн тактов). Перенос безопасен:
+    /// после точки вставки регистр никто не пишет (иначе отказ), значит ни
+    /// одно чтение в текущей итерации новое значение не увидит, а условие
+    /// цикла — как и раньше — инкрементированное.
+    ///
+    /// Возвращает true, если тело сгенерировано (с переносом или без).
+    fn try_deferred_increment(&mut self, body: &[Stmt]) -> Result<bool, CodegenError> {
+        let Some((last, head)) = body.split_last() else {
+            return Ok(false);
+        };
+        let Stmt::Set { name: c, value, .. } = last else {
+            return Ok(false);
+        };
+        let Expr::Call { op, args, .. } = value else {
+            return Ok(false);
+        };
+        let (mnem, k) = match (op.as_str(), args.as_slice()) {
+            ("i64.add", [Expr::Ident { name: a, .. }, Expr::Int { value: k, .. }])
+            | ("i64.sub", [Expr::Ident { name: a, .. }, Expr::Int { value: k, .. }])
+                if a == c =>
+            {
+                match op.as_str() {
+                    "i64.add" => ("add", *k),
+                    _ => ("sub", *k),
+                }
+            }
+            _ => return Ok(false),
+        };
+        // `add/sub r64, imm32` — sign-extended imm32.
+        if i32::try_from(k).is_err() {
+            return Ok(false);
+        }
+        let Some((pidx, pty)) = self.promoted.get(c).copied() else {
+            return Ok(false);
+        };
+        if cls_of(pty) != Cls::Int || pidx >= INT_POOL.len() {
+            return Ok(false);
+        }
+        if head.iter().any(stmt_blocks_deferred) {
+            return Ok(false);
+        }
+
+        let aliases = [
+            INT_POOL[pidx],
+            INT_POOL32[pidx],
+            INT_POOL16[pidx],
+            INT_POOL8[pidx],
+        ];
+        let c_reg = INT_POOL[pidx];
+
+        let body_start = self.out.len();
+        self.gen_block(head)?;
+        let region = self.out[body_start..].to_string();
+        match deferred_insert_offset(&region, &aliases) {
+            Some(off) => {
+                self.out
+                    .insert_str(body_start + off, &format!("    {mnem} {c_reg}, {k}\n"));
+            }
+            None => {
+                // Чтений регистра в теле нет (или перенос невозможен):
+                // инкремент остаётся последним оператором.
+                self.gen_block(std::slice::from_ref(last))?;
+            }
+        }
+        Ok(true)
     }
 
     /// Выносит переменные цикла в регистры: сначала те, которым в теле
@@ -1743,6 +2057,26 @@ impl Codegen {
         }
     }
 
+    /// Целочисленный операнд в регистре: промотированная переменная отдаётся
+    /// как есть, остальное вычисляется во временный регистр пула (его
+    /// возвращаем вторым элементом — вызывающий обязан освободить).
+    fn int_operand(
+        &mut self,
+        e: &Expr,
+        span: Span,
+    ) -> Result<(String, Option<usize>), CodegenError> {
+        if let Expr::Ident { name, .. } = e {
+            if let Some((pidx, pty)) = self.promoted.get(name).copied() {
+                if cls_of(pty) == Cls::Int {
+                    return Ok((self.rn(pty, pidx), None));
+                }
+            }
+        }
+        let d = self.alloc_or(Ty::I64, span)?;
+        self.eval(e, d, Ty::I64)?;
+        Ok((self.rn(Ty::I64, d), Some(d)))
+    }
+
     /// Ветвление по условию. `when_true` выбирает, на какое значение условия
     /// прыгать (для вращённого цикла нужен переход «если истина»).
     fn gen_cond(&mut self, cond: &Expr, lbl: &str, when_true: bool) -> Result<(), CodegenError> {
@@ -1754,22 +2088,19 @@ impl Codegen {
                 invert_cc(op)
             };
             if let (Some(jcc), 2) = (cc, args.len()) {
-                // Левый операнд — сразу регистр, если он уже там (промоция).
-                let (rd, tmp) = match &args[0] {
-                    Expr::Ident { name, .. } => match self.promoted.get(name).copied() {
-                        Some((pidx, pty)) if cls_of(pty) == Cls::Int => (self.rn(pty, pidx), None),
-                        _ => {
-                            let d = self.alloc_or(Ty::I64, cond.span())?;
-                            self.eval(&args[0], d, Ty::I64)?;
-                            (self.rn(Ty::I64, d), Some(d))
-                        }
-                    },
-                    _ => {
-                        let d = self.alloc_or(Ty::I64, cond.span())?;
-                        self.eval(&args[0], d, Ty::I64)?;
-                        (self.rn(Ty::I64, d), Some(d))
+                // `(i64.eq (i64.and v K) 0)` -> `test v, K`: флаги те же,
+                // инструкций вдвое меньше (mov/and/cmp/jcc -> test/jcc).
+                if let Some((v, k)) = mask_vs_zero(op, &args[0], &args[1]) {
+                    let (rd, tmp) = self.int_operand(v, cond.span())?;
+                    self.ins(&format!("test {rd}, {k}"));
+                    self.ins(&format!("{jcc} {lbl}"));
+                    if let Some(d) = tmp {
+                        self.free(Ty::I64, d);
                     }
-                };
+                    return Ok(());
+                }
+                // Левый операнд — сразу регистр, если он уже там (промоция).
+                let (rd, tmp) = self.int_operand(&args[0], cond.span())?;
                 match &args[1] {
                     // `cmp r64, imm64` не кодируется: NASM молча обрезает
                     // константу до imm32, поэтому всё, что не влезает в
@@ -2444,10 +2775,35 @@ impl Codegen {
             }
         }
 
+        // `(i64.eq (i64.and v K) 0)` как ЗНАЧЕНИЕ: test + setcc вместо
+        // материализации маски (mov/and/cmp/setcc). Флаги test — те же, что у
+        // `and` с последующим сравнением с нулём.
+        if is_cmp {
+            if let Some((v, k)) = mask_vs_zero(op, lhs, rhs) {
+                self.eval(v, dst, Ty::I64)?;
+                let rd = self.rn(Ty::I64, dst);
+                self.ins(&format!("test {rd}, {k}"));
+                self.setcc(op, dst);
+                return Ok(());
+            }
+        }
+
         // 1. Правый операнд — константа: второй регистр не нужен, но только
         //    если она влезает в sign-extended imm32. `cmp/add/imul r64, imm64`
         //    в x86-64 не кодируется, NASM молча обрезает такое значение.
         if let Expr::Int { value, span } = rhs {
+            // `(i64.add (i64.mul X K) C)` для K ∈ {3,5,9} — одна lea с
+            // масштабом и смещением вместо imul+add (нечётное плечо Коллатца:
+            // `3n+1` за 3 такта вместо 4). ДО вычисления lhs, чтобы не
+            // считать умножение дважды.
+            if op == "i64.add" && i32::try_from(*value).is_ok() {
+                if let Some((x, s)) = mul_scale(lhs) {
+                    self.eval(x, dst, Ty::I64)?;
+                    let rd = self.rn(Ty::I64, dst);
+                    self.ins(&format!("lea {rd}, [{rd}+{rd}*{s}+{value}]"));
+                    return Ok(());
+                }
+            }
             self.eval(lhs, dst, Ty::I64)?;
             let rd = self.rn(Ty::I64, dst);
             let fits_imm32 = i32::try_from(*value).is_ok();
@@ -2470,7 +2826,16 @@ impl Codegen {
                 self.ins(&format!("cmp {rd}, {value}"));
                 self.setcc(op, dst);
             } else if op == "i64.mul" {
-                self.ins(&format!("imul {rd}, {rd}, {value}"));
+                // Этап 30: сдвиг/lea вместо imul — латентность 1 такт вместо 3.
+                match *value {
+                    0 => self.ins(&format!("xor {rd}, {rd}")),
+                    1 => {} // значение уже в rd
+                    2 | 4 | 8 => self.ins(&format!("shl {rd}, {}", value.trailing_zeros())),
+                    3 => self.ins(&format!("lea {rd}, [{rd}+{rd}*2]")),
+                    5 => self.ins(&format!("lea {rd}, [{rd}+{rd}*4]")),
+                    9 => self.ins(&format!("lea {rd}, [{rd}+{rd}*8]")),
+                    _ => self.ins(&format!("imul {rd}, {rd}, {value}")),
+                }
             } else {
                 self.ins(&format!("{arith} {rd}, {value}"));
             }
@@ -2806,6 +3171,28 @@ impl Codegen {
         span: Span,
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ...)"));
+        // Этап 30: деление/остаток на степень двойки для доказуемо
+        // неотрицательного делимого — `shr`/`and` (1 такт) вместо `idiv`
+        // (~40 тактов, не конвейеризируется на Sandy Bridge). Знаковый
+        // вариант НЕ подходит: C-семантика округляет к нулю.
+        if let Expr::Int { value: d, .. } = rhs {
+            if *d > 0 && (*d & (*d - 1)) == 0 && provably_non_negative(lhs) {
+                self.eval(lhs, dst, Ty::I64)?;
+                let rd = self.rn(Ty::I64, dst);
+                let shift = d.trailing_zeros();
+                if op == "i64.div" {
+                    if shift > 0 {
+                        self.ins(&format!("shr {rd}, {shift}"));
+                    }
+                } else {
+                    match d - 1 {
+                        0 => self.ins(&format!("xor {rd}, {rd}")),
+                        m => self.ins(&format!("and {rd}, {m}")),
+                    }
+                }
+                return Ok(());
+            }
+        }
         self.eval(lhs, dst, Ty::I64)?;
         let t = self.alloc_or(Ty::I64, span)?;
         self.eval(rhs, t, Ty::I64)?;
