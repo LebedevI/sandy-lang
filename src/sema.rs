@@ -340,10 +340,10 @@ impl<'a> FnCtx<'a> {
     }
 
     fn declare(&mut self, name: &str, ty: Ty, span: Span) {
-        if name.starts_with("__inl_") {
+        if name.starts_with("__inl_") || name.starts_with("__vec_") {
             self.error(
                 format!(
-                    "имя `{name}` зарезервировано: префикс `__inl_` использует встраивание функций"
+                    "имя `{name}` зарезервировано: префиксы `__inl_` и `__vec_` используются компилятором"
                 ),
                 span,
             );

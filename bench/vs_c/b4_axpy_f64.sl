@@ -1,0 +1,25 @@
+;; b4_axpy_f64.sl — y[i] = a * x[i] + y[i], 65536 x f64 (по 512 КБ на массив),
+;; 3000 проходов. Скалярный цикл автовекторизуется пропуском vectorize (Этап 31).
+;; Входные данные читаются из b4_in.bin (генерация gen_inputs.py).
+(fn _start () void
+  (let (buf ptr) (alloc_aligned 1048576 64))
+  (let (fd i64) (sys.open "b4_in.bin" 0 0))
+  (let (got i64) (sys.read fd buf 1048576))
+  (let (x ptr) buf)
+  (let (y ptr) (ptr.add buf 524288))
+  (let (alpha f64) 0.5)
+  (let (pass i64) 0)
+  (while (i64.lt pass 3000)
+    (let (i i64) 0)
+    (while (i64.lt i 65536)
+      (store.f64 y (i64.mul i 8)
+        (f64.add (f64.mul alpha (load.f64 x (i64.mul i 8))) (load.f64 y (i64.mul i 8))))
+      (set i (i64.add i 1)))
+    (set pass (i64.add pass 1)))
+  (let (sum f64) 0.0)
+  (let (k i64) 0)
+  (while (i64.lt k 65536)
+    (set sum (f64.add sum (load.f64 y (i64.mul k 8))))
+    (set k (i64.add k 1)))
+  (print.f64 sum)
+  (sys.exit 0))

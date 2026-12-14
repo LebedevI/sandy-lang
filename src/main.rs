@@ -6,6 +6,7 @@ mod inline;
 mod lexer;
 mod parser;
 mod sema;
+mod vectorize;
 
 use std::env;
 use std::fs;
@@ -18,6 +19,7 @@ struct Options {
     asm_only: bool,
     verbose: bool,
     bounds_check: bool,
+    no_vec: bool,
 }
 
 fn usage() -> ! {
@@ -30,6 +32,7 @@ fn usage() -> ! {
          -v              подробный вывод по этапам\n  \
          --bounds-check  проверять границы всех обращений к памяти: переполнение буфера\n                  \
                          даёт PANIC в stderr и код 101 вместо тихой порчи данных\n  \
+         --no-vec        отключить авто­векторизацию элемент-wise циклов f64/f32\n  \
          -h              эта справка"
     );
     std::process::exit(2)
@@ -42,6 +45,7 @@ fn parse_args() -> Options {
     let mut asm_only = false;
     let mut verbose = false;
     let mut bounds_check = false;
+    let mut no_vec = false;
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -49,6 +53,7 @@ fn parse_args() -> Options {
             "-S" | "--asm-only" => asm_only = true,
             "-v" | "--verbose" => verbose = true,
             "--bounds-check" => bounds_check = true,
+            "--no-vec" => no_vec = true,
             "-o" | "--output" => {
                 let Some(p) = args.next() else {
                     eprintln!("ошибка: после `-o` требуется путь");
@@ -81,6 +86,7 @@ fn parse_args() -> Options {
         asm_only,
         verbose,
         bounds_check,
+        no_vec,
     }
 }
 
@@ -101,7 +107,7 @@ fn run() -> Result<(), String> {
     let src_name = opts.input.display().to_string();
 
     if opts.verbose {
-        println!("[1/6] лексический анализ: {}", src_name);
+        println!("[1/7] лексический анализ: {}", src_name);
     }
     let tokens = match lexer::tokenize(&src) {
         Ok(t) => t,
@@ -114,7 +120,7 @@ fn run() -> Result<(), String> {
     };
 
     if opts.verbose {
-        println!("[2/6] разбор в AST ({} токенов)", tokens.len());
+        println!("[2/7] разбор в AST ({} токенов)", tokens.len());
     }
     let prog = match parser::parse(&tokens) {
         Ok(p) => p,
@@ -128,7 +134,7 @@ fn run() -> Result<(), String> {
 
     if opts.verbose {
         println!(
-            "[3/6] семантический анализ и проверка типов ({} функций)",
+            "[3/7] семантический анализ и проверка типов ({} функций)",
             prog.fns.len()
         );
     }
@@ -140,13 +146,24 @@ fn run() -> Result<(), String> {
     }
 
     if opts.verbose {
-        println!("[4/6] встраивание `inline fn`");
+        println!("[4/7] встраивание `inline fn`");
     }
     let prog = inline::run(prog);
 
+    // С --bounds-check пропуск отключён: векторные интринсики не проходят
+    // проверку границ, ослаблять её нельзя.
+    let prog = if opts.no_vec || opts.bounds_check {
+        prog
+    } else {
+        if opts.verbose {
+            println!("[5/7] авто­векторизация элемент-wise циклов");
+        }
+        vectorize::run(prog)
+    };
+
     if opts.verbose {
         println!(
-            "[5/6] генерация ассемблера NASM ({} функций)",
+            "[6/7] генерация ассемблера NASM ({} функций)",
             prog.fns.len()
         );
     }
@@ -187,7 +204,7 @@ fn run() -> Result<(), String> {
     });
 
     if opts.verbose {
-        println!("[6/6] nasm + ld");
+        println!("[7/7] nasm + ld");
     }
 
     let nasm = find_tool("nasm", "SANDY_NASM").ok_or_else(|| {

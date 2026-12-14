@@ -25,7 +25,6 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
 - `RTK_DISABLED=1 <cmd>` — skip RTK for one command.
 - `rtk discover` — find past commands RTK could have condensed.
 <!-- /rtk-instructions -->
-cat << 'EOF' >> ~/sandy-lang/AGENTS.md
 
 ## Контекст проекта (SandyLang Compiler)
 - **Стек:** Компилятор языка SandyLang на Rust.

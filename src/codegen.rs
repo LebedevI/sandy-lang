@@ -1272,7 +1272,7 @@ impl Codegen {
     }
 
     fn alloc(&mut self, ty: Ty) -> Option<usize> {
-        match cls_of(ty) {
+        let r = match cls_of(ty) {
             Cls::Int => {
                 if self.int_next >= INT_POOL.len() {
                     None
@@ -1293,7 +1293,8 @@ impl Codegen {
                     Some(i)
                 }
             }
-        }
+        };
+        r
     }
 
     fn alloc_or(&mut self, ty: Ty, span: Span) -> Result<usize, CodegenError> {
@@ -2002,9 +2003,13 @@ impl Codegen {
             pending.push((name, is_assigned));
         }
 
-        // Оставляем регистры под временные значения выражений.
-        let int_cap = self.int_next + 5;
-        let vec_cap = self.vec_next + 6;
+        // Оставляем место под временные значения выражений: «прижатые»
+        // верхнеуровневые let-ы уже занимают регистры на всю функцию, и
+        // без гарантированного запаса дальнейший alloc_or падает с «исчерпан
+        // пул скретч-регистров» (воспроизводилось: 2+ цикла, 3 указателя,
+        // ни одного вызова — в том числе без авто­векторизации).
+        let int_cap = (self.int_next + 5).min(INT_POOL.len() - 3);
+        let vec_cap = (self.vec_next + 6).min(VEC_POOL - 4);
 
         for (name, is_assigned) in pending {
             let Some((off, ty)) = self.slots.get(name).copied() else {
@@ -3737,6 +3742,18 @@ impl Codegen {
         match off {
             Expr::Int { value, .. } => Some(disp(*value)),
             Expr::Ident { .. } => self.value_reg(off).map(|r| format!("+{r}")),
+            Expr::Call { op, args, .. } if op == "i64.mul" && args.len() == 2 => {
+                let (var, k) = match (&args[0], &args[1]) {
+                    (Expr::Ident { .. }, Expr::Int { value, .. }) => (&args[0], *value),
+                    (Expr::Int { value, .. }, Expr::Ident { .. }) => (&args[1], *value),
+                    _ => return None,
+                };
+                if !matches!(k, 2 | 4 | 8) {
+                    return None;
+                }
+                let r = self.value_reg(var)?;
+                Some(format!("+{r}*{k}"))
+            }
             Expr::Call { op, args, .. } if args.len() == 2 => {
                 let sign: i64 = match op.as_str() {
                     "i64.add" => 1,

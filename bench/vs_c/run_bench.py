@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Замер b1/b2/b3: SandyLang против C (gcc). min из REPEAT прогонов, taskset -c 2.
+"""Замер b1–b5: SandyLang против C (gcc). min из REPEAT прогонов, taskset -c 2.
 
 ВАЖНО: perf на этой машине мультиплексирует счётчики, если запросить больше
 двух событий сразу, и тогда инструкции занижаются в разы (проверено: 406 млн
@@ -11,7 +11,7 @@ import subprocess, re, statistics, json, os
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = "2"
 REPEAT = 7
-BENCH = ["b1_int", "b2_dot", "b3_collatz"]
+BENCH = ["b1_int", "b2_dot", "b3_collatz", "b4_axpy_f64", "b5_scale_f32"]
 VARIANTS = [("sandy", "{}_sandy"), ("c_O2", "{}_c_O2"), ("c_O3", "{}_c_O3"),
             ("c_novec", "{}_c_novec")]
 
