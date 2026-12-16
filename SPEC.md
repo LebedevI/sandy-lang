@@ -265,6 +265,23 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
 | `f32.sub` | `(f32,f32)->f32` | `vsubss` |
 | `f32.mul` | `(f32,f32)->f32` | `vmulss` |
 | `f32.div` | `(f32,f32)->f32` | `vdivss` |
+| `f64.lt` / `f64.le` / `f64.gt` / `f64.ge` / `f64.eq` / `f64.ne` | `(f64,f64)->i64` | `vcomisd` + `setcc` + `movzx` |
+| `f32.lt` / `f32.le` / `f32.gt` / `f32.ge` / `f32.eq` / `f32.ne` | `(f32,f32)->i64` | `vcomiss` + `setcc` + `movzx` |
+
+Сравнения возвращают `i64` (`0` или `1`) и следуют IEEE-754, включая NaN:
+
+| Условие | Числа (обычные, ±0.0, ±inf) | С NaN |
+|---|---|---|
+| `lt` (`a < b`) | `vcomis* b, a` + `seta` | 0 |
+| `le` (`a <= b`) | `vcomis* b, a` + `setae` | 0 |
+| `gt` (`a > b`) | `vcomis* a, b` + `seta` | 0 |
+| `ge` (`a >= b`) | `vcomis* a, b` + `setae` | 0 |
+| `eq` (`a == b`) | `vcomis* a, b` + `sete` & `setnp` | 0 (в т.ч. `NaN == NaN`) |
+| `ne` (`a != b`) | `vcomis* a, b` + `setne` \| `setp` | 1 |
+
+При NaN `vcomis*` выставляет `ZF=PF=CF=1` (unordered), поэтому `<`/`<=`/`>`/`>=`
+реализуются через `seta`/`setae` (при `CF=1` результат 0), `==` — через
+`sete` вместе с `setnp` (`PF=0`), а `!=` — через `setne` вместе с `setp`.
 
 ### 6.3. Конверсии
 
@@ -344,13 +361,21 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
 | `avx.cmp_lt_ps` | `(vec8f,vec8f)->vec8f` | `vcmpps ymm, ymm, ymm, 1` (`_CMP_LT_OQ`) |
 | `avx.and_ps` | `(vec8f,vec8f)->vec8f` | `vandps ymm` |
 | `avx.movemask_ps` | `(vec8f)->i64` | `vmovmskps r64, ymm` |
-| `avx.cmp_gt_ps` | `(vec8f,vec8f)->vec8f` | `vcmpps ymm, ymm, ymm, 6` (`_CMP_GT_OQ`) |
+| `avx.cmp_gt_ps` | `(vec8f,vec8f)->vec8f` | `vcmpps ymm, ymm, ymm, 14` (`_CMP_GT_OQ`) |
+| `avx.cmp_eq_ps` / `avx.cmp_ne_ps` / `avx.cmp_le_ps` / `avx.cmp_ge_ps` | `(vec8f,vec8f)->vec8f` | `vcmpps ymm` (предикаты 0 / 4 / 2 / 13) |
+| `avx.all_ones_ps` / `avx.all_ones_pd` | `()->vec8f` / `()->vec4d` | `vcmpps/pd ymm, ymm, ymm, 15` (`_CMP_TRUE_UQ`) |
 | `avx.min_ps` | `(vec8f,vec8f)->vec8f` | `vminps ymm` |
 | `avx.sqrt_ps` | `(vec8f)->vec8f` | `vsqrtps ymm` |
 | `avx.rsqrt_ps` | `(vec8f)->vec8f` | `vrsqrtps ymm` (приблизительно, ~12 бит) |
+| `avx.or_ps` / `avx.xor_ps` | `(vec8f,vec8f)->vec8f` | `vorps` / `vxorps ymm` |
 | `avx.blendv_ps` | `(vec8f,vec8f,vec8f)->vec8f` | `vblendvps ymm, a, b, mask` |
+| `avx.blendv_pd` | `(vec4d,vec4d,vec4d)->vec4d` | `vblendvpd ymm, a, b, mask` |
 | `avx.cmp_lt_pd` | `(vec4d,vec4d)->vec4d` | `vcmppd ymm, ymm, ymm, 1` (`_CMP_LT_OQ`) |
+| `avx.cmp_gt_pd` | `(vec4d,vec4d)->vec4d` | `vcmppd ymm, ymm, ymm, 14` (`_CMP_GT_OQ`) |
+| `avx.cmp_eq_pd` / `avx.cmp_ne_pd` / `avx.cmp_le_pd` / `avx.cmp_ge_pd` | `(vec4d,vec4d)->vec4d` | `vcmppd ymm` (предикаты 0 / 4 / 2 / 13) |
+| `avx.max_pd` / `avx.min_pd` | `(vec4d,vec4d)->vec4d` | `vmaxpd` / `vminpd ymm` |
 | `avx.and_pd` | `(vec4d,vec4d)->vec4d` | `vandpd ymm` |
+| `avx.or_pd` / `avx.xor_pd` | `(vec4d,vec4d)->vec4d` | `vorpd` / `vxorpd ymm` |
 | `avx.movemask_pd` | `(vec4d)->i64` | `vmovmskpd r64, ymm` |
 | `avx.add_pd` | `(vec4d,vec4d)->vec4d` | `vaddpd ymm` |
 | `avx.sub_pd` | `(vec4d,vec4d)->vec4d` | `vsubpd ymm` |

@@ -27,6 +27,7 @@
 /projects/nbody/nbody
 /projects/x11_window/x11_window
 /bench/vs_c/*_sandy
+/bench/vs_c/*_sandy_novec
 /bench/vs_c/*_c_O2
 /bench/vs_c/*_c_O3
 /bench/vs_c/*_c_novec

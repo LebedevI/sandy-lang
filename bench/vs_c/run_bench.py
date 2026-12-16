@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Замер b1–b5: SandyLang против C (gcc). min из REPEAT прогонов, taskset -c 2.
+"""Замер b1–b7: SandyLang против C (gcc). min из REPEAT прогонов, taskset -c 2.
 
 ВАЖНО: perf на этой машине мультиплексирует счётчики, если запросить больше
 двух событий сразу, и тогда инструкции занижаются в разы (проверено: 406 млн
@@ -11,8 +11,10 @@ import subprocess, re, statistics, json, os
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = "2"
 REPEAT = 7
-BENCH = ["b1_int", "b2_dot", "b3_collatz", "b4_axpy_f64", "b5_scale_f32"]
-VARIANTS = [("sandy", "{}_sandy"), ("c_O2", "{}_c_O2"), ("c_O3", "{}_c_O3"),
+BENCH = ["b1_int", "b2_dot", "b3_collatz", "b4_axpy_f64", "b5_scale_f32",
+         "b6_dot_f64", "b7_mask_f32"]
+VARIANTS = [("sandy", "{}_sandy"), ("sandy_novec", "{}_sandy_novec"),
+            ("c_O2", "{}_c_O2"), ("c_O3", "{}_c_O3"),
             ("c_novec", "{}_c_novec")]
 
 
@@ -51,6 +53,14 @@ for b in BENCH:
             "sec_med": statistics.median(secs),
             "sec_max": max(secs),
         }
+    ref = float(results[b]["c_O2"]["out"])
+    for vname, res in results[b].items():
+        got = float(res["out"])
+        if b == "b6_dot_f64":
+            # --vec-reduce реассоциирует суммы float: допуск 1e-12
+            assert abs(got - ref) <= 1e-12 * max(1.0, abs(ref)), (b, vname, got, ref)
+        else:
+            assert res["out"] == results[b]["c_O2"]["out"], (b, vname, res["out"], ref)
     print(json.dumps({b: results[b]}, ensure_ascii=False))
 
 with open(os.path.join(HERE, "results.json"), "w") as f:

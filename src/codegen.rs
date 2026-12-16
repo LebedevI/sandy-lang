@@ -867,14 +867,24 @@ fn vec_mnemonic(op: &str, ty: Ty) -> Option<&'static str> {
             "max_ps" => "vmaxps",
             "min_ps" => "vminps",
             "and_ps" => "vandps",
-            "cmp_lt_ps" | "cmp_gt_ps" => "vcmpps",
+            "or_ps" => "vorps",
+            "xor_ps" => "vxorps",
+            "cmp_lt_ps" | "cmp_gt_ps" | "cmp_le_ps" | "cmp_ge_ps" | "cmp_eq_ps" | "cmp_ne_ps" => {
+                "vcmpps"
+            }
             "hadd_ps" => "vhaddps",
             "add_pd" => "vaddpd",
             "sub_pd" => "vsubpd",
             "mul_pd" => "vmulpd",
             "div_pd" => "vdivpd",
+            "max_pd" => "vmaxpd",
+            "min_pd" => "vminpd",
             "and_pd" => "vandpd",
-            "cmp_lt_pd" => "vcmppd",
+            "or_pd" => "vorpd",
+            "xor_pd" => "vxorpd",
+            "cmp_lt_pd" | "cmp_gt_pd" | "cmp_le_pd" | "cmp_ge_pd" | "cmp_eq_pd" | "cmp_ne_pd" => {
+                "vcmppd"
+            }
             "hadd_pd" => "vhaddpd",
             _ => return None,
         })
@@ -897,9 +907,15 @@ fn vec_commutative(op: &str) -> bool {
             | "min_ps"
             | "max_ps"
             | "and_ps"
+            | "or_ps"
+            | "xor_ps"
             | "add_pd"
             | "mul_pd"
+            | "max_pd"
+            | "min_pd"
             | "and_pd"
+            | "or_pd"
+            | "xor_pd"
             | "add_epi32"
             | "mul_epi32"
             | "xor_si128"
@@ -2225,6 +2241,12 @@ impl Codegen {
             "f32.add" | "f32.sub" | "f32.mul" | "f32.div" => {
                 self.fp_bin(op, Ty::F32, &args[0], &args[1], dst)
             }
+            "f64.eq" | "f64.ne" | "f64.lt" | "f64.le" | "f64.gt" | "f64.ge" => {
+                self.fp_cmp(op, Ty::F64, &args[0], &args[1], dst, span)
+            }
+            "f32.eq" | "f32.ne" | "f32.lt" | "f32.le" | "f32.gt" | "f32.ge" => {
+                self.fp_cmp(op, Ty::F32, &args[0], &args[1], dst, span)
+            }
 
             "i64.to_f64" => {
                 self.comment("(i64.to_f64)");
@@ -2443,11 +2465,14 @@ impl Codegen {
             }
 
             "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
-            | "avx.cmp_lt_ps" | "avx.and_ps" | "avx.cmp_lt_pd" | "avx.and_pd" | "avx.cmp_gt_ps"
-            | "avx.min_ps" | "avx.add_pd" | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd"
-            | "avx.hadd_ps" | "avx.hadd_pd" | "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps"
-            | "sse.div_ps" | "sse.hadd_ps" | "sse.add_epi32" | "sse.sub_epi32"
-            | "sse.mul_epi32" | "sse.xor_si128" => {
+            | "avx.cmp_lt_ps" | "avx.and_ps" | "avx.or_ps" | "avx.xor_ps" | "avx.cmp_lt_pd"
+            | "avx.cmp_gt_pd" | "avx.and_pd" | "avx.or_pd" | "avx.xor_pd" | "avx.max_pd"
+            | "avx.min_pd" | "avx.cmp_eq_ps" | "avx.cmp_ne_ps" | "avx.cmp_le_ps"
+            | "avx.cmp_ge_ps" | "avx.cmp_eq_pd" | "avx.cmp_ne_pd" | "avx.cmp_le_pd"
+            | "avx.cmp_ge_pd" | "avx.cmp_gt_ps" | "avx.min_ps" | "avx.add_pd" | "avx.sub_pd"
+            | "avx.mul_pd" | "avx.div_pd" | "avx.hadd_ps" | "avx.hadd_pd" | "sse.add_ps"
+            | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" | "sse.hadd_ps" | "sse.add_epi32"
+            | "sse.sub_epi32" | "sse.mul_epi32" | "sse.xor_si128" => {
                 let vty = sema::builtin_sig(op).map(|s| s.ret).unwrap_or(Ty::Void);
                 self.vec_bin(op, vty, &args[0], &args[1], dst)
             }
@@ -2514,27 +2539,79 @@ impl Codegen {
                 self.free(vty, t);
                 Ok(())
             }
-            // vblendvps dst, a, b, mask: slot из b, если старший бит mask = 1.
-            "avx.blendv_ps" => {
-                self.comment("(avx.blendv_ps)");
-                let a = self.alloc_or(Ty::Vec8f, span)?;
-                self.eval(&args[0], a, Ty::Vec8f)?;
-                let b = self.alloc_or(Ty::Vec8f, span)?;
-                self.eval(&args[1], b, Ty::Vec8f)?;
-                let m = self.alloc_or(Ty::Vec8f, span)?;
-                self.eval(&args[2], m, Ty::Vec8f)?;
-                let (ra, rb, rm, rd) = (
-                    format!("ymm{a}"),
-                    format!("ymm{b}"),
-                    format!("ymm{m}"),
-                    self.rn(ty, dst),
-                );
-                self.ins(&format!("vblendvps {rd}, {ra}, {rb}, {rm}"));
-                self.free(Ty::Vec8f, m);
-                self.free(Ty::Vec8f, b);
-                self.free(Ty::Vec8f, a);
+            // vblendvps/pd dst, a, b, mask: slot из b, если старший бит mask = 1.
+            // Маску считаем первой (не держим живыми a/b на время and/or/cmp);
+            // b допускает память/слот, a — живой регистр без лишней копии.
+            "avx.blendv_ps" | "avx.blendv_pd" => {
+                let vty = ty;
+                let mnem = if op == "avx.blendv_pd" {
+                    "vblendvpd"
+                } else {
+                    "vblendvps"
+                };
+                self.comment(&format!("({op})"));
+                let m = self.alloc_or(vty, span)?;
+                self.eval(&args[2], m, vty)?;
+                let mut a_tmp = None;
+                let ra = match &args[0] {
+                    Expr::Ident { name, .. } => match self.reg_of_var(name, vty) {
+                        Some(i) => format!("ymm{i}"),
+                        None => {
+                            let t = self.alloc_or(vty, span)?;
+                            self.eval(&args[0], t, vty)?;
+                            a_tmp = Some(t);
+                            format!("ymm{t}")
+                        }
+                    },
+                    _ => {
+                        let t = self.alloc_or(vty, span)?;
+                        self.eval(&args[0], t, vty)?;
+                        a_tmp = Some(t);
+                        format!("ymm{t}")
+                    }
+                };
+                let mut b_tmp = None;
+                let rb = if let Some(mem) = self.mem_of(&args[1]) {
+                    mem
+                } else {
+                    match &args[1] {
+                        Expr::Ident { name, .. } => match self.promoted.get(name).copied() {
+                            Some((i, pty)) => self.rn(pty, i),
+                            None => self.slot_or_pin(name),
+                        },
+                        _ => {
+                            let t = self.alloc_or(vty, span)?;
+                            self.eval(&args[1], t, vty)?;
+                            b_tmp = Some(t);
+                            format!("ymm{t}")
+                        }
+                    }
+                };
+                let (rm, rd) = (format!("ymm{m}"), self.rn(vty, dst));
+                self.ins(&format!("{mnem} {rd}, {ra}, {rb}, {rm}"));
+                if let Some(t) = b_tmp {
+                    self.free(vty, t);
+                }
+                if let Some(t) = a_tmp {
+                    self.free(vty, t);
+                }
+                self.free(vty, m);
                 Ok(())
             }
+            // Маска all-ones во всех ланках: vcmpps/pd с предикатом 15 (_CMP_TRUE_UQ).
+            "avx.all_ones_ps" | "avx.all_ones_pd" => {
+                let (vty, mnem) = if op == "avx.all_ones_pd" {
+                    (Ty::Vec4d, "vcmppd")
+                } else {
+                    (Ty::Vec8f, "vcmpps")
+                };
+                self.comment(&format!("({op})"));
+                let rd = self.rn(vty, dst);
+                self.ins(&format!("vxorps {rd}, {rd}, {rd}"));
+                self.ins(&format!("{mnem} {rd}, {rd}, {rd}, 15"));
+                Ok(())
+            }
+
             // Сборка знаковых битов маски сравнения в i64: vmovmskps/vmovmskpd.
             "avx.movemask_ps" | "avx.movemask_pd" => {
                 self.comment(&format!("({op})"));
@@ -2985,6 +3062,79 @@ impl Codegen {
         Ok(())
     }
 
+    fn fp_cmp(
+        &mut self,
+        op: &str,
+        ty: Ty,
+        lhs: &Expr,
+        rhs: &Expr,
+        dst: usize,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        self.comment(&format!("({op} ...)"));
+        let sfx = if ty == Ty::F32 { "ss" } else { "sd" };
+        let cmp_mnem = format!("vcomi{sfx}");
+        let kind = op.split('.').nth(1).unwrap_or("");
+        // Для lt/le операнды меняются местами: a < b <=> b > a (seta),
+        // a <= b <=> b >= a (setae). На NaN vcomis* ставит CF=1, ZF=1,
+        // поэтому seta/setae дают 0; == требует sete и setnp, != — setne или setp.
+        let swap = matches!(kind, "lt" | "le");
+        let (first, second) = if swap { (rhs, lhs) } else { (lhs, rhs) };
+
+        let bt = if matches!(kind, "eq" | "ne") {
+            Some(self.alloc_or(Ty::I64, span)?)
+        } else {
+            None
+        };
+
+        // dst — регистр I64-пула (результат сравнения), операнды — из FP-пула.
+        let ft = self.alloc_or(ty, span)?;
+        self.eval(first, ft, ty)?;
+        let rf = self.rn(ty, ft);
+        if let Expr::Ident { name, .. } = second {
+            let src = match self.promoted.get(name).copied() {
+                Some((pidx, pty)) => self.rn(pty, pidx),
+                None => self.slot_or_pin(name),
+            };
+            self.ins(&format!("{cmp_mnem} {rf}, {src}"));
+        } else if let Some(m) = self.mem_of(second) {
+            self.ins(&format!("{cmp_mnem} {rf}, {m}"));
+        } else {
+            let t = self.alloc_or(ty, span)?;
+            self.eval(second, t, ty)?;
+            let rt = self.rn(ty, t);
+            self.ins(&format!("{cmp_mnem} {rf}, {rt}"));
+            self.free(ty, t);
+        }
+        self.free(ty, ft);
+
+        let r8 = INT_POOL8[dst];
+        match kind {
+            "lt" | "gt" => self.ins(&format!("seta {r8}")),
+            "le" | "ge" => self.ins(&format!("setae {r8}")),
+            "eq" | "ne" => {
+                let b = bt.unwrap();
+                let rb8 = INT_POOL8[b];
+                self.ins(&format!(
+                    "{} {rb8}",
+                    if kind == "eq" { "setnp" } else { "setp" }
+                ));
+                self.ins(&format!(
+                    "{} {r8}",
+                    if kind == "eq" { "sete" } else { "setne" }
+                ));
+                self.ins(&format!(
+                    "{} {r8}, {rb8}",
+                    if kind == "eq" { "and" } else { "or" }
+                ));
+                self.free(Ty::I64, b);
+            }
+            _ => unreachable!(),
+        }
+        self.ins(&format!("movzx {}, {r8}", INT_POOL[dst]));
+        Ok(())
+    }
+
     fn vec_bin(
         &mut self,
         op: &str,
@@ -3007,11 +3157,19 @@ impl Codegen {
             }
         };
 
-        // vcmpps требует предикат: _CMP_LT_OQ = 1 (покомпонентное «a < b»).
-        let imm = if op.ends_with("cmp_lt_ps") || op.ends_with("cmp_lt_pd") {
-            ", 1"
+        // vcmpps/pd: ordered-предикаты IEEE-754 (на NaN — 0, кроме NEQ_UQ=4).
+        let imm = if op.ends_with("cmp_eq_ps") || op.ends_with("cmp_eq_pd") {
+            ", 0" // _CMP_EQ_OQ
+        } else if op.ends_with("cmp_lt_ps") || op.ends_with("cmp_lt_pd") {
+            ", 1" // _CMP_LT_OQ
+        } else if op.ends_with("cmp_le_ps") || op.ends_with("cmp_le_pd") {
+            ", 2" // _CMP_LE_OQ
+        } else if op.ends_with("cmp_ne_ps") || op.ends_with("cmp_ne_pd") {
+            ", 4" // _CMP_NEQ_UQ
+        } else if op.ends_with("cmp_ge_ps") || op.ends_with("cmp_ge_pd") {
+            ", 13" // _CMP_GE_OQ
         } else if op.ends_with("cmp_gt_ps") || op.ends_with("cmp_gt_pd") {
-            ", 6" // _CMP_GT_OQ
+            ", 14" // _CMP_GT_OQ (6 — это NLE_US с unordered, не подходит для IEEE-754)
         } else {
             ""
         };

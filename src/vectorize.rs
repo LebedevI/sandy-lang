@@ -1,4 +1,5 @@
-//! Авто­векторизация элемент-wise циклов (Этап 31).
+//! Авто­векторизация элемент-wise циклов, редукций сумм и ветвлений-масок
+//! (Этапы 31–32).
 //!
 //! Пропуск выполняется после `inline::run` и перед `codegen`. Распознаётся
 //! внутренний `while`-цикл вида:
@@ -19,12 +20,14 @@
 //! «прижимаемых» переменных не появляется — регистровое давление как у
 //! скалярного кода.
 //!
-//! Гарантии: только бит-точные преобразования — каждый элемент вычисляется
-//! теми же операциями в том же порядке, результат программы совпадает со
-//! скалярным прогоном побитово. Поэтому подходят лишь циклы без перекрёстных
-//! зависимостей: запрещены редукции (`set` по переменным вне тела), вызовы,
-//! вложенный контроль, алиасы load/store по одной базе (синтаксическая
-//! проверка — консервативная: ложный отказ, не ложный прогон).
+//! Гарантии: элемент-wise циклы и ветвления через маски (`vblendvps/pd`)
+//! бит-точны — каждый элемент вычисляется теми же операциями в том же порядке.
+//! Редукции сумм (`set acc (f64.add acc X)` / f32) включаются только флагом
+//! `--vec-reduce`: они реассоциируют сложение float (4 независимых YMM-
+//! аккумулятора по 4/8 ланок, финальное дерево сложений и `avx.reduce_add_*`,
+//! затем `INIT_ACC + reduce + хвост`). Вызовы, вложенные циклы и алиасы
+//! load/store по одной базе с разными смещениями запрещены (консервативно:
+//! ложный отказ, не ложный прогон).
 //!
 //! Скалярные типы: f64 (4 ланки, `vec4d`) и f32 (8 ланок, `vec8f`).
 //! Векторный цикл идёт по исходной индукционной переменной, граница
@@ -83,6 +86,59 @@ fn vec_arith_op(op: &str) -> Option<&'static str> {
     })
 }
 
+/// Число независимых векторных аккумуляторов в редукции (`--vec-reduce`).
+/// Подбирается замером b6_dot_f64 на Sandy Bridge (латентность vaddpd = 3 такта).
+const REDUCE_ACCS: i64 = 4;
+
+/// Скалярное сравнение float -> предикат `avx.cmp_<pred>_<pd|ps>`.
+fn float_cmp_pred(op: &str) -> Option<&'static str> {
+    let (ty, pred) = op.split_once('.')?;
+    if !matches!(ty, "f64" | "f32") {
+        return None;
+    }
+    match pred {
+        "lt" => Some("lt"),
+        "le" => Some("le"),
+        "gt" => Some("gt"),
+        "ge" => Some("ge"),
+        "eq" => Some("eq"),
+        "ne" => Some("ne"),
+        _ => None,
+    }
+}
+
+/// Проверенное тело векторизуемого цикла: адресные i64-темпы уже свёрнуты
+/// в смещения load/store, остальные операции эмитятся в AVX 1.0.
+enum BodyOp {
+    LetTemp {
+        name: String,
+        value: Expr,
+        span: Span,
+    },
+    SetTemp {
+        name: String,
+        value: Expr,
+        span: Span,
+    },
+    Store {
+        base: Expr,
+        res: Option<Expr>,
+        value: Expr,
+        span: Span,
+    },
+    Reduce {
+        acc: String,
+        value: Expr,
+        span: Span,
+    },
+    IfMask {
+        cond: Expr,
+        then_ops: Vec<BodyOp>,
+        else_ops: Vec<BodyOp>,
+        span: Span,
+    },
+}
+
 /// Конверсия в скалярный float-тип: имя операции -> тип результата.
 fn conv_result_ty(op: &str) -> Option<Ty> {
     Some(match op {
@@ -121,13 +177,22 @@ fn ident(name: &str, span: Span) -> Expr {
     }
 }
 
-pub fn run(mut prog: Program) -> Program {
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    /// Разрешить реассоциацию сумм f64/f32 в редукциях (`--vec-reduce`).
+    pub vec_reduce: bool,
+}
+
+pub fn run(mut prog: Program, opts: Options) -> Program {
     for f in prog.fns.iter_mut() {
         let mut scope: BTreeMap<String, Ty> = BTreeMap::new();
         for p in &f.params {
             scope.insert(p.name.clone(), p.ty);
         }
-        let mut v = VecFn { bcasts: Vec::new() };
+        let mut v = VecFn {
+            bcasts: Vec::new(),
+            opts,
+        };
         let body = std::mem::take(&mut f.body);
         f.body = v.rewrite_block(body, &scope);
     }
@@ -138,6 +203,7 @@ struct VecFn {
     /// Инвариантные скалярные выражения текущего цикла, вынесенные в
     /// broadcast-регистры перед векторным `while`: `(выражение, имя __vec_bK)`.
     bcasts: Vec<(Expr, String)>,
+    opts: Options,
 }
 
 impl VecFn {
@@ -300,155 +366,86 @@ impl VecFn {
         // Тип элемента — по первой памятной операции в теле (любой глубины).
         let elem = first_mem_op(&mid).ok_or_else(fail)?;
 
-        // Проверка и переписывание тела — один проход: формы аффинных i64-
-        // темпов зависят от точки в теле.
-        let mut aff: BTreeMap<String, (i64, Option<Expr>)> = BTreeMap::new();
-        let mut scalar_temps: BTreeSet<String> = BTreeSet::new();
-        let mut loads: Vec<(String, i64, Option<Expr>)> = Vec::new();
-        let mut store_offsets: BTreeMap<String, (i64, Option<Expr>)> = BTreeMap::new();
-        let mut vec_body: Vec<Stmt> = Vec::new();
+        // Редукция возможна только по внешнему f64/f32 аккумулятору и только
+        // под --vec-reduce (перестановка сумм меняет округление float).
+        let acc_candidate = if self.opts.vec_reduce {
+            find_acc_sets(&mid, scope, &elem, ind).into_iter().next()
+        } else {
+            None
+        };
 
-        for s in mid {
-            match s {
-                Stmt::Let {
-                    name,
-                    ty,
-                    value,
-                    span: l_span,
-                } if ty == elem.scalar => {
-                    if !self.validate_value(
-                        &value,
-                        &elem,
-                        &scalar_temps,
-                        &aff,
-                        scope,
-                        ind,
-                        &mut loads,
-                    ) {
-                        return Err(fail());
-                    }
-                    let vval =
-                        self.vec_value(&value, &elem, &scalar_temps, &aff, scope, ind, l_span);
-                    scalar_temps.insert(name.clone());
-                    vec_body.push(Stmt::Let {
-                        name: format!("__vec_{name}"),
-                        ty: elem.vec,
-                        value: vval,
-                        span: l_span,
-                    });
-                }
-                Stmt::Let {
-                    name,
-                    ty: Ty::I64,
-                    value,
-                    ..
-                } => {
-                    // i64-темп живёт только в адресах; в векторном теле
-                    // исчезает — его форма подставлена в смещения.
-                    let a = self.affine(&value, ind, &aff, scope).ok_or_else(fail)?;
-                    aff.insert(name, a);
-                }
-                Stmt::Set {
-                    name,
-                    value,
-                    span: st_span,
-                } if scalar_temps.contains(&name) => {
-                    if !self.validate_value(
-                        &value,
-                        &elem,
-                        &scalar_temps,
-                        &aff,
-                        scope,
-                        ind,
-                        &mut loads,
-                    ) {
-                        return Err(fail());
-                    }
-                    let vval =
-                        self.vec_value(&value, &elem, &scalar_temps, &aff, scope, ind, st_span);
-                    vec_body.push(Stmt::Set {
-                        name: format!("__vec_{name}"),
-                        value: vval,
-                        span: st_span,
-                    });
-                }
-                Stmt::Set { name, value, .. } if aff.contains_key(&name) => {
-                    let a = self.affine(&value, ind, &aff, scope).ok_or_else(fail)?;
-                    aff.insert(name, a);
-                }
-                Stmt::Expr(Expr::Call {
-                    op,
-                    args,
-                    span: m_span,
-                }) if elem_for_mem_op(&op).map(|x| x.scalar) == Some(elem.scalar)
-                    && op.starts_with("store.") =>
-                {
-                    if args.len() != 3 {
-                        return Err(fail());
-                    }
-                    let base = match &args[0] {
-                        Expr::Ident { name, .. } if scope.get(name) == Some(&Ty::Ptr) => {
-                            name.clone()
-                        }
-                        _ => return Err(fail()),
-                    };
-                    let (coef, res) = self.affine(&args[1], ind, &aff, scope).ok_or_else(fail)?;
-                    if coef != elem.size || store_offsets.contains_key(&base) {
-                        return Err(fail());
-                    }
-                    if !self.validate_value(
-                        &args[2],
-                        &elem,
-                        &scalar_temps,
-                        &aff,
-                        scope,
-                        ind,
-                        &mut loads,
-                    ) {
-                        return Err(fail());
-                    }
-                    vec_body.push(Stmt::Expr(call(
-                        &format!("avx.store_{}", elem.suffix),
-                        vec![
-                            args[0].clone(),
-                            vec_offset(ind, 0, res.clone(), &elem, m_span),
-                            self.vec_value(
-                                &args[2],
-                                &elem,
-                                &scalar_temps,
-                                &aff,
-                                scope,
-                                ind,
-                                m_span,
-                            ),
-                        ],
-                        m_span,
-                    )));
-                    store_offsets.insert(base, (coef, res));
-                }
-                _ => return Err(fail()),
-            }
-        }
+        let mut parser = LoopParser::new(&elem, ind, scope, acc_candidate.as_deref());
+        let ops = parser.parse_ops(&mid, BranchPos::Top).ok_or_else(fail)?;
 
         // Load и store по одной базе допустимы только на идентичном смещении
         // (`y[i] = … y[i]`): итерации независимы. Любой сдвиг вроде
         // `x[i] = x[i-1] + 1` создаёт перекрёстную зависимость — отказ.
-        for (base, coef, res) in &loads {
-            if let Some((sc, sr)) = store_offsets.get(base) {
+        for (base, coef, res) in &parser.loads {
+            if let Some((sc, sr)) = parser.store_offsets.get(base) {
                 if coef != sc || !same_opt_expr(res.as_ref(), sr.as_ref()) {
                     return Err(fail());
                 }
             }
         }
 
-        if vec_body.is_empty() {
+        let has_store = ops.iter().any(|o| matches!(o, BodyOp::Store { .. }));
+        let reduce_acc = parser.found_reduce.clone();
+        if !has_store && reduce_acc.is_none() {
             return Err(fail());
         }
 
-        // Инвариантные broadcast-ы вычисляются один раз до цикла: codegen
-        // промоутит читаемые переменные в YMM-регистры на время цикла, иначе
-        // каждая итерация пересылала бы скаляр через стек (`vmovss`+`vbroadcast`).
-        let mut stmts: Vec<Stmt> = Vec::with_capacity(self.bcasts.len() + 2);
+        let n_accs = if reduce_acc.is_some() { REDUCE_ACCS } else { 1 };
+        let step = elem.lanes * n_accs;
+        let needs_all_ones = ops_have_if(&ops);
+        let all_ones_name = format!("__vec_allones_{ind}");
+
+        let mut vec_body: Vec<Stmt> = Vec::new();
+        for k in 0..n_accs {
+            let shift = k * elem.lanes * elem.size;
+            let mut cur: BTreeMap<String, Expr> = BTreeMap::new();
+            let mut acc_delta = None;
+            self.emit_ops(
+                &parser,
+                &ops,
+                shift,
+                false,
+                &ident(&all_ones_name, span),
+                &mut cur,
+                &mut acc_delta,
+                &mut vec_body,
+                k,
+            );
+        }
+
+        // Инвариантные broadcast-ы и all-ones вычисляются один раз до цикла:
+        // codegen промоутит их в YMM-регистры на время цикла.
+        let mut stmts: Vec<Stmt> = Vec::with_capacity(self.bcasts.len() + 4 + n_accs as usize);
+        if needs_all_ones {
+            stmts.push(Stmt::Let {
+                name: all_ones_name,
+                ty: elem.vec,
+                value: call(
+                    if elem.suffix == "pd" {
+                        "avx.all_ones_pd"
+                    } else {
+                        "avx.all_ones_ps"
+                    },
+                    vec![],
+                    span,
+                ),
+                span,
+            });
+        }
+        if let Some(acc) = &reduce_acc {
+            for k in 0..n_accs {
+                stmts.push(Stmt::Let {
+                    name: acc_vec_name(acc, k),
+                    ty: elem.vec,
+                    value: call(elem.bcast, vec![float_zero(span)], span),
+                    span,
+                });
+            }
+        }
         for (scalar, vname) in std::mem::take(&mut self.bcasts) {
             let vspan = scalar.span();
             stmts.push(Stmt::Let {
@@ -458,37 +455,48 @@ impl VecFn {
                 span: vspan,
             });
         }
+
         // Граница инвариантна и чиста, поэтому инлайнится в условие.
-        // Сравнение `(N - LANES) >= i` знаковое: при N < LANES разность
+        // Сравнение `(N - step) >= i` знаковое: при N < step разность
         // отрицательна и векторных итераций не выполняется.
-        let mut vb = vec_body;
-        vb.push(Stmt::Set {
+        vec_body.push(Stmt::Set {
             name: ind.to_string(),
-            value: call(
-                "i64.add",
-                vec![ident(ind, span), int_lit(elem.lanes, span)],
-                span,
-            ),
+            value: call("i64.add", vec![ident(ind, span), int_lit(step, span)], span),
             span,
         });
         stmts.push(Stmt::While {
             cond: call(
                 "i64.ge",
                 vec![
-                    call(
-                        "i64.sub",
-                        vec![n_expr.clone(), int_lit(elem.lanes, span)],
-                        span,
-                    ),
+                    call("i64.sub", vec![n_expr.clone(), int_lit(step, span)], span),
                     ident(ind, span),
                 ],
                 span,
             ),
-            body: vb,
+            body: vec_body,
             span,
         });
+
+        // Финальная свёртка аккумуляторов и редукция ланок:
+        // строго `INIT_ACC + reduce(lane_sums)`, затем скалярный хвост.
+        if let Some(acc) = &reduce_acc {
+            let names: Vec<String> = (0..n_accs).map(|k| acc_vec_name(acc, k)).collect();
+            let tree = tree_sum(&names, elem.suffix, span);
+            let red = call(&format!("avx.reduce_add_{}", elem.suffix), vec![tree], span);
+            let acc_add = if elem.scalar == Ty::F64 {
+                "f64.add"
+            } else {
+                "f32.add"
+            };
+            stmts.push(Stmt::Set {
+                name: acc.clone(),
+                value: call(acc_add, vec![ident(acc, span), red], span),
+                span,
+            });
+        }
+
         // Исходный let с INIT не тронут: векторный цикл продвинул ту же
-        // переменную i на кратное LANES значение, хвост доотрабатывает
+        // переменную i на кратное step значение, хвост доотрабатывает
         // остаток. Итоговое значение i совпадает с чисто скалярным прогоном.
         stmts.push(Stmt::While {
             cond: cond.clone(),
@@ -498,82 +506,175 @@ impl VecFn {
         Ok((stmts, Vec::new()))
     }
 
-    /// Допустимо ли скалярное float-значение в векторизуемом теле:
-    /// литерал (только f64), внешний скаляр нужного типа, темп тела,
-    /// float-арифметика, конверсии инвариантов, загрузки (инвариантные
-    /// и с шагом ровно elem). Смещения загрузок копятся для алиас-проверки.
+    /// Эмит векторных инструкций для проверенных операций тела цикла.
+    /// `cur` — текущие значения изменённых в ветке темпов (SSA-подстановка);
+    /// `shift` — смещение в байтах для k-го аккумулятора редукции.
     #[allow(clippy::too_many_arguments)]
-    fn validate_value(
-        &self,
-        e: &Expr,
-        elem: &Elem,
-        temps: &BTreeSet<String>,
-        aff: &BTreeMap<String, (i64, Option<Expr>)>,
-        scope: &BTreeMap<String, Ty>,
-        ind: &str,
-        loads: &mut Vec<(String, i64, Option<Expr>)>,
-    ) -> bool {
-        match e {
-            Expr::Float { .. } => elem.scalar == Ty::F64,
-            Expr::Ident { name, .. } => {
-                temps.contains(name) || scope.get(name) == Some(&elem.scalar)
-            }
-            Expr::Call { op, args, span: _ } => {
-                if let Some(vop) = vec_arith_op(op) {
-                    let _ = vop;
-                    return args.len() == 2
-                        && self.validate_value(&args[0], elem, temps, aff, scope, ind, loads)
-                        && self.validate_value(&args[1], elem, temps, aff, scope, ind, loads);
+    fn emit_ops(
+        &mut self,
+        p: &LoopParser<'_>,
+        ops: &[BodyOp],
+        shift: i64,
+        in_branch: bool,
+        all_ones: &Expr,
+        cur: &mut BTreeMap<String, Expr>,
+        acc_delta: &mut Option<Expr>,
+        out: &mut Vec<Stmt>,
+        acc_idx: i64,
+    ) {
+        let elem = &p.elem;
+        let ind = p.ind;
+        for op in ops {
+            match op {
+                BodyOp::LetTemp { name, value, span } => {
+                    let v = self.vec_value(p, value, cur, shift, *span);
+                    out.push(Stmt::Let {
+                        name: format!("__vec_{name}"),
+                        ty: elem.vec,
+                        value: v,
+                        span: *span,
+                    });
                 }
-                if conv_result_ty(op) == Some(elem.scalar) {
-                    return args.len() == 1 && conv_arg_ok(op, &args[0], scope, ind);
-                }
-                if op.starts_with("load.")
-                    && elem_for_mem_op(op).map(|x| x.scalar) == Some(elem.scalar)
-                    && args.len() == 2
-                {
-                    let base = match &args[0] {
-                        Expr::Ident { name, .. } if scope.get(name) == Some(&Ty::Ptr) => {
-                            name.clone()
-                        }
-                        _ => return false,
-                    };
-                    let Some((coef, res)) = self.affine(&args[1], ind, aff, scope) else {
-                        return false;
-                    };
-                    // Шаг смещения — ровно elem (коэф. 0 с инвариантным
-                    // остатком — инвариантная загрузка, допустима).
-                    let off_ok = match coef {
-                        0 => res.is_some(),
-                        c if c == elem.size => true,
-                        _ => false,
-                    };
-                    if !off_ok {
-                        return false;
+                BodyOp::SetTemp { name, value, span } => {
+                    let v = self.vec_value(p, value, cur, shift, *span);
+                    if in_branch {
+                        cur.insert(name.clone(), v);
+                    } else {
+                        out.push(Stmt::Set {
+                            name: format!("__vec_{name}"),
+                            value: v,
+                            span: *span,
+                        });
                     }
-                    loads.push((base, coef, res));
-                    return true;
                 }
-                false
+                BodyOp::Store {
+                    base,
+                    res,
+                    value,
+                    span,
+                } => {
+                    let off = vec_offset(ind, 0, res.clone(), elem, shift, *span);
+                    let val = self.vec_value(p, value, cur, shift, *span);
+                    out.push(Stmt::Expr(call(
+                        &format!("avx.store_{}", elem.suffix),
+                        vec![base.clone(), off, val],
+                        *span,
+                    )));
+                }
+                BodyOp::Reduce { acc, value, span } => {
+                    let v = self.vec_value(p, value, cur, shift, *span);
+                    if in_branch {
+                        *acc_delta = Some(v);
+                    } else {
+                        let aname = acc_vec_name(acc, acc_idx);
+                        out.push(Stmt::Set {
+                            name: aname.clone(),
+                            value: call(
+                                &format!("avx.add_{}", elem.suffix),
+                                vec![ident(&aname, *span), v],
+                                *span,
+                            ),
+                            span: *span,
+                        });
+                    }
+                }
+                BodyOp::IfMask {
+                    cond,
+                    then_ops,
+                    else_ops,
+                    span,
+                } => {
+                    let mask = self.vec_mask(p, cond, cur, shift, all_ones);
+                    let mut t_cur = cur.clone();
+                    let mut e_cur = cur.clone();
+                    let mut t_delta = None;
+                    let mut e_delta = None;
+                    self.emit_ops(
+                        p,
+                        then_ops,
+                        shift,
+                        true,
+                        all_ones,
+                        &mut t_cur,
+                        &mut t_delta,
+                        out,
+                        acc_idx,
+                    );
+                    self.emit_ops(
+                        p,
+                        else_ops,
+                        shift,
+                        true,
+                        all_ones,
+                        &mut e_cur,
+                        &mut e_delta,
+                        out,
+                        acc_idx,
+                    );
+                    if then_ops.len() == 1
+                        && matches!(then_ops[0], BodyOp::Reduce { .. })
+                        && else_ops.is_empty()
+                    {
+                        if let (Some(acc), Some(delta)) = (p.acc, t_delta) {
+                            let aname = acc_vec_name(acc, acc_idx);
+                            let masked = call(
+                                &format!("avx.and_{}", elem.suffix),
+                                vec![delta, mask],
+                                *span,
+                            );
+                            out.push(Stmt::Set {
+                                name: aname.clone(),
+                                value: call(
+                                    &format!("avx.add_{}", elem.suffix),
+                                    vec![ident(&aname, *span), masked],
+                                    *span,
+                                ),
+                                span: *span,
+                            });
+                        }
+                        continue;
+                    }
+                    let mut names: Vec<&String> = t_cur.keys().chain(e_cur.keys()).collect();
+                    names.sort();
+                    names.dedup();
+                    for name in names {
+                        let fallback = || ident(&format!("__vec_{name}"), *span);
+                        let a = t_cur.get(name).cloned().unwrap_or_else(fallback);
+                        let b = e_cur.get(name).cloned().unwrap_or_else(fallback);
+                        let blend = call(
+                            &format!("avx.blendv_{}", elem.suffix),
+                            vec![b, a, mask.clone()],
+                            *span,
+                        );
+                        if in_branch {
+                            cur.insert(name.clone(), blend);
+                        } else {
+                            out.push(Stmt::Set {
+                                name: format!("__vec_{name}"),
+                                value: blend,
+                                span: *span,
+                            });
+                        }
+                    }
+                }
             }
-            _ => false,
         }
     }
 
-    /// Переписывание скалярного float-значения в векторное. Смещения
-    /// загрузок пересчитываются от той же индукционной переменной `ind`.
+    /// Векторное float-выражение. Смещения загрузок пересчитываются от той
+    /// же индукционной переменной `ind` плюс `shift` (для K аккумуляторов).
     fn vec_value(
         &mut self,
+        p: &LoopParser<'_>,
         e: &Expr,
-        elem: &Elem,
-        temps: &BTreeSet<String>,
-        aff: &BTreeMap<String, (i64, Option<Expr>)>,
-        scope: &BTreeMap<String, Ty>,
-        ind: &str,
+        cur: &BTreeMap<String, Expr>,
+        shift: i64,
         _span: Span,
     ) -> Expr {
+        let elem = &p.elem;
         match e {
-            Expr::Ident { name, span } if temps.contains(name) => {
+            Expr::Ident { name, span } if cur.contains_key(name) => cur[name].clone(),
+            Expr::Ident { name, span } if p.temps.contains(name) => {
                 ident(&format!("__vec_{name}"), *span)
             }
             Expr::Call { op, args, span } => {
@@ -581,8 +682,8 @@ impl VecFn {
                     return call(
                         &format!("{vop}_{}", elem.suffix),
                         vec![
-                            self.vec_value(&args[0], elem, temps, aff, scope, ind, *span),
-                            self.vec_value(&args[1], elem, temps, aff, scope, ind, *span),
+                            self.vec_value(p, &args[0], cur, shift, *span),
+                            self.vec_value(p, &args[1], cur, shift, *span),
                         ],
                         *span,
                     );
@@ -593,12 +694,12 @@ impl VecFn {
                     return self.hoist_bcast(c);
                 }
                 if op.starts_with("load.") {
-                    let (coef, res) = self.affine(&args[1], ind, aff, scope).unwrap_or((0, None));
+                    let (coef, res) = affine(&args[1], p.ind, &p.aff, p.scope).unwrap_or((0, None));
                     if coef == 0 {
                         // Инвариантная загрузка: один элемент на все ланки.
                         return self.hoist_bcast(e.clone());
                     }
-                    let off = vec_offset(ind, coef, res, elem, *span);
+                    let off = vec_offset(p.ind, coef, res, elem, shift, *span);
                     return call(
                         &format!("avx.load_{}", elem.suffix),
                         vec![args[0].clone(), off],
@@ -612,6 +713,47 @@ impl VecFn {
         }
     }
 
+    /// Векторная маска all-ones/0 из скалярного float-условия.
+    fn vec_mask(
+        &mut self,
+        p: &LoopParser<'_>,
+        e: &Expr,
+        cur: &BTreeMap<String, Expr>,
+        shift: i64,
+        all_ones: &Expr,
+    ) -> Expr {
+        let Expr::Call { op, args, span } = e else {
+            unreachable!()
+        };
+        if let Some(pred) = float_cmp_pred(op) {
+            let a = self.vec_value(p, &args[0], cur, shift, *span);
+            let b = self.vec_value(p, &args[1], cur, shift, *span);
+            return call(
+                &format!("avx.cmp_{pred}_{}", p.elem.suffix),
+                vec![a, b],
+                *span,
+            );
+        }
+        if op == "i64.and" || op == "i64.or" {
+            let a = self.vec_mask(p, &args[0], cur, shift, all_ones);
+            let b = self.vec_mask(p, &args[1], cur, shift, all_ones);
+            let vop = if op == "i64.and" { "and" } else { "or" };
+            return call(&format!("avx.{vop}_{}", p.elem.suffix), vec![a, b], *span);
+        }
+        // i64.eq c 0 / i64.eq 0 c — инверсия маски через xor с all-ones.
+        let inner = if matches!(&args[1], Expr::Int { value: 0, .. }) {
+            &args[0]
+        } else {
+            &args[1]
+        };
+        let m = self.vec_mask(p, inner, cur, shift, all_ones);
+        call(
+            &format!("avx.xor_{}", p.elem.suffix),
+            vec![m, all_ones.clone()],
+            *span,
+        )
+    }
+
     fn hoist_bcast(&mut self, scalar: Expr) -> Expr {
         if let Some((_, name)) = self.bcasts.iter().find(|(e, _)| same_expr(e, &scalar)) {
             return ident(name, scalar.span());
@@ -621,71 +763,428 @@ impl VecFn {
         self.bcasts.push((scalar, name.clone()));
         ident(&name, span)
     }
+}
 
-    /// Аффинное выражение: коэффициент при `ind` и инвариантный остаток.
+/// Аффинное выражение: коэффициент при `ind` и инвариантный остаток.
+fn affine(
+    e: &Expr,
+    ind: &str,
+    aff: &BTreeMap<String, (i64, Option<Expr>)>,
+    scope: &BTreeMap<String, Ty>,
+) -> Option<(i64, Option<Expr>)> {
+    match e {
+        Expr::Int { .. } => Some((0, Some(e.clone()))),
+        Expr::Ident { name, .. } => {
+            if name == ind {
+                return Some((1, None));
+            }
+            if let Some(a) = aff.get(name) {
+                return Some(a.clone());
+            }
+            if scope.get(name) == Some(&Ty::I64) {
+                return Some((0, Some(e.clone())));
+            }
+            None
+        }
+        Expr::Call { op, args, span } => match op.as_str() {
+            "i64.add" | "i64.sub" if args.len() == 2 => {
+                let (ca, ra) = affine(&args[0], ind, aff, scope)?;
+                let (cb, rb) = affine(&args[1], ind, aff, scope)?;
+                let c = if op == "i64.add" {
+                    ca.checked_add(cb)?
+                } else {
+                    ca.checked_sub(cb)?
+                };
+                Some((c, combine_res(ra, rb, op == "i64.add", *span)))
+            }
+            "i64.mul" if args.len() == 2 => {
+                let (ca, ra) = affine(&args[0], ind, aff, scope)?;
+                let (cb, rb) = affine(&args[1], ind, aff, scope)?;
+                if ca != 0 && cb != 0 {
+                    return None; // i²
+                }
+                if ca == 0 && cb == 0 {
+                    return Some((0, combine_res(ra, rb, true, *span)));
+                }
+                let (c, r, v) = if ca != 0 {
+                    let v = int_const(&args[1])?;
+                    (ca.checked_mul(v)?, ra, v)
+                } else {
+                    let v = int_const(&args[0])?;
+                    (cb.checked_mul(v)?, rb, v)
+                };
+                Some((c, r.map(|x| mul_by(&x, v, *span))))
+            }
+            "i64.shl" if args.len() == 2 => {
+                let k = int_const(&args[1])?;
+                if !(0..=62).contains(&k) {
+                    return None;
+                }
+                let (ca, ra) = affine(&args[0], ind, aff, scope)?;
+                let scale = 1_i64.checked_shl(k as u32)?;
+                Some((ca.checked_mul(scale)?, ra.map(|x| mul_by(&x, scale, *span))))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BranchPos {
+    Top,
+    Branch { depth: usize },
+}
+
+/// Парсер и валидатор тела одного цикла: собирает `BodyOp`, таблицу
+/// аффинных смещений, load/store для алиас-проверки и имя аккумулятора.
+struct LoopParser<'a> {
+    elem: &'a Elem,
+    ind: &'a str,
+    scope: &'a BTreeMap<String, Ty>,
+    acc: Option<&'a str>,
+    temps: BTreeSet<String>,
+    aff: BTreeMap<String, (i64, Option<Expr>)>,
+    loads: Vec<(String, i64, Option<Expr>)>,
+    store_offsets: BTreeMap<String, (i64, Option<Expr>)>,
+    found_reduce: Option<String>,
+}
+
+impl<'a> LoopParser<'a> {
+    fn new(
+        elem: &'a Elem,
+        ind: &'a str,
+        scope: &'a BTreeMap<String, Ty>,
+        acc: Option<&'a str>,
+    ) -> Self {
+        Self {
+            elem,
+            ind,
+            scope,
+            acc,
+            temps: BTreeSet::new(),
+            aff: BTreeMap::new(),
+            loads: Vec::new(),
+            store_offsets: BTreeMap::new(),
+            found_reduce: None,
+        }
+    }
+
+    fn parse_ops(&mut self, stmts: &[Stmt], pos: BranchPos) -> Option<Vec<BodyOp>> {
+        let mut out = Vec::with_capacity(stmts.len());
+        let mut modified: BTreeSet<String> = BTreeSet::new();
+        for s in stmts {
+            match s {
+                Stmt::Let {
+                    name,
+                    ty,
+                    value,
+                    span,
+                } if *ty == self.elem.scalar => {
+                    if Some(name.as_str()) == self.acc || !self.validate_value(value) {
+                        return None;
+                    }
+                    self.temps.insert(name.clone());
+                    if pos != BranchPos::Top && !modified.insert(name.clone()) {
+                        return None;
+                    }
+                    out.push(BodyOp::LetTemp {
+                        name: name.clone(),
+                        value: value.clone(),
+                        span: *span,
+                    });
+                }
+                Stmt::Let {
+                    name,
+                    ty: Ty::I64,
+                    value,
+                    ..
+                } if pos == BranchPos::Top => {
+                    let a = self.affine(value, &self.aff)?;
+                    self.aff.insert(name.clone(), a);
+                }
+                Stmt::Set { name, value, span } if self.temps.contains(name) => {
+                    if pos != BranchPos::Top && !modified.insert(name.clone()) {
+                        return None;
+                    }
+                    if !self.validate_value(value) {
+                        return None;
+                    }
+                    out.push(BodyOp::SetTemp {
+                        name: name.clone(),
+                        value: value.clone(),
+                        span: *span,
+                    });
+                }
+                Stmt::Set { name, value, span } if Some(name.as_str()) == self.acc => {
+                    if self.found_reduce.is_some()
+                        || matches!(pos, BranchPos::Branch { depth } if depth > 1)
+                    {
+                        return None;
+                    }
+                    let Expr::Call { op, args, .. } = value else {
+                        return None;
+                    };
+                    let prefix = if self.elem.scalar == Ty::F64 {
+                        "f64.add"
+                    } else {
+                        "f32.add"
+                    };
+                    if *op != prefix
+                        || args.len() != 2
+                        || !matches!(&args[0], Expr::Ident { name: n, .. } if n == name)
+                        || expr_mentions(&args[1], name)
+                        || !self.validate_value(&args[1])
+                    {
+                        return None;
+                    }
+                    self.found_reduce = Some(name.clone());
+                    out.push(BodyOp::Reduce {
+                        acc: name.clone(),
+                        value: args[1].clone(),
+                        span: *span,
+                    });
+                }
+                Stmt::Set { name, value, .. }
+                    if pos == BranchPos::Top && self.aff.contains_key(name) =>
+                {
+                    let a = self.affine(value, &self.aff)?;
+                    self.aff.insert(name.clone(), a);
+                }
+                Stmt::Expr(Expr::Call { op, args, span })
+                    if pos == BranchPos::Top
+                        && op.starts_with("store.")
+                        && elem_for_mem_op(op).map(|x| x.scalar) == Some(self.elem.scalar) =>
+                {
+                    if args.len() != 3 {
+                        return None;
+                    }
+                    let base = match &args[0] {
+                        Expr::Ident { name, .. } if self.scope.get(name) == Some(&Ty::Ptr) => {
+                            name.clone()
+                        }
+                        _ => return None,
+                    };
+                    let (coef, res) = self.affine(&args[1], &self.aff)?;
+                    if coef != self.elem.size || self.store_offsets.contains_key(&base) {
+                        return None;
+                    }
+                    if !self.validate_value(&args[2]) {
+                        return None;
+                    }
+                    self.store_offsets.insert(base, (coef, res.clone()));
+                    out.push(BodyOp::Store {
+                        base: args[0].clone(),
+                        res,
+                        value: args[2].clone(),
+                        span: *span,
+                    });
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    span,
+                } => {
+                    if !self.validate_mask(cond) {
+                        return None;
+                    }
+                    let depth = match pos {
+                        BranchPos::Top => 1,
+                        BranchPos::Branch { depth } => depth + 1,
+                    };
+                    let next = BranchPos::Branch { depth };
+                    let t_len = then_body.len();
+                    let e_len = else_body.as_ref().map_or(0, |b| b.len());
+                    let then_ops = self.parse_ops(then_body, next)?;
+                    let else_ops = match else_body {
+                        Some(b) => self.parse_ops(b, next)?,
+                        None => Vec::new(),
+                    };
+                    if else_ops.iter().any(|o| matches!(o, BodyOp::Reduce { .. }))
+                        || then_ops
+                            .iter()
+                            .filter(|o| matches!(o, BodyOp::Reduce { .. }))
+                            .count()
+                            > 1
+                    {
+                        return None;
+                    }
+                    if let Some(BodyOp::Reduce { .. }) = then_ops.first() {
+                        if t_len != 1 || e_len != 0 || depth != 1 {
+                            return None;
+                        }
+                    }
+                    out.push(BodyOp::IfMask {
+                        cond: cond.clone(),
+                        then_ops,
+                        else_ops,
+                        span: *span,
+                    });
+                }
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    fn validate_value(&mut self, e: &Expr) -> bool {
+        match e {
+            Expr::Float { .. } => self.elem.scalar == Ty::F64,
+            Expr::Ident { name, .. } => {
+                Some(name.as_str()) != self.acc
+                    && (self.temps.contains(name)
+                        || self.scope.get(name) == Some(&self.elem.scalar))
+            }
+            Expr::Call { op, args, .. } => {
+                if vec_arith_op(op).is_some() {
+                    return args.len() == 2
+                        && self.validate_value(&args[0])
+                        && self.validate_value(&args[1]);
+                }
+                if conv_result_ty(op) == Some(self.elem.scalar) {
+                    return args.len() == 1 && conv_arg_ok(op, &args[0], self.scope, self.ind);
+                }
+                if op.starts_with("load.")
+                    && elem_for_mem_op(op).map(|x| x.scalar) == Some(self.elem.scalar)
+                    && args.len() == 2
+                {
+                    let base = match &args[0] {
+                        Expr::Ident { name, .. } if self.scope.get(name) == Some(&Ty::Ptr) => {
+                            name.clone()
+                        }
+                        _ => return false,
+                    };
+                    let Some((coef, res)) = self.affine(&args[1], &self.aff) else {
+                        return false;
+                    };
+                    let off_ok = match coef {
+                        0 => res.is_some(),
+                        c if c == self.elem.size => true,
+                        _ => false,
+                    };
+                    if !off_ok {
+                        return false;
+                    }
+                    self.loads.push((base, coef, res));
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn validate_mask(&mut self, e: &Expr) -> bool {
+        let Expr::Call { op, args, .. } = e else {
+            return false;
+        };
+        if float_cmp_pred(op).is_some() && args.len() == 2 {
+            let ty_ok = (op.starts_with("f64.") && self.elem.scalar == Ty::F64)
+                || (op.starts_with("f32.") && self.elem.scalar == Ty::F32);
+            return ty_ok && self.validate_value(&args[0]) && self.validate_value(&args[1]);
+        }
+        if (op == "i64.and" || op == "i64.or") && args.len() == 2 {
+            return self.validate_mask(&args[0]) && self.validate_mask(&args[1]);
+        }
+        if op == "i64.eq" && args.len() == 2 {
+            if matches!(&args[1], Expr::Int { value: 0, .. }) {
+                return self.validate_mask(&args[0]);
+            }
+            if matches!(&args[0], Expr::Int { value: 0, .. }) {
+                return self.validate_mask(&args[1]);
+            }
+        }
+        false
+    }
+
     fn affine(
         &self,
         e: &Expr,
-        ind: &str,
         aff: &BTreeMap<String, (i64, Option<Expr>)>,
-        scope: &BTreeMap<String, Ty>,
     ) -> Option<(i64, Option<Expr>)> {
-        match e {
-            Expr::Int { .. } => Some((0, Some(e.clone()))),
-            Expr::Ident { name, .. } => {
-                if name == ind {
-                    return Some((1, None));
-                }
-                if let Some(a) = aff.get(name) {
-                    return Some(a.clone());
-                }
-                if scope.get(name) == Some(&Ty::I64) {
-                    return Some((0, Some(e.clone())));
-                }
-                None
+        affine(e, self.ind, aff, self.scope)
+    }
+}
+
+/// Внешние float-переменные, которым присваивают в теле цикла.
+fn find_acc_sets(
+    body: &[Stmt],
+    scope: &BTreeMap<String, Ty>,
+    elem: &Elem,
+    ind: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in body {
+        match s {
+            Stmt::Set { name, .. }
+                if name != ind && scope.get(name) == Some(&elem.scalar) && !out.contains(name) =>
+            {
+                out.push(name.clone());
             }
-            Expr::Call { op, args, span } => match op.as_str() {
-                "i64.add" | "i64.sub" if args.len() == 2 => {
-                    let (ca, ra) = self.affine(&args[0], ind, aff, scope)?;
-                    let (cb, rb) = self.affine(&args[1], ind, aff, scope)?;
-                    let c = if op == "i64.add" {
-                        ca.checked_add(cb)?
-                    } else {
-                        ca.checked_sub(cb)?
-                    };
-                    Some((c, combine_res(ra, rb, op == "i64.add", *span)))
-                }
-                "i64.mul" if args.len() == 2 => {
-                    let (ca, ra) = self.affine(&args[0], ind, aff, scope)?;
-                    let (cb, rb) = self.affine(&args[1], ind, aff, scope)?;
-                    if ca != 0 && cb != 0 {
-                        return None; // i²
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                for n in find_acc_sets(then_body, scope, elem, ind)
+                    .into_iter()
+                    .chain(
+                        else_body
+                            .as_deref()
+                            .into_iter()
+                            .flat_map(|b| find_acc_sets(b, scope, elem, ind)),
+                    )
+                {
+                    if !out.contains(&n) {
+                        out.push(n);
                     }
-                    if ca == 0 && cb == 0 {
-                        return Some((0, combine_res(ra, rb, true, *span)));
-                    }
-                    let (c, r, v) = if ca != 0 {
-                        let v = int_const(&args[1])?;
-                        (ca.checked_mul(v)?, ra, v)
-                    } else {
-                        let v = int_const(&args[0])?;
-                        (cb.checked_mul(v)?, rb, v)
-                    };
-                    Some((c, r.map(|x| mul_by(&x, v, *span))))
                 }
-                "i64.shl" if args.len() == 2 => {
-                    let k = int_const(&args[1])?;
-                    if !(0..=62).contains(&k) {
-                        return None;
-                    }
-                    let (ca, ra) = self.affine(&args[0], ind, aff, scope)?;
-                    let scale = 1_i64.checked_shl(k as u32)?;
-                    Some((ca.checked_mul(scale)?, ra.map(|x| mul_by(&x, scale, *span))))
-                }
-                _ => None,
-            },
-            _ => None,
+            }
+            _ => {}
         }
+    }
+    out
+}
+
+fn ops_have_if(ops: &[BodyOp]) -> bool {
+    ops.iter().any(|o| matches!(o, BodyOp::IfMask { .. }))
+}
+
+fn acc_vec_name(acc: &str, idx: i64) -> String {
+    if REDUCE_ACCS == 1 {
+        format!("__vec_acc_{acc}")
+    } else {
+        format!("__vec_acc_{acc}_{idx}")
+    }
+}
+
+/// Сбалансированное дерево сложений аккумуляторов одним выражением (без
+/// промежуточных `let`, которые удерживали бы YMM-регистры в pinned).
+fn tree_sum(names: &[String], sfx: &str, span: Span) -> Expr {
+    if names.len() == 1 {
+        return ident(&names[0], span);
+    }
+    let mid = names.len() / 2;
+    call(
+        &format!("avx.add_{sfx}"),
+        vec![
+            tree_sum(&names[..mid], sfx, span),
+            tree_sum(&names[mid..], sfx, span),
+        ],
+        span,
+    )
+}
+
+fn float_zero(span: Span) -> Expr {
+    Expr::Float { value: 0.0, span }
+}
+
+fn expr_mentions(e: &Expr, name: &str) -> bool {
+    match e {
+        Expr::Ident { name: n, .. } => n == name,
+        Expr::Call { args, .. } => args.iter().any(|a| expr_mentions(a, name)),
+        Expr::Int { .. } | Expr::Float { .. } | Expr::Str { .. } => false,
     }
 }
 
@@ -820,15 +1319,29 @@ fn mul_by(e: &Expr, v: i64, span: Span) -> Expr {
     call("i64.mul", vec![e.clone(), int_lit(v, span)], span)
 }
 
-/// Векторное смещение: `ind * size + остаток` (коэф. при ind равен size).
-fn vec_offset(ind: &str, _coef: i64, res: Option<Expr>, elem: &Elem, span: Span) -> Expr {
+/// Векторное смещение: `ind * size + остаток + shift` (для k-го аккумулятора).
+fn vec_offset(
+    ind: &str,
+    _coef: i64,
+    res: Option<Expr>,
+    elem: &Elem,
+    shift: i64,
+    span: Span,
+) -> Expr {
     let base = call(
         "i64.mul",
         vec![ident(ind, span), int_lit(elem.size, span)],
         span,
     );
-    match res {
-        Some(r) => call("i64.add", vec![base, r], span),
-        None => base,
-    }
+    let total = match (res, shift) {
+        (None, 0) => base,
+        (Some(r), 0) => call("i64.add", vec![base, r], span),
+        (None, s) => call("i64.add", vec![base, int_lit(s, span)], span),
+        (Some(r), s) => call(
+            "i64.add",
+            vec![base, call("i64.add", vec![r, int_lit(s, span)], span)],
+            span,
+        ),
+    };
+    total
 }

@@ -45,6 +45,12 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         // ---- скалярная плавающая точка (SSE2 / AVX 1.0) ----
         "f64.add" | "f64.sub" | "f64.mul" | "f64.div" => sig(&[Ty::F64, Ty::F64], Ty::F64),
         "f32.add" | "f32.sub" | "f32.mul" | "f32.div" => sig(&[Ty::F32, Ty::F32], Ty::F32),
+        "f64.eq" | "f64.ne" | "f64.lt" | "f64.le" | "f64.gt" | "f64.ge" => {
+            sig(&[Ty::F64, Ty::F64], Ty::I64)
+        }
+        "f32.eq" | "f32.ne" | "f32.lt" | "f32.le" | "f32.gt" | "f32.ge" => {
+            sig(&[Ty::F32, Ty::F32], Ty::I64)
+        }
 
         // ---- конверсии ----
         "i64.to_f64" => sig(&[Ty::I64], Ty::F64),
@@ -90,6 +96,18 @@ pub fn builtin_sig(op: &str) -> Option<Sig> {
         "avx.blendv_ps" => sig(&[Ty::Vec8f, Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
         "avx.cmp_gt_ps" | "avx.min_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
         "avx.cmp_lt_pd" | "avx.and_pd" => sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+        "avx.blendv_pd" => sig(&[Ty::Vec4d, Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+        "avx.max_pd" | "avx.min_pd" | "avx.cmp_gt_pd" => sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+        "avx.or_ps" | "avx.xor_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+        "avx.or_pd" | "avx.xor_pd" => sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+        "avx.cmp_eq_ps" | "avx.cmp_ne_ps" | "avx.cmp_le_ps" | "avx.cmp_ge_ps" => {
+            sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f)
+        }
+        "avx.cmp_eq_pd" | "avx.cmp_ne_pd" | "avx.cmp_le_pd" | "avx.cmp_ge_pd" => {
+            sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d)
+        }
+        "avx.all_ones_ps" => sig(&[], Ty::Vec8f),
+        "avx.all_ones_pd" => sig(&[], Ty::Vec4d),
         "avx.movemask_pd" => sig(&[Ty::Vec4d], Ty::I64),
         // vec4d — 256-бит f64 в YMM (AVX 1.0)
         "avx.add_pd" | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" => {

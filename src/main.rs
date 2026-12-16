@@ -20,6 +20,7 @@ struct Options {
     verbose: bool,
     bounds_check: bool,
     no_vec: bool,
+    vec_reduce: bool,
 }
 
 fn usage() -> ! {
@@ -33,6 +34,8 @@ fn usage() -> ! {
          --bounds-check  проверять границы всех обращений к памяти: переполнение буфера\n                  \
                          даёт PANIC в stderr и код 101 вместо тихой порчи данных\n  \
          --no-vec        отключить авто­векторизацию элемент-wise циклов f64/f32\n  \
+         --vec-reduce    разрешить реассоциацию сумм f64/f32 в редукциях (AVX);\n                  \
+                         меняет порядок округления float (при --no-vec/--bounds-check игнорируется)\n  \
          -h              эта справка"
     );
     std::process::exit(2)
@@ -46,6 +49,7 @@ fn parse_args() -> Options {
     let mut verbose = false;
     let mut bounds_check = false;
     let mut no_vec = false;
+    let mut vec_reduce = false;
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -54,6 +58,7 @@ fn parse_args() -> Options {
             "-v" | "--verbose" => verbose = true,
             "--bounds-check" => bounds_check = true,
             "--no-vec" => no_vec = true,
+            "--vec-reduce" => vec_reduce = true,
             "-o" | "--output" => {
                 let Some(p) = args.next() else {
                     eprintln!("ошибка: после `-o` требуется путь");
@@ -87,6 +92,7 @@ fn parse_args() -> Options {
         verbose,
         bounds_check,
         no_vec,
+        vec_reduce,
     }
 }
 
@@ -156,9 +162,21 @@ fn run() -> Result<(), String> {
         prog
     } else {
         if opts.verbose {
-            println!("[5/7] авто­векторизация элемент-wise циклов");
+            println!(
+                "[5/7] авто­векторизация элемент-wise циклов{}",
+                if opts.vec_reduce {
+                    " и редукций сумм"
+                } else {
+                    ""
+                }
+            );
         }
-        vectorize::run(prog)
+        vectorize::run(
+            prog,
+            vectorize::Options {
+                vec_reduce: opts.vec_reduce,
+            },
+        )
     };
 
     if opts.verbose {
