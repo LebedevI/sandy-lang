@@ -19,6 +19,7 @@ struct Options {
     asm_only: bool,
     verbose: bool,
     bounds_check: bool,
+    no_inline: bool,
     no_vec: bool,
     vec_reduce: bool,
 }
@@ -33,6 +34,8 @@ fn usage() -> ! {
          -v              подробный вывод по этапам\n  \
          --bounds-check  проверять границы всех обращений к памяти: переполнение буфера\n                  \
                          даёт PANIC в stderr и код 101 вместо тихой порчи данных\n  \
+         --no-inline     отключить автоинлайнинг малых функций (явные `inline fn`\n                  \
+                         встраиваются как раньше)\n  \
          --no-vec        отключить авто­векторизацию элемент-wise циклов f64/f32\n  \
          --vec-reduce    разрешить реассоциацию сумм f64/f32 в редукциях (AVX);\n                  \
                          меняет порядок округления float (при --no-vec/--bounds-check игнорируется)\n  \
@@ -48,6 +51,7 @@ fn parse_args() -> Options {
     let mut asm_only = false;
     let mut verbose = false;
     let mut bounds_check = false;
+    let mut no_inline = false;
     let mut no_vec = false;
     let mut vec_reduce = false;
 
@@ -57,6 +61,7 @@ fn parse_args() -> Options {
             "-S" | "--asm-only" => asm_only = true,
             "-v" | "--verbose" => verbose = true,
             "--bounds-check" => bounds_check = true,
+            "--no-inline" => no_inline = true,
             "--no-vec" => no_vec = true,
             "--vec-reduce" => vec_reduce = true,
             "-o" | "--output" => {
@@ -91,6 +96,7 @@ fn parse_args() -> Options {
         asm_only,
         verbose,
         bounds_check,
+        no_inline,
         no_vec,
         vec_reduce,
     }
@@ -152,9 +158,17 @@ fn run() -> Result<(), String> {
     }
 
     if opts.verbose {
-        println!("[4/7] встраивание `inline fn`");
+        println!("[4/7] встраивание функций (inline fn + автоинлайнинг)");
     }
-    let prog = inline::run(prog);
+    let (prog, inlined) = inline::run(
+        prog,
+        inline::Options {
+            auto_inline: !opts.no_inline,
+        },
+    );
+    if opts.verbose {
+        println!("        встроено вызовов: {inlined}");
+    }
 
     // С --bounds-check пропуск отключён: векторные интринсики не проходят
     // проверку границ, ослаблять её нельзя.

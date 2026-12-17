@@ -170,12 +170,37 @@ fn collatz_odd_branch_has_no_copies() {
 "#;
     let d = compile("s30_collatz", src, &[]);
     let ins = ins_lines(&d);
-    let start = ins.iter().position(|l| l.starts_with("lbl_else")).unwrap();
-    let end = ins.iter().position(|l| l.starts_with("lbl_endif")).unwrap();
+    // Этап 33: ромб `(set n ...) / (else (set n ...))` с чистыми целыми
+    // ветвями считается без переходов через `cmov`. Нечётная ветвь
+    // по-прежнему `3n+1` одной `lea` (см. Этап 30), без лишних копий.
+    let pos = ins
+        .iter()
+        .position(|l| {
+            l.contains("cmovnz")
+                || l.contains("cmovz ")
+                || l.contains("cmovc ")
+                || l.contains("cmovnc ")
+        })
+        .unwrap();
+    let lea = ins
+        .iter()
+        .position(|l| l.contains("lea") && l.contains("+1]"))
+        .unwrap();
     assert!(
-        ins[start..end].iter().all(|l| !l.contains("mov")),
-        "копии в нечётной ветке:\n{}",
-        ins[start..end].join("\n")
+        lea < pos,
+        "3n+1 не lea перед cmovnz:\n{}",
+        ins[lea..pos + 1].join("\n")
+    );
+    assert!(
+        ins[lea..pos]
+            .iter()
+            .all(|l| !l.trim_start().starts_with('j')),
+        "переходы в ромбе:\n{}",
+        ins[lea..pos].join("\n")
+    );
+    assert!(
+        !ins.iter().any(|l| l.starts_with("lbl_else")),
+        "ромб не должен давать меток ветвлений"
     );
     let (code, out, err) = run(&d);
     assert_eq!(code, 0, "stderr: {err}");

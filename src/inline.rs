@@ -1,7 +1,15 @@
-//! Встраивание `(inline fn ...)` на уровне AST.
+//! Встраивание функций на уровне AST.
 //!
-//! Проход выполняется после `sema::check` и перед `codegen::generate`.
-//! Каждый вызов `(call f a1 ... an)` для inline-функции `f` заменяется на
+//! Два режима:
+//! 1. Явные `(inline fn ...)` — встраиваются всегда (правила проверяет sema).
+//! 2. Автоинлайнинг малых функций (Этап 33) — по умолчанию включён,
+//!    отключается флагом `--no-inline`. Кандидаты: не рекурсивные функции
+//!    без `thread.spawn`, с одним `ret` в конце тела, размером тела не более
+//!    `MAX_INLINE_STMTS` операторов; рост тела вызывающей функции ограничен
+//!    бюджетом `INLINE_GROWTH_NUM ×` от исходного размера.
+//!
+//! Проход выполняется после `sema::check` и перед `vectorize`/`codegen`.
+//! Каждый вызов `(call f a1 ... an)` встраиваемой функции `f` заменяется на
 //! последовательность операторов:
 //!
 //! ```text
@@ -11,7 +19,7 @@
 //! ```
 //!
 //! а само выражение вызова — на `__inl_<id>_ret`. Отдельного кода для
-//! inline-функции не генерируется: тело живёт в кадре вызывающего, поэтому
+//! встроенной функции не генерируется: тело живёт в кадре вызывающего, поэтому
 //! исчезают `call`/`ret`, пролог/эпилог и сохранение регистров, а аллокатор
 //! кодогенератора может промотировать встраиваемые переменные в регистры.
 //!
@@ -19,51 +27,151 @@
 //! `__inl_<id>_`, где `id` уникален для каждого места вызова, — так два
 //! вызова одной и той же функции в одном теле не конфликтуют (затенение в
 //! языке запрещено). Префикс `__inl_` зарезервирован (проверяется в sema).
+//! Счётчик `id` монотонен на всём прогоне (включая все проходы обеих фаз),
+//! чтобы раскрытия из поздних проходов не пересекались с именами ранних.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Expr, FnDef, Program, Span, Stmt, Ty};
 
+/// Максимальный размер тела автовстраиваемой функции (число операторов AST).
+const MAX_INLINE_STMTS: usize = 20;
+
+/// Рост тела вызывающей функции при автоинлайнинге не более чем
+/// INLINE_GROWTH_NUM × от исходного размера (бюджет пополнения не учитывает
+/// вложенные раскрытия, поэтому фактический рост всегда меньше предела).
+const INLINE_GROWTH_NUM: isize = 2;
+
+pub struct Options {
+    /// Автоинлайнинг малых функций (по умолчанию включён; `--no-inline`).
+    pub auto_inline: bool,
+}
+
 struct Inliner {
+    /// Явные `inline fn`: встраиваются всегда, затем удаляются из программы.
     inline: BTreeMap<String, FnDef>,
+    /// Кандидаты автоинлайнинга на текущий проход.
+    auto: BTreeMap<String, FnDef>,
+    /// Имена функций, реально раскрытых автоинлайнером (для удаления тел,
+    /// у которых не осталось вызовов).
+    auto_expanded: BTreeSet<String>,
+    /// Остаток бюджета роста (в операторах) по вызывающим функциям.
+    auto_remaining: BTreeMap<String, isize>,
+    /// Имя функции, чьё тело сейчас переписывается.
+    cur_fn: String,
     counter: usize,
     changed: bool,
 }
 
-pub fn run(mut prog: Program) -> Program {
+/// Возвращает программу и число раскрытых вызовов (для `-v`).
+pub fn run(mut prog: Program, opts: Options) -> (Program, usize) {
+    let mut counter = 0;
+    let mut expanded = 0;
+
+    // Фаза 1: явные `inline fn`.
     let inline: BTreeMap<String, FnDef> = prog
         .fns
         .iter()
         .filter(|f| f.inline)
         .map(|f| (f.name.clone(), f.clone()))
         .collect();
-    if inline.is_empty() {
-        return prog;
+    if !inline.is_empty() {
+        let n_explicit = inline.len();
+        let mut inl = Inliner {
+            inline,
+            auto: BTreeMap::new(),
+            auto_expanded: BTreeSet::new(),
+            auto_remaining: BTreeMap::new(),
+            cur_fn: String::new(),
+            counter,
+            changed: false,
+        };
+        // Вложенные inline-вызовы раскрываются за несколько проходов;
+        // рекурсия запрещена sema, поэтому число проходов ограничено
+        // числом inline-функций.
+        let max_passes = n_explicit + 2;
+        for _ in 0..max_passes {
+            inl.changed = false;
+            for f in prog.fns.iter_mut() {
+                inl.cur_fn = f.name.clone();
+                let body = std::mem::take(&mut f.body);
+                f.body = inl.rewrite_block(body);
+            }
+            if !inl.changed {
+                break;
+            }
+        }
+        expanded += inl.counter;
+        counter = inl.counter;
+        prog.fns.retain(|f| !f.inline);
     }
 
-    let mut inl = Inliner {
-        inline,
-        counter: 0,
-        changed: false,
-    };
-
-    // Вложенные inline-вызовы (inline-функция вызывает другую inline-функцию)
-    // раскрываются за несколько проходов; рекурсия запрещена sema, поэтому
-    // число проходов ограничено числом inline-функций.
-    let max_passes = prog.fns.iter().filter(|f| f.inline).count() + 2;
-    for _ in 0..max_passes {
-        inl.changed = false;
-        for f in prog.fns.iter_mut() {
-            let body = std::mem::take(&mut f.body);
-            f.body = inl.rewrite_block(body);
-        }
-        if !inl.changed {
-            break;
-        }
+    if !opts.auto_inline || prog.fns.len() < 2 {
+        return (prog, expanded);
     }
 
-    prog.fns.retain(|f| !f.inline);
-    prog
+    // Фаза 2: автоинлайнинг малых функций. Вложенные вызовы раскрываются
+    // за несколько проходов с общим бюджетом роста; граф кандидатов ацикличен,
+    // поэтому число необходимых проходов ограничено их количеством.
+    let spawned = collect_spawned(&prog);
+    // Бюджет роста на функцию: INLINE_GROWTH_NUM × исходный размер тела.
+    let auto_remaining: BTreeMap<String, isize> = prog
+        .fns
+        .iter()
+        .map(|f| {
+            (
+                f.name.clone(),
+                INLINE_GROWTH_NUM * stmt_cost(&f.body) as isize,
+            )
+        })
+        .collect();
+    let all: BTreeMap<String, FnDef> = prog
+        .fns
+        .iter()
+        .map(|f| (f.name.clone(), f.clone()))
+        .collect();
+    let auto: BTreeMap<String, FnDef> = prog
+        .fns
+        .iter()
+        .filter(|f| f.name != "_start" && !spawned.contains(&f.name))
+        .filter(|f| auto_ok(f, &all))
+        .map(|f| (f.name.clone(), f.clone()))
+        .collect();
+    let mut auto_expanded: BTreeSet<String> = BTreeSet::new();
+    if !auto.is_empty() {
+        let before = counter;
+        let mut inl = Inliner {
+            inline: BTreeMap::new(),
+            auto,
+            auto_expanded: BTreeSet::new(),
+            auto_remaining,
+            cur_fn: String::new(),
+            counter,
+            changed: false,
+        };
+        let max_passes = inl.auto.len() + 2;
+        for _ in 0..max_passes {
+            inl.changed = false;
+            for f in prog.fns.iter_mut() {
+                inl.cur_fn = f.name.clone();
+                let body = std::mem::take(&mut f.body);
+                f.body = inl.rewrite_block(body);
+            }
+            if !inl.changed {
+                break;
+            }
+        }
+        counter = inl.counter;
+        auto_expanded = inl.auto_expanded;
+        expanded += counter - before; // раскрытия фазы 2
+    }
+
+    // Удаляем тела автоинлайннутых функций, у которых не осталось вызовов.
+    let called = collect_all_callees(&prog);
+    prog.fns
+        .retain(|f| !auto_expanded.contains(&f.name) || called.contains(&f.name));
+
+    (prog, expanded)
 }
 
 impl Inliner {
@@ -132,29 +240,32 @@ impl Inliner {
                 vec![Stmt::While { cond, body, span }]
             }
             Stmt::Expr(e) => {
-                // Вызов inline-функции в позиции оператора: результат не нужен.
+                // Вызов встраиваемой функции в позиции оператора: результат
+                // не нужен.
                 if let Expr::Call { op, args, span } = &e {
                     let fname = match (op.as_str(), args.first()) {
                         ("call", Some(Expr::Ident { name, .. }))
-                            if self.inline.contains_key(name) =>
+                            if self.inline.contains_key(name) || self.auto.contains_key(name) =>
                         {
                             Some(name.clone())
                         }
                         _ => None,
                     };
                     if let Some(fname) = fname {
-                        let span = *span;
-                        let mut pre = Vec::new();
-                        let mut new_args = Vec::new();
-                        for a in args.iter().skip(1) {
-                            let (p, a2) = self.rewrite_expr(a.clone());
-                            pre.extend(p);
-                            new_args.push(a2);
+                        if let Some(f) = self.callee_stmt(&fname) {
+                            let span = *span;
+                            let mut pre = Vec::new();
+                            let mut new_args = Vec::new();
+                            for a in args.iter().skip(1) {
+                                let (p, a2) = self.rewrite_expr(a.clone());
+                                pre.extend(p);
+                                new_args.push(a2);
+                            }
+                            let (stmts, _) = self.expand(&f, new_args, span);
+                            pre.extend(stmts);
+                            self.changed = true;
+                            return pre;
                         }
-                        let (stmts, _) = self.expand(&fname, new_args, span);
-                        pre.extend(stmts);
-                        self.changed = true;
-                        return pre;
                     }
                 }
                 let (mut pre, e) = self.rewrite_expr(e);
@@ -165,32 +276,42 @@ impl Inliner {
     }
 
     /// Возвращает операторы, которые нужно выполнить до содержащего выражения,
-    /// и само выражение с заменёнными inline-вызовами.
+    /// и само выражение с заменёнными встраиваемыми вызовами.
     fn rewrite_expr(&mut self, e: Expr) -> (Vec<Stmt>, Expr) {
         match e {
             Expr::Call { op, args, span } => {
                 if op == "call" {
                     let fname = match args.first() {
                         Some(Expr::Ident { name, .. })
-                            if self.inline.get(name).is_some_and(|f| f.ret != Ty::Void) =>
+                            if self.inline.get(name).is_some_and(|f| f.ret != Ty::Void)
+                                || (self
+                                    .auto
+                                    .get(name)
+                                    .is_some_and(|f| matches!(f.ret, Ty::I64 | Ty::U64))
+                                    && args.iter().skip(1).all(|a| {
+                                        matches!(a, Expr::Ident { .. } | Expr::Int { .. })
+                                    })) =>
                         {
                             Some(name.clone())
                         }
                         _ => None,
                     };
                     if let Some(fname) = fname {
-                        let mut pre = Vec::new();
-                        let mut new_args = Vec::new();
-                        for a in args.into_iter().skip(1) {
-                            let (p, a2) = self.rewrite_expr(a);
-                            pre.extend(p);
-                            new_args.push(a2);
+                        if let Some(f) = self.callee_expr(&fname) {
+                            let mut pre = Vec::new();
+                            let mut new_args = Vec::new();
+                            for a in args.into_iter().skip(1) {
+                                let (p, a2) = self.rewrite_expr(a);
+                                pre.extend(p);
+                                new_args.push(a2);
+                            }
+                            let (stmts, val) = self.expand(&f, new_args, span);
+                            pre.extend(stmts);
+                            self.changed = true;
+                            let val =
+                                val.expect("inline fn с не-void типом обязана вернуть значение");
+                            return (pre, val);
                         }
-                        let (stmts, val) = self.expand(&fname, new_args, span);
-                        pre.extend(stmts);
-                        self.changed = true;
-                        let val = val.expect("inline fn с не-void типом обязана вернуть значение");
-                        return (pre, val);
                     }
                 }
 
@@ -220,14 +341,38 @@ impl Inliner {
         }
     }
 
-    /// Разворачивает один вызов inline-функции в операторы.
+    /// Кого можно встроить в позиции оператора: явный `inline fn` (всегда)
+    /// или авто-кандидат, если у вызывающей функции хватает бюджета роста.
+    fn callee_stmt(&self, name: &str) -> Option<FnDef> {
+        if let Some(f) = self.inline.get(name) {
+            return Some(f.clone());
+        }
+        let f = self.auto.get(name)?;
+        let cost = stmt_cost(&f.body) as isize + f.params.len() as isize;
+        let left = self.auto_remaining.get(&self.cur_fn).copied().unwrap_or(0);
+        (left >= cost).then(|| f.clone())
+    }
+
+    /// Кого можно встроить в позиции выражения: не-void функция.
+    fn callee_expr(&self, name: &str) -> Option<FnDef> {
+        let f = self.callee_stmt(name)?;
+        (f.ret != Ty::Void).then_some(f)
+    }
+
+    /// Разворачивает один вызов встраиваемой функции в операторы.
     /// Возвращает выражение-результат (`None` для `void`).
-    fn expand(&mut self, fname: &str, args: Vec<Expr>, span: Span) -> (Vec<Stmt>, Option<Expr>) {
-        let f = self
-            .inline
-            .get(fname)
-            .expect("inline-функция должна быть в таблице")
-            .clone();
+    fn expand(&mut self, f: &FnDef, args: Vec<Expr>, span: Span) -> (Vec<Stmt>, Option<Expr>) {
+        // Тратим бюджет роста только на автоинлайнинг (явные `inline fn`
+        // встраиваются безусловно). Оценка вставки: тело + let'ы под
+        // параметры; вычитаем 1 за убранный оператор вызова.
+        if !self.inline.contains_key(&f.name) {
+            let cost = stmt_cost(&f.body) as isize + f.params.len() as isize - 1;
+            if let Some(left) = self.auto_remaining.get_mut(&self.cur_fn) {
+                *left -= cost.max(0);
+            }
+            self.auto_expanded.insert(f.name.clone());
+        }
+        let f = f.clone();
         let id = self.counter;
         self.counter += 1;
         let pfx = format!("__inl_{id}_");
@@ -367,4 +512,203 @@ fn rename_expr(e: &mut Expr, map: &BTreeMap<String, String>) {
         }
         _ => {}
     }
+}
+
+// ---------- кандидаты автоинлайнинга ----------
+
+/// Число операторов в теле (включая вложенные блоки `if`/`while`).
+fn stmt_cost(body: &[Stmt]) -> usize {
+    body.iter()
+        .map(|s| match s {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => 1 + stmt_cost(then_body) + else_body.as_deref().map_or(0, stmt_cost),
+            Stmt::While { body, .. } => 1 + stmt_cost(body),
+            _ => 1,
+        })
+        .sum()
+}
+
+/// Пригодна ли функция к автоинлайнингу: маленькая, один `ret` — последним
+/// оператором (как у `inline fn`), без `thread.spawn`, не рекурсивна
+/// (в том числе косвенно), сигнатура целочисленная (i64/u64 — параметры и
+/// тип возврата: `void` или целый). Последнее ограничение держит давление
+/// на пул скретч-регистров кодогенератора: встраивание ptr-/float-функций
+/// в большие выражения исчерпывает пул (проверено на raytracer/http_server).
+fn auto_ok(f: &FnDef, all: &BTreeMap<String, FnDef>) -> bool {
+    if stmt_cost(&f.body) > MAX_INLINE_STMTS {
+        return false;
+    }
+    let int_only = |t: Ty| matches!(t, Ty::I64 | Ty::U64);
+    if !f.params.iter().all(|p| int_only(p.ty)) || !(f.ret == Ty::Void || int_only(f.ret)) {
+        return false;
+    }
+    let mut rets = Vec::new();
+    collect_rets(&f.body, &mut rets);
+    let last_is_ret = matches!(f.body.last(), Some(Stmt::Ret { .. }));
+    if rets.len() > 1 || (!rets.is_empty() && !last_is_ret) {
+        return false;
+    }
+    let mut callees = Vec::new();
+    collect_callees_stmts(&f.body, &mut callees);
+    if callees.iter().any(|c| c == "thread.spawn") {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    seen.insert(f.name.clone());
+    !reaches(&f.name, &f.name, all, &mut seen)
+}
+
+fn collect_rets(body: &[Stmt], out: &mut Vec<Span>) {
+    for s in body {
+        match s {
+            Stmt::Ret { span, .. } => out.push(*span),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_rets(then_body, out);
+                if let Some(e) = else_body {
+                    collect_rets(e, out);
+                }
+            }
+            Stmt::While { body, .. } => collect_rets(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_callees_expr(e: &Expr, out: &mut Vec<String>) {
+    if let Expr::Call { op, args, .. } = e {
+        if op == "call" {
+            if let Some(Expr::Ident { name, .. }) = args.first() {
+                out.push(name.clone());
+            }
+        }
+        for a in args {
+            collect_callees_expr(a, out);
+        }
+    }
+}
+
+fn collect_callees_stmts(body: &[Stmt], out: &mut Vec<String>) {
+    for s in body {
+        match s {
+            Stmt::Let { value, .. } | Stmt::Set { value, .. } => collect_callees_expr(value, out),
+            Stmt::Ret { value, .. } => {
+                if let Some(v) = value {
+                    collect_callees_expr(v, out);
+                }
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_callees_expr(cond, out);
+                collect_callees_stmts(then_body, out);
+                if let Some(e) = else_body {
+                    collect_callees_stmts(e, out);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_callees_expr(cond, out);
+                collect_callees_stmts(body, out);
+            }
+            Stmt::Expr(e) => collect_callees_expr(e, out),
+        }
+    }
+}
+
+/// Достижима ли `start` из `node` по графу вызовов (DFS).
+fn reaches(
+    start: &str,
+    node: &str,
+    table: &BTreeMap<String, FnDef>,
+    seen: &mut BTreeSet<String>,
+) -> bool {
+    let Some(f) = table.get(node) else {
+        return false;
+    };
+    let mut callees = Vec::new();
+    collect_callees_stmts(&f.body, &mut callees);
+    for c in callees {
+        if c == start {
+            return true;
+        }
+        if table.contains_key(&c) && seen.insert(c.clone()) && reaches(start, &c, table, seen) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Имена воркеров, переданных в `thread.spawn`: их тела нельзя встраивать
+/// (spawn ищет функцию по имени символа в рантайме).
+fn collect_spawned(prog: &Program) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for f in &prog.fns {
+        collect_spawned_stmts(&f.body, &mut out);
+    }
+    out
+}
+
+fn collect_spawned_stmts(body: &[Stmt], out: &mut BTreeSet<String>) {
+    for s in body {
+        match s {
+            Stmt::Let { value, .. } | Stmt::Set { value, .. } => collect_spawned_expr(value, out),
+            Stmt::Ret { value, .. } => {
+                if let Some(v) = value {
+                    collect_spawned_expr(v, out);
+                }
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_spawned_expr(cond, out);
+                collect_spawned_stmts(then_body, out);
+                if let Some(e) = else_body {
+                    collect_spawned_stmts(e, out);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_spawned_expr(cond, out);
+                collect_spawned_stmts(body, out);
+            }
+            Stmt::Expr(e) => collect_spawned_expr(e, out),
+        }
+    }
+}
+
+fn collect_spawned_expr(e: &Expr, out: &mut BTreeSet<String>) {
+    if let Expr::Call { op, args, .. } = e {
+        if op == "thread.spawn" {
+            for a in args.iter().skip(1) {
+                if let Expr::Ident { name, .. } = a {
+                    out.insert(name.clone());
+                }
+            }
+        }
+        for a in args {
+            collect_spawned_expr(a, out);
+        }
+    }
+}
+
+/// Все имена функций, на которые остались вызовы в программе.
+fn collect_all_callees(prog: &Program) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for f in &prog.fns {
+        let mut callees = Vec::new();
+        collect_callees_stmts(&f.body, &mut callees);
+        out.extend(callees);
+    }
+    out
 }

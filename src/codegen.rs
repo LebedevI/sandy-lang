@@ -603,6 +603,63 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
     }
 }
 
+/// Простой ромб для `cmov`-выбора: обе ветви — по одному
+/// `(set x <чистое целочисленное выражение>)` с одинаковой целевой `x`.
+fn cmov_rombus<'a>(
+    then_body: &'a [Stmt],
+    else_body: Option<&'a [Stmt]>,
+) -> Option<(&'a str, &'a Expr, &'a Expr)> {
+    let [
+        Stmt::Set {
+            name, value: vt, ..
+        },
+    ] = then_body
+    else {
+        return None;
+    };
+    let [
+        Stmt::Set {
+            name: name2,
+            value: ve,
+            ..
+        },
+    ] = else_body?
+    else {
+        return None;
+    };
+    if name != name2 || !int_pure(vt) || !int_pure(ve) {
+        return None;
+    }
+    Some((name, vt, ve))
+}
+
+/// Чистое целочисленное выражение без вызовов функций и обращений к памяти:
+/// только литералы, переменные и операции `i64.*`/`u64.*`.
+fn int_pure(e: &Expr) -> bool {
+    match e {
+        Expr::Int { .. } | Expr::Ident { .. } => true,
+        Expr::Call { op, args, .. } => {
+            (op.starts_with("i64.") || op.starts_with("u64."))
+                && !matches!(op.as_str(), "i64.div" | "i64.rem")
+                && args.iter().all(int_pure)
+        }
+        _ => false,
+    }
+}
+
+/// cond — это `i64.eq` (а не `i64.ne`): для маски `(... ) == 0` выбор
+/// then-ветви идёт по ZF=1 (`cmovz`).
+fn cond_is_eq(cond: &Expr) -> bool {
+    matches!(cond, Expr::Call { op, .. } if op == "i64.eq")
+}
+
+fn is_shift_of_var_by_one(e: &Expr, name: &str) -> bool {
+    matches!(e, Expr::Call { op, args, .. }
+        if op == "i64.shr" && args.len() == 2
+        && matches!(&args[0], Expr::Ident { name: n, .. } if n == name)
+        && matches!(&args[1], Expr::Int { value: 1, .. }))
+}
+
 /// `(i64.eq X 0)` / `(i64.ne X 0)`, где `X` — `(i64.and v K)` с `K`, влезающим
 /// в imm32. `test v, K` выставляет ZF в значение `((v & K) == 0)` — в точности
 /// как `and` + `cmp ..., 0`, но это две инструкции вместо четырёх (`mov`/`and`/
@@ -1765,6 +1822,18 @@ impl Codegen {
                 else_body,
                 ..
             } => {
+                // Этап 33: простой ромб `(if c (set x a) (else (set x b)))` с
+                // чистыми целочисленными ветвями считается без перехода:
+                // обе ветви вычисляются и выбор делается `cmov` — на
+                // непредсказуемых ветвлениях (50/50) это убирает промахи
+                // предсказателя. С `--bounds-check` — обычные переходы.
+                if !self.bounds_check {
+                    if let Some((name, vt, ve)) = cmov_rombus(then_body, else_body.as_deref()) {
+                        if let Some(res) = self.gen_cmov_select(name, cond, vt, ve)? {
+                            return Ok(res);
+                        }
+                    }
+                }
                 let else_lbl = self.new_label("else");
                 let end_lbl = self.new_label("endif");
                 self.comment("(if ...)");
@@ -1836,6 +1905,147 @@ impl Codegen {
                 Ok(matches!(e, Expr::Call { op, .. } if op == "sys.exit"))
             }
         }
+    }
+
+    /// `cmov`-выбор вместо ветвления для ромба `(if c (set x a) (else (set x b))).
+    /// Порядок как в `Stmt::Set`: результат оказывается в регистре выбора,
+    /// который прижимается к слоту `x` (или пишется в промотированный/прижатый
+    /// регистр). Условие считается первым, затем обе ветви — старое `x`
+    /// прочитано до записи, поэтому порядок чтений совпадает с семантикой
+    /// переходов (вычисляется только одна ветвь, но обе чистые — без разницы).
+    /// Возвращает `Ok(None)`, если ромб не подошёл (тип `x` не i64/u64), —
+    /// вызывающий код генерирует обычные переходы.
+    fn gen_cmov_select(
+        &mut self,
+        name: &str,
+        cond: &Expr,
+        vt: &Expr,
+        ve: &Expr,
+    ) -> Result<Option<bool>, CodegenError> {
+        let (off, ty) = self.slots[name];
+        if !matches!(ty, Ty::I64 | Ty::U64) {
+            return Ok(None);
+        }
+        // Как и обычный путь `if`, сначала сливаем прижатые регистры:
+        // ветвление — граница блока, без слива три регистра выбора могут
+        // не поместиться в пул при уже прижатых значениях.
+        self.flush_pins();
+        self.comment(&format!("(if ... (set {name} ...) (else ...)) -> cmov"));
+
+        // `(x & 1) ==/!= 0`, одна из ветвей `x >>= 1`: после `shr x, 1`
+        // флаг CF равен старому младшему биту, поэтому отдельные `test`
+        // и регистр значения сдвига не нужны. Другая ветвь вычисляется до
+        // разрушения старого x, а результат выбирается прямо в регистр x.
+        let parity = match cond {
+            Expr::Call { op, args, .. } if args.len() == 2 => {
+                match mask_vs_zero(op, &args[0], &args[1]) {
+                    Some((Expr::Ident { name: v, .. }, 1)) => v == name,
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        let shift_other = if is_shift_of_var_by_one(vt, name) {
+            Some((ve, true))
+        } else if is_shift_of_var_by_one(ve, name) {
+            Some((vt, false))
+        } else {
+            None
+        };
+        if parity {
+            if let (Some((other, shift_then)), Some(&(pidx, _))) =
+                (shift_other, self.promoted.get(name))
+            {
+                let v_other = self.alloc_or(ty, other.span())?;
+                self.eval(other, v_other, ty)?;
+                let ro = INT_POOL[v_other].to_string();
+                let rx = self.rn(ty, pidx).to_string();
+                self.ins(&format!("shr {rx}, 1"));
+                let cc = if shift_then == cond_is_eq(cond) {
+                    "cmovc"
+                } else {
+                    "cmovnc"
+                };
+                self.ins(&format!("{cc} {rx}, {ro}"));
+                self.free(ty, v_other);
+                return Ok(Some(false));
+            }
+        }
+
+        // Порядок выделения стековый: результат `v_else` окажется НИЖЕ
+        // временных cidx/v_then — тогда его прижатие к слоту `x` не оставляет
+        // «дыр» в пуле (инвариант аллокатора: прижатые регистры всегда на
+        // вершине стека, flush_pins освобождает их в порядке, обратном
+        // выделению). Условие считается последним: `test`+`cmov` идут сразу
+        // за ним, до того как временные регистры освобождены. Условие и обе
+        // ветви чистые и читают старое `x` — порядок вычислений произвольный.
+        let v_else = self.alloc_or(ty, ve.span())?;
+        self.eval(ve, v_else, ty)?;
+        let v_then = self.alloc_or(ty, vt.span())?;
+        self.eval(vt, v_then, ty)?;
+        let (re, rt) = (INT_POOL[v_else].to_string(), INT_POOL[v_then].to_string());
+        // Условие-маска `(i64.eq|ne (i64.and v K) 0)`: `test rv, K` сразу
+        // выставляет ZF в значение условия — материализация 0/1 через setcc
+        // не нужна. Иначе условие считается в регистр (сравнения дают 0/1,
+        // прочие int — «истина» = ненулевое, как у `gen_cond`).
+        let mask = match cond {
+            Expr::Call { op, args, .. } if args.len() == 2 => mask_vs_zero(op, &args[0], &args[1]),
+            _ => None,
+        };
+        if let Some((v, k)) = mask {
+            // `test` операнд не меняет: переменную можно тестировать прямо
+            // в её (промотированном/прижатом) регистре — без копии в темп.
+            let known = match v {
+                Expr::Ident { name, .. } => self.reg_of_var(name, Ty::I64),
+                _ => None,
+            };
+            if let Some(ri) = known {
+                let rr = self.rn(Ty::I64, ri);
+                self.ins(&format!("test {rr}, {k}"));
+                let cc = if cond_is_eq(cond) { "cmovz" } else { "cmovnz" };
+                self.ins(&format!("{cc} {re}, {rt}"));
+            } else {
+                let rv = self.alloc_or(Ty::I64, v.span())?;
+                self.eval(v, rv, Ty::I64)?;
+                let rr = INT_POOL[rv].to_string();
+                self.ins(&format!("test {rr}, {k}"));
+                // cond истинно ⇔ (v & K) == 0 ⇔ ZF=1.
+                let cc = if cond_is_eq(cond) { "cmovz" } else { "cmovnz" };
+                self.ins(&format!("{cc} {re}, {rt}"));
+                self.free(Ty::I64, rv);
+            }
+            self.free(ty, v_then);
+        } else {
+            let cidx = self.alloc_or(Ty::I64, cond.span())?;
+            self.eval(cond, cidx, Ty::I64)?;
+            let rc = INT_POOL[cidx].to_string();
+            self.ins(&format!("test {rc}, {rc}"));
+            self.ins(&format!("cmovnz {re}, {rt}"));
+            self.free(Ty::I64, cidx);
+            self.free(ty, v_then);
+        }
+        // Присвоить выбранное значение x (порядок освобождения — стековый).
+        if let Some(&(pidx, _)) = self.promoted.get(name) {
+            if pidx != v_else {
+                self.ins(&format!("mov {}, {re}", INT_POOL[pidx]));
+            }
+            self.free(ty, v_else);
+        } else if let Some(&(pidx, _)) = self.pinned.get(&off) {
+            if pidx != v_else {
+                self.ins(&format!("mov {}, {re}", INT_POOL[pidx]));
+            }
+            self.free(ty, v_else);
+        } else {
+            // Старый путь ветвлений после `endif` не оставлял `x` прижатой
+            // (flush_pins в конце веток сливал всё в слоты) — повторяем это,
+            // чтобы не тратить лишний регистр пула: запись напрямую в слот.
+            // Переменные горячих циклов обычно промотированы (ветка выше) и
+            // живут в регистре на всём цикле.
+            let re = INT_POOL[v_else].to_string();
+            self.ins(&format!("mov [rbp{off}], {re}"));
+            self.free(ty, v_else);
+        }
+        Ok(Some(false))
     }
 
     /// `(set x (i64.add x КОНСТ))` и `(set x (i64.sub x КОНСТ))` — прямо
@@ -2880,9 +3090,19 @@ impl Codegen {
             // считать умножение дважды.
             if op == "i64.add" && i32::try_from(*value).is_ok() {
                 if let Some((x, s)) = mul_scale(lhs) {
-                    self.eval(x, dst, Ty::I64)?;
-                    let rd = self.rn(Ty::I64, dst);
-                    self.ins(&format!("lea {rd}, [{rd}+{rd}*{s}+{value}]"));
+                    let known = match x {
+                        Expr::Ident { name, .. } => self.reg_of_var(name, Ty::I64),
+                        _ => None,
+                    };
+                    if let Some(ri) = known.filter(|ri| *ri != dst) {
+                        let rd = self.rn(Ty::I64, dst);
+                        let rx = self.rn(Ty::I64, ri);
+                        self.ins(&format!("lea {rd}, [{rx}+{rx}*{s}+{value}]"));
+                    } else {
+                        self.eval(x, dst, Ty::I64)?;
+                        let rd = self.rn(Ty::I64, dst);
+                        self.ins(&format!("lea {rd}, [{rd}+{rd}*{s}+{value}]"));
+                    }
                     return Ok(());
                 }
             }
