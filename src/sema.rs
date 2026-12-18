@@ -11,20 +11,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Expr, FnDef, Program, Span, Stmt, Ty};
+use crate::diagnostic::{Diagnostic, DiagnosticCode, Stage};
 
-#[derive(Clone, Debug)]
-pub struct SemaError {
-    pub msg: String,
-    pub span: Span,
-}
+pub type SemaError = Diagnostic;
 
-impl std::fmt::Display for SemaError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} (позиция {})", self.msg, self.span)
-    }
+fn sema_error(code: DiagnosticCode, message: impl Into<String>, span: Span) -> SemaError {
+    Diagnostic::source(code, Stage::Sema, span, message)
 }
 
 /// Сигнатура встроенной операции.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sig {
     pub params: &'static [Ty],
     pub ret: Ty,
@@ -34,207 +30,724 @@ const fn sig(params: &'static [Ty], ret: Ty) -> Sig {
     Sig { params, ret }
 }
 
-pub fn builtin_sig(op: &str) -> Option<Sig> {
-    let s = match op {
-        // ---- целочисленная скалярная арифметика ----
-        "i64.add" | "i64.sub" | "i64.mul" => sig(&[Ty::I64, Ty::I64], Ty::I64),
-        "i64.eq" | "i64.ne" | "i64.lt" | "i64.le" | "i64.gt" | "i64.ge" => {
-            sig(&[Ty::I64, Ty::I64], Ty::I64)
-        }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuiltinOp {
+    pub name: &'static str,
+    pub sig: Sig,
+}
 
-        // ---- скалярная плавающая точка (SSE2 / AVX 1.0) ----
-        "f64.add" | "f64.sub" | "f64.mul" | "f64.div" => sig(&[Ty::F64, Ty::F64], Ty::F64),
-        "f32.add" | "f32.sub" | "f32.mul" | "f32.div" => sig(&[Ty::F32, Ty::F32], Ty::F32),
-        "f64.eq" | "f64.ne" | "f64.lt" | "f64.le" | "f64.gt" | "f64.ge" => {
-            sig(&[Ty::F64, Ty::F64], Ty::I64)
-        }
-        "f32.eq" | "f32.ne" | "f32.lt" | "f32.le" | "f32.gt" | "f32.ge" => {
-            sig(&[Ty::F32, Ty::F32], Ty::I64)
-        }
-
-        // ---- конверсии ----
-        "i64.to_f64" => sig(&[Ty::I64], Ty::F64),
-        "i64.to_f32" => sig(&[Ty::I64], Ty::F32),
-        "f64.to_i64" => sig(&[Ty::F64], Ty::I64),
-        "f32.to_i64" => sig(&[Ty::F32], Ty::I64),
-        "f32.to_f64" => sig(&[Ty::F32], Ty::F64),
-        "f64.to_f32" => sig(&[Ty::F64], Ty::F32),
-
-        // ---- память: скаляры ----
-        "load.i64" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
-        "store.i64" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
-        "load.f64" => sig(&[Ty::Ptr, Ty::I64], Ty::F64),
-        "store.f64" => sig(&[Ty::Ptr, Ty::I64, Ty::F64], Ty::Void),
-        "load.f32" => sig(&[Ty::Ptr, Ty::I64], Ty::F32),
-        "store.f32" => sig(&[Ty::Ptr, Ty::I64, Ty::F32], Ty::Void),
-        // Байтовый доступ: movzx / mov byte (для строк и форматирования).
-        "load.u8" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
-        "load.ptr" => sig(&[Ty::Ptr, Ty::I64], Ty::Ptr),
-        "store.ptr" => sig(&[Ty::Ptr, Ty::I64, Ty::Ptr], Ty::Void),
-        "load.u16" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
-        "load.u32" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
-        "store.u8" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
-        "store.u16" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
-        "store.u32" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
-        "alloc_aligned" => sig(&[Ty::I64, Ty::I64], Ty::Ptr),
-
-        // ---- целочисленное деление (cqo + idiv) ----
-        "i64.div" | "i64.rem" => sig(&[Ty::I64, Ty::I64], Ty::I64),
-
-        // ---- побитовые операции и сдвиги ----
-        "i64.and" | "i64.or" | "i64.xor" => sig(&[Ty::I64, Ty::I64], Ty::I64),
-        // shl/shr — логические, sar — арифметический (знаковый)
-        "i64.shl" | "i64.shr" | "i64.sar" => sig(&[Ty::I64, Ty::I64], Ty::I64),
-
-        // ---- векторы: арифметика ----
-        // vec8f — 256-бит f32 в YMM (AVX 1.0)
-        "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
-        | "avx.cmp_lt_ps" | "avx.and_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
-        "avx.movemask_ps" => sig(&[Ty::Vec8f], Ty::I64),
-        "avx.sqrt_ps" | "avx.rsqrt_ps" => sig(&[Ty::Vec8f], Ty::Vec8f),
-        "avx.sqrt_pd" => sig(&[Ty::Vec4d], Ty::Vec4d),
-        "avx.blendv_ps" => sig(&[Ty::Vec8f, Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
-        "avx.cmp_gt_ps" | "avx.min_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
-        "avx.cmp_lt_pd" | "avx.and_pd" => sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
-        "avx.blendv_pd" => sig(&[Ty::Vec4d, Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
-        "avx.max_pd" | "avx.min_pd" | "avx.cmp_gt_pd" => sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
-        "avx.or_ps" | "avx.xor_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
-        "avx.or_pd" | "avx.xor_pd" => sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
-        "avx.cmp_eq_ps" | "avx.cmp_ne_ps" | "avx.cmp_le_ps" | "avx.cmp_ge_ps" => {
-            sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f)
-        }
-        "avx.cmp_eq_pd" | "avx.cmp_ne_pd" | "avx.cmp_le_pd" | "avx.cmp_ge_pd" => {
-            sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d)
-        }
-        "avx.all_ones_ps" => sig(&[], Ty::Vec8f),
-        "avx.all_ones_pd" => sig(&[], Ty::Vec4d),
-        "avx.movemask_pd" => sig(&[Ty::Vec4d], Ty::I64),
-        // vec4d — 256-бит f64 в YMM (AVX 1.0)
-        "avx.add_pd" | "avx.sub_pd" | "avx.mul_pd" | "avx.div_pd" => {
-            sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d)
-        }
-        // vhaddpd — AVX 1.0 (не AVX2): горизонтальное сложение пар в
-        // каждой 128-битной половине.
-        "avx.hadd_pd" => sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
-        // Регистровая редукция всех дорожек: vextractf128 + vaddpX + vhaddpX.
-        "avx.reduce_add_pd" => sig(&[Ty::Vec4d], Ty::F64),
-        "avx.reduce_add_ps" => sig(&[Ty::Vec8f], Ty::F32),
-        // vec4f — 128-бит f32 в XMM (VEX-форма SSE, AVX 1.0)
-        "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" => {
-            sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f)
-        }
-        // vec4i — 128-бит i32 в XMM (SSE2/SSE4.1; pmulld — SSE4.1)
-        "sse.add_epi32" | "sse.sub_epi32" => sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
-        "sse.mul_epi32" => sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
-
-        // ---- векторы: память ----
-        "avx.load_ps" => sig(&[Ty::Ptr, Ty::I64], Ty::Vec8f),
-        "avx.store_ps" => sig(&[Ty::Ptr, Ty::I64, Ty::Vec8f], Ty::Void),
-        "avx.load_pd" => sig(&[Ty::Ptr, Ty::I64], Ty::Vec4d),
-        "avx.store_pd" => sig(&[Ty::Ptr, Ty::I64, Ty::Vec4d], Ty::Void),
-        "sse.load_ps" => sig(&[Ty::Ptr, Ty::I64], Ty::Vec4f),
-        "sse.store_ps" => sig(&[Ty::Ptr, Ty::I64, Ty::Vec4f], Ty::Void),
-        "sse.load_epi32" => sig(&[Ty::Ptr, Ty::I64], Ty::Vec4i),
-        "sse.store_epi32" => sig(&[Ty::Ptr, Ty::I64, Ty::Vec4i], Ty::Void),
-
-        // ---- векторы: горизонтальные операции и извлечение половин ----
-        // vhaddps есть в AVX 1.0 (не AVX2): складывает соседние пары внутри
-        // каждой 128-битной половины.
-        "avx.hadd_ps" => sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
-        "sse.hadd_ps" => sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f),
-        // vextractf128 — AVX 1.0: старшая половина ymm -> xmm.
-        "avx.extract_f128_hi" => sig(&[Ty::Vec8f], Ty::Vec4f),
-        // Младшая половина ymm — это тот же регистр xmm; отдельной
-        // инструкции не требуется, только перемещение при dst != src.
-        "avx.cast_f128_lo" => sig(&[Ty::Vec8f], Ty::Vec4f),
-        // Нулевой float у vec4f — младшие 32 бита xmm.
-        "sse.extract_f32_0" => sig(&[Ty::Vec4f], Ty::F32),
-
-        // ---- векторы: заполнение скаляром ----
-        "avx.broadcast_ss" => sig(&[Ty::F32], Ty::Vec8f),
-        "avx.broadcast_sd" => sig(&[Ty::F64], Ty::Vec4d),
-        "sse.broadcast_ss" => sig(&[Ty::F32], Ty::Vec4f),
-        "sse.broadcast_epi32" => sig(&[Ty::I64], Ty::Vec4i),
-
-        // ---- AES-NI: 128-битные блоки в XMM (Sandy Bridge, legacy SSE-формы) ----
-        // На Sandy Bridge AES-NI не имеет VEX-кодировки: `vaesenc` и т.п.
-        // появились только с AVX-512 (VAES), на этом CPU дают SIGILL.
-        // `aesenc dst, src` — двухоперандная форма, dst является и состоянием.
-        "aes.enc" | "aes.enc_last" | "aes.dec" | "aes.dec_last" => {
-            sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i)
-        }
-        "aes.imc" => sig(&[Ty::Vec4i], Ty::Vec4i),
-        // Побитовое XOR 128-битных значений: начальный AddRoundKey и CTR/CBC.
-        "sse.xor_si128" => sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
-
-        // ---- SSE4.2 CRC32C (Castagnoli), 8 байт за инструкцию ----
-        // Биты трактуются как беззнаковые; отдельного u64->i64 в языке нет,
-        // поэтому результат — i64 с нулевой верхней половиной.
-        "sse4.crc32_u64" => sig(&[Ty::I64, Ty::I64], Ty::I64),
-
-        // ---- ввод-вывод ----
-        // sys.write(fd, buf, len) -> число записанных байт (syscall 1).
-        "sys.write" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
-        "sys.read" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
-        "sys.close" => sig(&[Ty::I64], Ty::I64),
-        "sys.socket" => sig(&[Ty::I64, Ty::I64, Ty::I64], Ty::I64),
-        "sys.setsockopt" => sig(&[Ty::I64, Ty::I64, Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
-        "sys.bind" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
-        // syscall 42: подключение к сокету (AF_UNIX — путь в sockaddr_un)
-        "sys.connect" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
-        "sys.listen" => sig(&[Ty::I64, Ty::I64], Ty::I64),
-        "sys.accept" => sig(&[Ty::I64, Ty::Ptr, Ty::Ptr], Ty::I64),
-        "sys.sig_ignore" => sig(&[Ty::I64], Ty::I64),
-        "sys.argc" => sig(&[], Ty::I64),
-        "sys.argv" => sig(&[Ty::I64], Ty::Ptr),
-        "sys.open" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::I64),
-        // syscall 102 / 217: uid процесса и чтение каталога (linux_dirent64)
-        "sys.getuid" => sig(&[], Ty::I64),
-        "sys.getdents64" => sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
-        "sys.fstat" => sig(&[Ty::I64, Ty::Ptr], Ty::I64),
-        "sys.mmap" => sig(
+pub static BUILTIN_OPS: &[BuiltinOp] = &[
+    BuiltinOp {
+        name: "aes.dec",
+        sig: sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "aes.dec_last",
+        sig: sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "aes.enc",
+        sig: sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "aes.enc_last",
+        sig: sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "aes.imc",
+        sig: sig(&[Ty::Vec4i], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "alloc_aligned",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::Ptr),
+    },
+    BuiltinOp {
+        name: "atomic.add_i64",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "atomic.load_i64",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "atomic.store_i64",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
+    },
+    BuiltinOp {
+        name: "avx.add_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.add_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.all_ones_pd",
+        sig: sig(&[], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.all_ones_ps",
+        sig: sig(&[], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.and_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.and_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.blendv_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.blendv_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.broadcast_sd",
+        sig: sig(&[Ty::F64], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.broadcast_ss",
+        sig: sig(&[Ty::F32], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.cast_f128_lo",
+        sig: sig(&[Ty::Vec8f], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "avx.cmp_eq_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.cmp_eq_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.cmp_ge_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.cmp_ge_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.cmp_gt_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.cmp_gt_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.cmp_le_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.cmp_le_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.cmp_lt_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.cmp_lt_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.cmp_ne_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.cmp_ne_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.div_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.div_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.extract_f128_hi",
+        sig: sig(&[Ty::Vec8f], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "avx.hadd_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.hadd_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.load_pd",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.load_ps",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.max_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.max_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.min_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.min_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.movemask_pd",
+        sig: sig(&[Ty::Vec4d], Ty::I64),
+    },
+    BuiltinOp {
+        name: "avx.movemask_ps",
+        sig: sig(&[Ty::Vec8f], Ty::I64),
+    },
+    BuiltinOp {
+        name: "avx.mul_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.mul_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.or_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.or_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.reduce_add_pd",
+        sig: sig(&[Ty::Vec4d], Ty::F64),
+    },
+    BuiltinOp {
+        name: "avx.reduce_add_ps",
+        sig: sig(&[Ty::Vec8f], Ty::F32),
+    },
+    BuiltinOp {
+        name: "avx.rsqrt_ps",
+        sig: sig(&[Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.sqrt_pd",
+        sig: sig(&[Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.sqrt_ps",
+        sig: sig(&[Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.store_pd",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::Vec4d], Ty::Void),
+    },
+    BuiltinOp {
+        name: "avx.store_ps",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::Vec8f], Ty::Void),
+    },
+    BuiltinOp {
+        name: "avx.sub_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.sub_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "avx.xor_pd",
+        sig: sig(&[Ty::Vec4d, Ty::Vec4d], Ty::Vec4d),
+    },
+    BuiltinOp {
+        name: "avx.xor_ps",
+        sig: sig(&[Ty::Vec8f, Ty::Vec8f], Ty::Vec8f),
+    },
+    BuiltinOp {
+        name: "cpu.pause",
+        sig: sig(&[], Ty::Void),
+    },
+    BuiltinOp {
+        name: "f32.add",
+        sig: sig(&[Ty::F32, Ty::F32], Ty::F32),
+    },
+    BuiltinOp {
+        name: "f32.div",
+        sig: sig(&[Ty::F32, Ty::F32], Ty::F32),
+    },
+    BuiltinOp {
+        name: "f32.eq",
+        sig: sig(&[Ty::F32, Ty::F32], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f32.ge",
+        sig: sig(&[Ty::F32, Ty::F32], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f32.gt",
+        sig: sig(&[Ty::F32, Ty::F32], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f32.le",
+        sig: sig(&[Ty::F32, Ty::F32], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f32.lt",
+        sig: sig(&[Ty::F32, Ty::F32], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f32.mul",
+        sig: sig(&[Ty::F32, Ty::F32], Ty::F32),
+    },
+    BuiltinOp {
+        name: "f32.ne",
+        sig: sig(&[Ty::F32, Ty::F32], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f32.sub",
+        sig: sig(&[Ty::F32, Ty::F32], Ty::F32),
+    },
+    BuiltinOp {
+        name: "f32.to_f64",
+        sig: sig(&[Ty::F32], Ty::F64),
+    },
+    BuiltinOp {
+        name: "f32.to_i64",
+        sig: sig(&[Ty::F32], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f64.add",
+        sig: sig(&[Ty::F64, Ty::F64], Ty::F64),
+    },
+    BuiltinOp {
+        name: "f64.div",
+        sig: sig(&[Ty::F64, Ty::F64], Ty::F64),
+    },
+    BuiltinOp {
+        name: "f64.eq",
+        sig: sig(&[Ty::F64, Ty::F64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f64.ge",
+        sig: sig(&[Ty::F64, Ty::F64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f64.gt",
+        sig: sig(&[Ty::F64, Ty::F64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f64.le",
+        sig: sig(&[Ty::F64, Ty::F64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f64.lt",
+        sig: sig(&[Ty::F64, Ty::F64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f64.mul",
+        sig: sig(&[Ty::F64, Ty::F64], Ty::F64),
+    },
+    BuiltinOp {
+        name: "f64.ne",
+        sig: sig(&[Ty::F64, Ty::F64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "f64.sub",
+        sig: sig(&[Ty::F64, Ty::F64], Ty::F64),
+    },
+    BuiltinOp {
+        name: "f64.to_f32",
+        sig: sig(&[Ty::F64], Ty::F32),
+    },
+    BuiltinOp {
+        name: "f64.to_i64",
+        sig: sig(&[Ty::F64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.add",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.and",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.ctz",
+        sig: sig(&[Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.div",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.eq",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.ge",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.gt",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.le",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.lt",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.mul",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.ne",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.or",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.rem",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.sar",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.shl",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.shr",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.sub",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "i64.to_f32",
+        sig: sig(&[Ty::I64], Ty::F32),
+    },
+    BuiltinOp {
+        name: "i64.to_f64",
+        sig: sig(&[Ty::I64], Ty::F64),
+    },
+    BuiltinOp {
+        name: "i64.xor",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "load.f32",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::F32),
+    },
+    BuiltinOp {
+        name: "load.f64",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::F64),
+    },
+    BuiltinOp {
+        name: "load.i64",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "load.ptr",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::Ptr),
+    },
+    BuiltinOp {
+        name: "load.u16",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "load.u32",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "load.u8",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "print.f64",
+        sig: sig(&[Ty::F64], Ty::Void),
+    },
+    BuiltinOp {
+        name: "print.hex64",
+        sig: sig(&[Ty::I64], Ty::Void),
+    },
+    BuiltinOp {
+        name: "print.i64",
+        sig: sig(&[Ty::I64], Ty::Void),
+    },
+    BuiltinOp {
+        name: "print.str",
+        sig: sig(&[Ty::Ptr], Ty::Void),
+    },
+    BuiltinOp {
+        name: "ptr.add",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::Ptr),
+    },
+    BuiltinOp {
+        name: "sse.add_epi32",
+        sig: sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "sse.add_ps",
+        sig: sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "sse.and_epi32",
+        sig: sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "sse.broadcast_epi32",
+        sig: sig(&[Ty::I64], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "sse.broadcast_ss",
+        sig: sig(&[Ty::F32], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "sse.broadcast_u8",
+        sig: sig(&[Ty::I64], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "sse.cmpeq_epi8",
+        sig: sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "sse.div_ps",
+        sig: sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "sse.extract_f32_0",
+        sig: sig(&[Ty::Vec4f], Ty::F32),
+    },
+    BuiltinOp {
+        name: "sse.hadd_ps",
+        sig: sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "sse.load_epi32",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "sse.load_ps",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "sse.movemask_epi8",
+        sig: sig(&[Ty::Vec4i], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sse.mul_epi32",
+        sig: sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "sse.mul_ps",
+        sig: sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "sse.store_epi32",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::Vec4i], Ty::Void),
+    },
+    BuiltinOp {
+        name: "sse.store_ps",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::Vec4f], Ty::Void),
+    },
+    BuiltinOp {
+        name: "sse.sub_epi32",
+        sig: sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "sse.sub_ps",
+        sig: sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "sse.xor_si128",
+        sig: sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
+    },
+    BuiltinOp {
+        name: "sse4.crc32_u64",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "store.f32",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::F32], Ty::Void),
+    },
+    BuiltinOp {
+        name: "store.f64",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::F64], Ty::Void),
+    },
+    BuiltinOp {
+        name: "store.i64",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
+    },
+    BuiltinOp {
+        name: "store.ptr",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::Ptr], Ty::Void),
+    },
+    BuiltinOp {
+        name: "store.u16",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
+    },
+    BuiltinOp {
+        name: "store.u32",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
+    },
+    BuiltinOp {
+        name: "store.u8",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
+    },
+    BuiltinOp {
+        name: "str.len",
+        sig: sig(&[Ty::Ptr], Ty::I64),
+    },
+    BuiltinOp {
+        name: "str.ptr",
+        sig: sig(&[Ty::Ptr], Ty::Ptr),
+    },
+    BuiltinOp {
+        name: "sys.accept",
+        sig: sig(&[Ty::I64, Ty::Ptr, Ty::Ptr], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.argc",
+        sig: sig(&[], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.argv",
+        sig: sig(&[Ty::I64], Ty::Ptr),
+    },
+    BuiltinOp {
+        name: "sys.bind",
+        sig: sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.clock_gettime",
+        sig: sig(&[Ty::I64, Ty::Ptr], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.close",
+        sig: sig(&[Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.connect",
+        sig: sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.exit",
+        sig: sig(&[Ty::I64], Ty::Never),
+    },
+    BuiltinOp {
+        name: "sys.fstat",
+        sig: sig(&[Ty::I64, Ty::Ptr], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.futex_wait",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.futex_wake",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.getdents64",
+        sig: sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.getuid",
+        sig: sig(&[], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.listen",
+        sig: sig(&[Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.mmap",
+        sig: sig(
             &[Ty::Ptr, Ty::I64, Ty::I64, Ty::I64, Ty::I64, Ty::I64],
             Ty::Ptr,
         ),
-        "sys.munmap" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
-        // syscall 228: rdi = clock_id (0 REALTIME, 1 MONOTONIC), rsi = 16-байтный timespec
-        "sys.clock_gettime" => sig(&[Ty::I64, Ty::Ptr], Ty::I64),
-        // монотонное время в наносекундах, без буфера у вызывающего
-        "time.now_ns" => sig(&[], Ty::I64),
-        "sse.broadcast_u8" => sig(&[Ty::I64], Ty::Vec4i),
-        "sse.cmpeq_epi8" => sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
-        "sse.and_epi32" => sig(&[Ty::Vec4i, Ty::Vec4i], Ty::Vec4i),
-        "sse.movemask_epi8" => sig(&[Ty::Vec4i], Ty::I64),
-        "i64.ctz" => sig(&[Ty::I64], Ty::I64),
-        // Строковые литералы: адрес в .rodata и длина в байтах.
-        "str.ptr" => sig(&[Ty::Ptr], Ty::Ptr),
-        "str.len" => sig(&[Ty::Ptr], Ty::I64),
-        // Печать в stdout: строка, знаковое i64, 64-битный hex.
-        "print.str" => sig(&[Ty::Ptr], Ty::Void),
-        "print.i64" => sig(&[Ty::I64], Ty::Void),
-        "print.hex64" => sig(&[Ty::I64], Ty::Void),
-        "print.f64" => sig(&[Ty::F64], Ty::Void),
+    },
+    BuiltinOp {
+        name: "sys.munmap",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.open",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.read",
+        sig: sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.setsockopt",
+        sig: sig(&[Ty::I64, Ty::I64, Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.sig_ignore",
+        sig: sig(&[Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.socket",
+        sig: sig(&[Ty::I64, Ty::I64, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "sys.write",
+        sig: sig(&[Ty::I64, Ty::Ptr, Ty::I64], Ty::I64),
+    },
+    BuiltinOp {
+        name: "thread.spawn",
+        sig: sig(&[Ty::Ptr, Ty::Ptr, Ty::Ptr], Ty::I64),
+    },
+    BuiltinOp {
+        name: "time.now_ns",
+        sig: sig(&[], Ty::I64),
+    },
+];
 
-        // ---- адресная арифметика ----
-        // Без неё нельзя получить ни stack_top, ни адрес futex-слова.
-        "ptr.add" => sig(&[Ty::Ptr, Ty::I64], Ty::Ptr),
+pub fn builtin_sig(op: &str) -> Option<Sig> {
+    BUILTIN_OPS
+        .binary_search_by_key(&op, |builtin| builtin.name)
+        .ok()
+        .map(|index| BUILTIN_OPS[index].sig)
+}
 
-        // ---- атомики и барьеры (x86-64 TSO) ----
-        "atomic.load_i64" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
-        "atomic.store_i64" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::Void),
-        "atomic.add_i64" => sig(&[Ty::Ptr, Ty::I64, Ty::I64], Ty::I64),
-        "cpu.pause" => sig(&[], Ty::Void),
+#[cfg(test)]
+mod builtin_tests {
+    use super::{BUILTIN_OPS, builtin_sig};
 
-        // ---- futex (syscall 202, private) ----
-        "sys.futex_wait" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
-        "sys.futex_wake" => sig(&[Ty::Ptr, Ty::I64], Ty::I64),
-
-        // ---- системные вызовы ----
-        "sys.exit" => sig(&[Ty::I64], Ty::Never),
-
-        _ => return None,
-    };
-    Some(s)
+    #[test]
+    fn builtin_table_is_sorted_unique_and_searchable() {
+        assert_eq!(BUILTIN_OPS.len(), 171);
+        for (index, builtin) in BUILTIN_OPS.iter().enumerate() {
+            if let Some(previous) = index.checked_sub(1) {
+                assert!(BUILTIN_OPS[previous].name < builtin.name);
+            }
+            assert_eq!(builtin_sig(builtin.name), Some(builtin.sig));
+        }
+        assert_eq!(builtin_sig("unknown.operation"), None);
+    }
 }
 
 fn hint_unsupported(op: &str) -> &'static str {
@@ -267,52 +780,56 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for f in &prog.fns {
         if !seen.insert(f.name.as_str()) {
-            errs.push(SemaError {
-                msg: format!("функция `{}` объявлена повторно", f.name),
-                span: f.span,
-            });
+            errs.push(sema_error(
+                DiagnosticCode::SemaDuplicateName,
+                format!("функция `{}` объявлена повторно", f.name),
+                f.span,
+            ));
         }
     }
     if !seen.contains("_start") {
-        errs.push(SemaError {
-            msg: "нет точки входа: требуется функция `(fn _start () void ...)`".into(),
-            span: Span::new(0, 0),
-        });
+        errs.push(sema_error(
+            DiagnosticCode::SemaUnknownName,
+            "нет точки входа: требуется функция `(fn _start () void ...)`",
+            Span::new(0, 0),
+        ));
     }
 
     for f in &prog.fns {
         if f.inline && f.name == "_start" {
-            errs.push(SemaError {
-                msg: "`_start` нельзя объявить как `inline fn`: точка входа вызывается ядром, а не из кода".into(),
-                span: f.span,
-            });
+            errs.push(sema_error(
+                DiagnosticCode::SemaInvalidInline,
+                "`_start` нельзя объявить как `inline fn`: точка входа вызывается ядром, а не из кода",
+                f.span,
+            ));
         }
         if f.name == "_start" {
             if !f.params.is_empty() {
-                errs.push(SemaError {
-                    msg: "`_start` не может иметь параметров: ядро передаёт argc/argv в стеке \
-                          и никаких регистров не заполняет"
-                        .into(),
-                    span: f.span,
-                });
+                errs.push(sema_error(
+                    DiagnosticCode::SemaInvalidDeclaration,
+                    "`_start` не может иметь параметров: ядро передаёт argc/argv в стеке \
+                          и никаких регистров не заполняет",
+                    f.span,
+                ));
             }
             if f.ret != Ty::Void {
-                errs.push(SemaError {
-                    msg: format!(
+                errs.push(sema_error(
+                    DiagnosticCode::SemaTypeMismatch,
+                    format!(
                         "`_start` обязан возвращать `void`, а не `{}`: код возврата задаётся \
                          только `(sys.exit ...)`, иначе ядро получает мусор в rax",
                         f.ret
                     ),
-                    span: f.span,
-                });
+                    f.span,
+                ));
             }
         }
         if f.name.starts_with("__inl_") {
-            errs.push(SemaError {
-                msg: "имена, начинающиеся с `__inl_`, зарезервированы за встраиванием функций"
-                    .into(),
-                span: f.span,
-            });
+            errs.push(sema_error(
+                DiagnosticCode::SemaInvalidInline,
+                "имена, начинающиеся с `__inl_`, зарезервированы за встраиванием функций",
+                f.span,
+            ));
         }
     }
 
@@ -341,10 +858,11 @@ struct FnCtx<'a> {
 
 impl<'a> FnCtx<'a> {
     fn error(&mut self, msg: impl Into<String>, span: Span) {
-        self.errs.push(SemaError {
-            msg: msg.into(),
-            span,
-        });
+        self.error_code(DiagnosticCode::SemaInvalidDeclaration, msg, span);
+    }
+
+    fn error_code(&mut self, code: DiagnosticCode, msg: impl Into<String>, span: Span) {
+        self.errs.push(sema_error(code, msg, span));
     }
 
     fn lookup(&mut self, name: &str, span: Span) -> Option<Ty> {
@@ -353,7 +871,11 @@ impl<'a> FnCtx<'a> {
                 return Some(*t);
             }
         }
-        self.error(format!("переменная `{name}` не объявлена"), span);
+        self.error_code(
+            DiagnosticCode::SemaUnknownName,
+            format!("переменная `{name}` не объявлена"),
+            span,
+        );
         None
     }
 
@@ -368,7 +890,8 @@ impl<'a> FnCtx<'a> {
             return;
         }
         if !self.names.insert(name.to_string()) {
-            self.error(
+            self.error_code(
+                DiagnosticCode::SemaDuplicateName,
                 format!("переменная `{name}` уже объявлена в этой функции"),
                 span,
             );
@@ -404,12 +927,21 @@ impl<'a> FnCtx<'a> {
             } else {
                 format!("операция `{op}` запрещена: {hint}")
             };
-            self.error(msg, span);
+            self.error_code(
+                if hint.is_empty() {
+                    DiagnosticCode::SemaUnknownOperation
+                } else {
+                    DiagnosticCode::SemaUnsupportedInstruction
+                },
+                msg,
+                span,
+            );
             return Ty::Never;
         };
 
         if args.len() != sig.params.len() {
-            self.error(
+            self.error_code(
+                DiagnosticCode::SemaArityMismatch,
                 format!(
                     "операция `{op}` ожидает {} арг., получено {}",
                     sig.params.len(),
@@ -429,12 +961,19 @@ impl<'a> FnCtx<'a> {
                 || (*want == Ty::U64 || *want == Ty::Ptr)
                     && matches!(arg, Expr::Int { value, .. } if *value >= 0);
             if !ok {
-                self.error(
-                    format!(
-                        "аргумент {} операции `{op}`: ожидался тип `{want}`, получен `{got}`",
-                        i + 1
-                    ),
-                    arg.span(),
+                self.errs.push(
+                    sema_error(
+                        DiagnosticCode::SemaTypeMismatch,
+                        format!(
+                            "аргумент {} операции `{op}`: ожидался тип `{want}`, получен `{got}`",
+                            i + 1
+                        ),
+                        arg.span(),
+                    )
+                    .with_detail("operation", op)
+                    .with_detail("argument", (i + 1).to_string())
+                    .with_detail("expected", want.name())
+                    .with_detail("actual", got.name()),
                 );
             }
         }
@@ -448,7 +987,8 @@ impl<'a> FnCtx<'a> {
         if matches!(op, "str.ptr" | "str.len" | "print.str")
             && !matches!(args.first(), Some(Expr::Str { .. }))
         {
-            self.error(
+            self.error_code(
+                DiagnosticCode::SemaInvalidArgument,
                 format!("операция `{op}` требует строковый литерал в аргументе"),
                 span,
             );
@@ -462,7 +1002,8 @@ impl<'a> FnCtx<'a> {
             match arg {
                 Expr::Int { value, .. } if *value > 0 => {}
                 Expr::Int { value, span } => {
-                    self.error(
+                    self.error_code(
+                        DiagnosticCode::SemaInvalidArgument,
                         format!(
                             "аргумент {} `alloc_aligned` должен быть > 0, получено {value}",
                             i + 1
@@ -470,7 +1011,8 @@ impl<'a> FnCtx<'a> {
                         *span,
                     );
                 }
-                other => self.error(
+                other => self.error_code(
+                    DiagnosticCode::SemaInvalidArgument,
                     "`alloc_aligned` принимает только целые константы",
                     other.span(),
                 ),
@@ -480,13 +1022,15 @@ impl<'a> FnCtx<'a> {
             (&args[0], &args[1])
         {
             if align & (align - 1) != 0 {
-                self.error(
+                self.error_code(
+                    DiagnosticCode::SemaInvalidArgument,
                     format!("выравнивание {align} должно быть степенью двойки"),
                     span,
                 );
             }
             if size < align {
-                self.error(
+                self.error_code(
+                    DiagnosticCode::SemaInvalidArgument,
                     format!("размер буфера {size} меньше выравнивания {align}"),
                     span,
                 );
@@ -507,7 +1051,11 @@ impl<'a> FnCtx<'a> {
             return Ty::Never;
         };
         let Some(callee) = self.fns.get(name.as_str()) else {
-            self.error(format!("функция `{name}` не найдена"), *nspan);
+            self.error_code(
+                DiagnosticCode::SemaUnknownName,
+                format!("функция `{name}` не найдена"),
+                *nspan,
+            );
             return Ty::Never;
         };
         let params: Vec<(String, Ty)> = callee
@@ -520,7 +1068,8 @@ impl<'a> FnCtx<'a> {
 
         let given = &args[1..];
         if given.len() != params.len() {
-            self.error(
+            self.error_code(
+                DiagnosticCode::SemaArityMismatch,
                 format!(
                     "функция `{cname}` ожидает {} арг., передано {}",
                     params.len(),
@@ -539,7 +1088,8 @@ impl<'a> FnCtx<'a> {
                 || (*want == Ty::U64 || *want == Ty::Ptr)
                     && matches!(arg, Expr::Int { value, .. } if *value >= 0);
             if !ok {
-                self.error(
+                self.error_code(
+                    DiagnosticCode::SemaTypeMismatch,
                     format!("аргумент {} функции `{cname}` (параметр `{pname}`): ожидался `{want}`, получен `{got}`", i + 1),
                     arg.span(),
                 );
@@ -563,7 +1113,11 @@ impl<'a> FnCtx<'a> {
             return Ty::Never;
         };
         let Some(callee) = self.fns.get(name.as_str()) else {
-            self.error(format!("функция `{name}` не найдена"), *nspan);
+            self.error_code(
+                DiagnosticCode::SemaUnknownName,
+                format!("функция `{name}` не найдена"),
+                *nspan,
+            );
             return Ty::Never;
         };
         if callee.params.len() != 1 || callee.params[0].ty != Ty::Ptr || callee.ret != Ty::Void {
@@ -578,7 +1132,8 @@ impl<'a> FnCtx<'a> {
             // объектном файле нет. `thread.spawn` берёт адрес воркера
             // (`lea rax, [rel name]`), и nasm падал бы с «symbol not defined» —
             // диагностика должна быть на этапе анализа, а не ассемблера.
-            self.error(
+            self.error_code(
+                DiagnosticCode::SemaInvalidInline,
                 format!(
                     "воркер `{name}` не может быть `inline fn`: тело такой функции \
                      встраивается в место вызова, и адреса `{name}` в бинарнике нет"
@@ -587,7 +1142,8 @@ impl<'a> FnCtx<'a> {
             );
         }
         if args.len() != 3 {
-            self.error(
+            self.error_code(
+                DiagnosticCode::SemaArityMismatch,
                 format!(
                     "`thread.spawn` ожидает 3 аргумента (fn stack_top arg), получено {}",
                     args.len().saturating_sub(1)
@@ -601,7 +1157,8 @@ impl<'a> FnCtx<'a> {
             if got != Ty::Never && got != Ty::Ptr {
                 let literal_ok = matches!(&args[i], Expr::Int { value, .. } if *value >= 0);
                 if !literal_ok {
-                    self.error(
+                    self.error_code(
+                        DiagnosticCode::SemaTypeMismatch,
                         format!(
                             "аргумент {} `thread.spawn`: ожидался `ptr`, получен `{got}`",
                             i + 1
@@ -622,7 +1179,8 @@ impl<'a> FnCtx<'a> {
 
         for s in body {
             if let Some(prev) = diverged_at {
-                self.error(
+                self.error_code(
+                    DiagnosticCode::SemaInvalidControlFlow,
                     format!("недостижимый код: после позиции {prev} выполнение уже завершено"),
                     s.span(),
                 );
@@ -652,7 +1210,8 @@ impl<'a> FnCtx<'a> {
                     let literal_ok = (*ty == Ty::U64 || *ty == Ty::Ptr)
                         && matches!(value, Expr::Int { value, .. } if *value >= 0);
                     if !literal_ok {
-                        self.error(
+                        self.error_code(
+                            DiagnosticCode::SemaTypeMismatch,
                             format!("`let {name}: {ty}`: инициализатор имеет тип `{vty}`"),
                             value.span(),
                         );
@@ -669,7 +1228,8 @@ impl<'a> FnCtx<'a> {
                         let literal_ok = (t == Ty::U64 || t == Ty::Ptr)
                             && matches!(value, Expr::Int { value, .. } if *value >= 0);
                         if !literal_ok {
-                            self.error(
+                            self.error_code(
+                                DiagnosticCode::SemaTypeMismatch,
                                 format!("`set {name}`: ожидался тип `{t}`, получен `{vty}`"),
                                 value.span(),
                             );
@@ -684,7 +1244,8 @@ impl<'a> FnCtx<'a> {
                     (Ty::Void, Some(v)) => {
                         let vt = self.expr_ty(v);
                         if vt != Ty::Never {
-                            self.error(
+                            self.error_code(
+                                DiagnosticCode::SemaTypeMismatch,
                                 format!(
                                     "функция `{}` объявлена как void, но возвращает `{vt}`",
                                     self.fname
@@ -694,7 +1255,8 @@ impl<'a> FnCtx<'a> {
                         }
                     }
                     (ret, None) => {
-                        self.error(
+                        self.error_code(
+                            DiagnosticCode::SemaTypeMismatch,
                             format!(
                                 "функция `{}` должна вернуть значение типа `{ret}`",
                                 self.fname
@@ -708,7 +1270,8 @@ impl<'a> FnCtx<'a> {
                             let literal_ok = (ret == Ty::U64 || ret == Ty::Ptr)
                                 && matches!(v, Expr::Int { value, .. } if *value >= 0);
                             if !literal_ok {
-                                self.error(
+                                self.error_code(
+                                    DiagnosticCode::SemaTypeMismatch,
                                     format!("`ret`: ожидался тип `{ret}`, получен `{vt}`"),
                                     v.span(),
                                 );
@@ -738,7 +1301,8 @@ impl<'a> FnCtx<'a> {
             Stmt::While { cond, body, span } => {
                 self.check_cond(cond, "while");
                 if expr_has_inline_call(cond, self.fns) {
-                    self.error(
+                    self.error_code(
+                        DiagnosticCode::SemaInvalidInline,
                         "вызов `inline fn` в условии `while` не поддерживается: вынесите его в тело цикла",
                         cond.span(),
                     );
@@ -757,7 +1321,8 @@ impl<'a> FnCtx<'a> {
     fn check_cond(&mut self, cond: &Expr, form: &str) {
         let t = self.expr_ty(cond);
         if t != Ty::Never && t != Ty::I64 {
-            self.error(
+            self.error_code(
+                DiagnosticCode::SemaTypeMismatch,
                 format!("условие `{form}` должно иметь тип `i64`, получен `{t}`"),
                 cond.span(),
             );
@@ -954,13 +1519,14 @@ fn check_inline_rules(fns: &[FnDef], table: &BTreeMap<&str, &FnDef>, errs: &mut 
         collect_rets(&f.body, &mut rets);
         let last_is_ret = matches!(f.body.last(), Some(Stmt::Ret { .. }));
         if rets.len() > 1 || (!rets.is_empty() && !last_is_ret) {
-            errs.push(SemaError {
-                msg: format!(
+            errs.push(sema_error(
+                DiagnosticCode::SemaInvalidInline,
+                format!(
                     "`inline fn {}`: поддерживается только один `ret` — последним оператором тела (ранние возвраты из `if`/`while` пока не инлайнятся)",
                     f.name
                 ),
-                span: rets[0],
-            });
+                rets[0],
+            ));
         }
     }
 
@@ -970,13 +1536,14 @@ fn check_inline_rules(fns: &[FnDef], table: &BTreeMap<&str, &FnDef>, errs: &mut 
         let mut seen: BTreeSet<String> = BTreeSet::new();
         seen.insert(f.name.clone());
         if reaches(&f.name, &f.name, table, &mut seen) {
-            errs.push(SemaError {
-                msg: format!(
+            errs.push(sema_error(
+                DiagnosticCode::SemaInvalidInline,
+                format!(
                     "`inline fn {}` рекурсивна: встраивание такой функции невозможно",
                     f.name
                 ),
-                span: f.span,
-            });
+                f.span,
+            ));
         }
     }
 }

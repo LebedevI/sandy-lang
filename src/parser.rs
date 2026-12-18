@@ -9,19 +9,10 @@
 //!            | '(' IDENT expr* ')'
 
 use crate::ast::{Expr, FnDef, Param, Program, Span, Stmt, Ty};
+use crate::diagnostic::{Diagnostic, DiagnosticCode, Stage};
 use crate::lexer::{Tok, Token};
 
-#[derive(Clone, Debug)]
-pub struct ParseError {
-    pub msg: String,
-    pub span: Span,
-}
-
-impl std::fmt::Display for ParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} (позиция {})", self.msg, self.span)
-    }
-}
+pub type ParseError = Diagnostic;
 
 pub struct Parser<'a> {
     toks: &'a [Token],
@@ -46,10 +37,16 @@ impl<'a> Parser<'a> {
     }
 
     fn err<T>(&self, msg: impl Into<String>, span: Span) -> Result<T, ParseError> {
-        Err(ParseError {
-            msg: msg.into(),
-            span,
-        })
+        self.err_code(DiagnosticCode::ParseUnexpectedToken, msg, span)
+    }
+
+    fn err_code<T>(
+        &self,
+        code: DiagnosticCode,
+        msg: impl Into<String>,
+        span: Span,
+    ) -> Result<T, ParseError> {
+        Err(Diagnostic::source(code, Stage::Parse, span, msg))
     }
 
     fn expect_lparen(&mut self, what: &str) -> Result<Span, ParseError> {
@@ -89,7 +86,8 @@ impl<'a> Parser<'a> {
         let (name, span) = self.expect_ident(what)?;
         match Ty::from_name(&name) {
             Some(t) => Ok((t, span)),
-            None => self.err(
+            None => self.err_code(
+                DiagnosticCode::ParseUnknownType,
                 format!("неизвестный тип `{name}`; допустимы: void, i64, u64, f32, f64, ptr, vec4i, vec4f, vec8f, vec4d"),
                 span,
             ),

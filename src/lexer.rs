@@ -4,6 +4,9 @@
 //! целые и вещественные литералы, комментарии `;` до конца строки.
 
 use crate::ast::Span;
+use crate::diagnostic::{Diagnostic, DiagnosticCode, Stage};
+
+pub type LexError = Diagnostic;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -35,18 +38,6 @@ impl Tok {
 pub struct Token {
     pub kind: Tok,
     pub span: Span,
-}
-
-#[derive(Clone, Debug)]
-pub struct LexError {
-    pub msg: String,
-    pub span: Span,
-}
-
-impl std::fmt::Display for LexError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} (позиция {})", self.msg, self.span)
-    }
 }
 
 fn is_delim(c: char) -> bool {
@@ -135,12 +126,14 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                                 'r' => value.push('\r'),
                                 '\\' => value.push('\\'),
                                 '"' => value.push('"'),
-                                other => errs.push(LexError {
-                                    msg: format!(
+                                other => errs.push(Diagnostic::source(
+                                    DiagnosticCode::LexInvalidEscape,
+                                    Stage::Lex,
+                                    Span::new(line, col),
+                                    format!(
                                         "неизвестная escape-последовательность `\\{other}`; допустимы \\n \\t \\r \\\\ \\\""
                                     ),
-                                    span: Span::new(line, col),
-                                }),
+                                )),
                             }
                             i += 1;
                             col += 1;
@@ -164,10 +157,12 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                         span: start,
                     });
                 } else {
-                    errs.push(LexError {
-                        msg: "незакрытая строка: нет закрывающей `\"`".into(),
-                        span: start,
-                    });
+                    errs.push(Diagnostic::source(
+                        DiagnosticCode::LexUnterminatedString,
+                        Stage::Lex,
+                        start,
+                        "незакрытая строка: нет закрывающей `\"`",
+                    ));
                 }
             }
             _ => {
@@ -194,10 +189,12 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                             kind: Tok::Float(v),
                             span: start,
                         }),
-                        _ => errs.push(LexError {
-                            msg: format!("некорректный числовой литерал `{text}`"),
-                            span: start,
-                        }),
+                        _ => errs.push(Diagnostic::source(
+                            DiagnosticCode::LexInvalidNumber,
+                            Stage::Lex,
+                            start,
+                            format!("некорректный числовой литерал `{text}`"),
+                        )),
                     }
                     col += (end - i) as u32;
                     i = end;
@@ -214,10 +211,12 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                     col += (end - i) as u32;
                     i = end;
                 } else {
-                    errs.push(LexError {
-                        msg: format!("недопустимый символ `{c}`"),
-                        span: start,
-                    });
+                    errs.push(Diagnostic::source(
+                        DiagnosticCode::LexInvalidChar,
+                        Stage::Lex,
+                        start,
+                        format!("недопустимый символ `{c}`"),
+                    ));
                     i += 1;
                     col += 1;
                 }

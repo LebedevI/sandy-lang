@@ -11,3 +11,12 @@
 * AVX2/FMA/BMI в `objdump` b1–b7: **0** совпадений.
 * Проекты: `mandelbrot`, `raytracer`, `mlp_engine`, `fastgrep` — stdout идентичен; `self_bench` — идентичен без временных полей; `nbody` — энергия и счётчики идентичны, сырые кадры недетерминированы между повторными запусками.
 * Полные замеры: `bench/vs_c/RESULTS.md`.
+
+## Этап 35 — 18.12.2026
+
+* `cargo test`: **252 passed**, 36 suites; `cargo fmt --check` — пройден.
+* `bench/vs_c/build.sh`, `check.py`, `run_bench.py`: пройдены; все допуски и выходные значения совпали.
+* `--dump-spec`: **171** операция (170 исходных builtin + `thread.spawn`), **23** кода диагностик, **9** причин оптимизаций.
+* `tests/e2e_stage35.rs`: **8** тестов JSON/CLI/spec/vectorize; вывод детерминирован, stderr в JSON-режиме пуст.
+* Ассемблер b1–b7: **побайтово совпал** с эталоном старого `sandyc`.
+* AVX2/FMA/BMI в `objdump` b1–b7: **0** совпадений.

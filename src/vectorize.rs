@@ -177,13 +177,79 @@ fn ident(name: &str, span: Span) -> Expr {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OptimizationStatus {
+    Applied,
+    Rejected,
+}
+
+impl OptimizationStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OptimizationStatus::Applied => "applied",
+            OptimizationStatus::Rejected => "rejected",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OptimizationReason {
+    AppliedElementwise,
+    AppliedMasked,
+    AppliedReduction,
+    UnsupportedLoopForm,
+    UnsupportedExpression,
+    PossibleAlias,
+    ConditionalStore,
+    ExternalAccumulator,
+    FloatReassociationDisabled,
+}
+
+impl OptimizationReason {
+    pub const ALL: &'static [OptimizationReason] = &[
+        OptimizationReason::AppliedElementwise,
+        OptimizationReason::AppliedMasked,
+        OptimizationReason::AppliedReduction,
+        OptimizationReason::UnsupportedLoopForm,
+        OptimizationReason::UnsupportedExpression,
+        OptimizationReason::PossibleAlias,
+        OptimizationReason::ConditionalStore,
+        OptimizationReason::ExternalAccumulator,
+        OptimizationReason::FloatReassociationDisabled,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OptimizationReason::AppliedElementwise => "applied_elementwise",
+            OptimizationReason::AppliedMasked => "applied_masked",
+            OptimizationReason::AppliedReduction => "applied_reduction",
+            OptimizationReason::UnsupportedLoopForm => "unsupported_loop_form",
+            OptimizationReason::UnsupportedExpression => "unsupported_expression",
+            OptimizationReason::PossibleAlias => "possible_alias",
+            OptimizationReason::ConditionalStore => "conditional_store",
+            OptimizationReason::ExternalAccumulator => "external_accumulator",
+            OptimizationReason::FloatReassociationDisabled => "float_reassociation_disabled",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct OptimizationNote {
+    pub function: String,
+    pub span: Span,
+    pub pass: &'static str,
+    pub status: OptimizationStatus,
+    pub reason: OptimizationReason,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Options {
     /// Разрешить реассоциацию сумм f64/f32 в редукциях (`--vec-reduce`).
     pub vec_reduce: bool,
 }
 
-pub fn run(mut prog: Program, opts: Options) -> Program {
+pub fn run(mut prog: Program, opts: Options) -> (Program, Vec<OptimizationNote>) {
+    let mut notes = Vec::new();
     for f in prog.fns.iter_mut() {
         let mut scope: BTreeMap<String, Ty> = BTreeMap::new();
         for p in &f.params {
@@ -192,11 +258,14 @@ pub fn run(mut prog: Program, opts: Options) -> Program {
         let mut v = VecFn {
             bcasts: Vec::new(),
             opts,
+            function: f.name.clone(),
+            notes: Vec::new(),
         };
         let body = std::mem::take(&mut f.body);
         f.body = v.rewrite_block(body, &scope);
+        notes.extend(v.notes);
     }
-    prog
+    (prog, notes)
 }
 
 struct VecFn {
@@ -204,6 +273,8 @@ struct VecFn {
     /// broadcast-регистры перед векторным `while`: `(выражение, имя __vec_bK)`.
     bcasts: Vec<(Expr, String)>,
     opts: Options,
+    function: String,
+    notes: Vec<OptimizationNote>,
 }
 
 impl VecFn {
@@ -233,13 +304,29 @@ impl VecFn {
                     unreachable!()
                 };
                 match self.try_vectorize(&ind, &init, &cond, wbody, &scope, span) {
-                    Ok((stmts, names)) => {
+                    Ok((stmts, names, reason)) => {
                         for n in names {
                             scope.insert(n, Ty::I64);
                         }
+                        self.notes.push(OptimizationNote {
+                            function: self.function.clone(),
+                            span,
+                            pass: "vectorize",
+                            status: OptimizationStatus::Applied,
+                            reason,
+                        });
                         out.extend(stmts);
                     }
-                    Err((cond, wbody)) => {
+                    Err((cond, wbody, reason)) => {
+                        if let Some(reason) = reason {
+                            self.notes.push(OptimizationNote {
+                                function: self.function.clone(),
+                                span,
+                                pass: "vectorize",
+                                status: OptimizationStatus::Rejected,
+                                reason,
+                            });
+                        }
                         let ext = extended_scope(&scope, &wbody);
                         let body = self.rewrite_block(wbody, &ext);
                         out.push(Stmt::While { cond, body, span });
@@ -306,10 +393,14 @@ impl VecFn {
         body: Vec<Stmt>,
         scope: &BTreeMap<String, Ty>,
         span: Span,
-    ) -> Result<(Vec<Stmt>, Vec<String>), (Expr, Vec<Stmt>)> {
+    ) -> Result<
+        (Vec<Stmt>, Vec<String>, OptimizationReason),
+        (Expr, Vec<Stmt>, Option<OptimizationReason>),
+    > {
         let mut mid = body;
         let orig_body = mid.clone();
-        let fail = || (cond.clone(), orig_body.clone());
+        let candidate = first_mem_op(&mid).is_some() || has_float_reduction(&mid, scope);
+        let fail = |reason| (cond.clone(), orig_body.clone(), candidate.then_some(reason));
         self.bcasts.clear();
 
         // (while (i64.lt i N) ...)
@@ -319,17 +410,17 @@ impl VecFn {
             ..
         } = cond
         else {
-            return Err(fail());
+            return Err(fail(OptimizationReason::UnsupportedLoopForm));
         };
         if c_op != "i64.lt" || c_args.len() != 2 {
-            return Err(fail());
+            return Err(fail(OptimizationReason::UnsupportedLoopForm));
         }
         let n_expr = match &c_args[0] {
             Expr::Ident { name, .. } if name == ind => &c_args[1],
-            _ => return Err(fail()),
+            _ => return Err(fail(OptimizationReason::UnsupportedLoopForm)),
         };
         if !is_i64_expr(n_expr, scope, ind) || !is_i64_expr(init, scope, ind) {
-            return Err(fail());
+            return Err(fail(OptimizationReason::UnsupportedLoopForm));
         }
 
         // Последний оператор — (set i (i64.add i 1)) (допускается `1 i`).
@@ -339,10 +430,10 @@ impl VecFn {
             ..
         }) = mid.pop()
         else {
-            return Err(fail());
+            return Err(fail(OptimizationReason::UnsupportedLoopForm));
         };
         if s_name != ind {
-            return Err(fail());
+            return Err(fail(OptimizationReason::UnsupportedLoopForm));
         }
         let Expr::Call {
             op: i_op,
@@ -350,7 +441,7 @@ impl VecFn {
             ..
         } = &s_val
         else {
-            return Err(fail());
+            return Err(fail(OptimizationReason::UnsupportedLoopForm));
         };
         let inc_ok = i_op == "i64.add"
             && i_args.len() == 2
@@ -360,22 +451,39 @@ impl VecFn {
                 _ => false,
             };
         if !inc_ok {
-            return Err(fail());
+            return Err(fail(OptimizationReason::UnsupportedLoopForm));
         }
 
         // Тип элемента — по первой памятной операции в теле (любой глубины).
-        let elem = first_mem_op(&mid).ok_or_else(fail)?;
+        let Some(elem) = first_mem_op(&mid) else {
+            return Err(fail(OptimizationReason::UnsupportedExpression));
+        };
+
+        let external_accs = find_acc_sets(&mid, scope, &elem, ind);
+        if !self.opts.vec_reduce && !external_accs.is_empty() {
+            let reason = if has_float_reduction(&mid, scope) {
+                OptimizationReason::FloatReassociationDisabled
+            } else {
+                OptimizationReason::ExternalAccumulator
+            };
+            return Err(fail(reason));
+        }
+        if has_conditional_store(&mid) {
+            return Err(fail(OptimizationReason::ConditionalStore));
+        }
 
         // Редукция возможна только по внешнему f64/f32 аккумулятору и только
         // под --vec-reduce (перестановка сумм меняет округление float).
         let acc_candidate = if self.opts.vec_reduce {
-            find_acc_sets(&mid, scope, &elem, ind).into_iter().next()
+            external_accs.into_iter().next()
         } else {
             None
         };
 
         let mut parser = LoopParser::new(&elem, ind, scope, acc_candidate.as_deref());
-        let ops = parser.parse_ops(&mid, BranchPos::Top).ok_or_else(fail)?;
+        let Some(ops) = parser.parse_ops(&mid, BranchPos::Top) else {
+            return Err(fail(OptimizationReason::UnsupportedExpression));
+        };
 
         // Load и store по одной базе допустимы только на идентичном смещении
         // (`y[i] = … y[i]`): итерации независимы. Любой сдвиг вроде
@@ -383,7 +491,7 @@ impl VecFn {
         for (base, coef, res) in &parser.loads {
             if let Some((sc, sr)) = parser.store_offsets.get(base) {
                 if coef != sc || !same_opt_expr(res.as_ref(), sr.as_ref()) {
-                    return Err(fail());
+                    return Err(fail(OptimizationReason::PossibleAlias));
                 }
             }
         }
@@ -391,8 +499,15 @@ impl VecFn {
         let has_store = ops.iter().any(|o| matches!(o, BodyOp::Store { .. }));
         let reduce_acc = parser.found_reduce.clone();
         if !has_store && reduce_acc.is_none() {
-            return Err(fail());
+            return Err(fail(OptimizationReason::UnsupportedExpression));
         }
+        let applied_reason = if reduce_acc.is_some() {
+            OptimizationReason::AppliedReduction
+        } else if ops_have_if(&ops) {
+            OptimizationReason::AppliedMasked
+        } else {
+            OptimizationReason::AppliedElementwise
+        };
 
         let n_accs = if reduce_acc.is_some() { REDUCE_ACCS } else { 1 };
         let step = elem.lanes * n_accs;
@@ -503,7 +618,7 @@ impl VecFn {
             body: orig_body,
             span,
         });
-        Ok((stmts, Vec::new()))
+        Ok((stmts, Vec::new(), applied_reason))
     }
 
     /// Эмит векторных инструкций для проверенных операций тела цикла.
@@ -1107,6 +1222,55 @@ impl<'a> LoopParser<'a> {
     }
 }
 
+fn has_float_reduction(body: &[Stmt], scope: &BTreeMap<String, Ty>) -> bool {
+    body.iter().any(|stmt| match stmt {
+        Stmt::Set { name, value, .. } => {
+            let Some(ty) = scope.get(name) else {
+                return false;
+            };
+            let expected = match ty {
+                Ty::F64 => "f64.add",
+                Ty::F32 => "f32.add",
+                _ => return false,
+            };
+            matches!(
+                value,
+                Expr::Call { op, args, .. }
+                    if op == expected
+                        && args.len() == 2
+                        && matches!(&args[0], Expr::Ident { name: acc, .. } if acc == name)
+            )
+        }
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            has_float_reduction(then_body, scope)
+                || else_body
+                    .as_deref()
+                    .is_some_and(|body| has_float_reduction(body, scope))
+        }
+        _ => false,
+    })
+}
+
+fn has_conditional_store(body: &[Stmt]) -> bool {
+    fn scan(body: &[Stmt], conditional: bool) -> bool {
+        body.iter().any(|stmt| match stmt {
+            Stmt::Expr(Expr::Call { op, .. }) => conditional && op.starts_with("store."),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => scan(then_body, true) || else_body.as_deref().is_some_and(|body| scan(body, true)),
+            Stmt::While { body, .. } => scan(body, true),
+            _ => false,
+        })
+    }
+    scan(body, false)
+}
+
 /// Внешние float-переменные, которым присваивают в теле цикла.
 fn find_acc_sets(
     body: &[Stmt],
@@ -1216,7 +1380,16 @@ fn first_mem_op(body: &[Stmt]) -> Option<Elem> {
             Stmt::Let { value, .. } => scan(value),
             Stmt::Set { value, .. } => scan(value),
             Stmt::Expr(e) => scan(e),
-            _ => None,
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => scan(cond)
+                .or_else(|| first_mem_op(then_body))
+                .or_else(|| else_body.as_deref().and_then(first_mem_op)),
+            Stmt::While { cond, body, .. } => scan(cond).or_else(|| first_mem_op(body)),
+            Stmt::Ret { value, .. } => value.as_ref().and_then(scan),
         };
         if hit.is_some() {
             return hit;
