@@ -243,6 +243,7 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 | `self_bench` | бенчмарк, который сам меряет себя: `time.now_ns` и GFLOPS внутри программы | `./projects/self_bench/self_bench` |
 | `synth` | векторный аудиосинтезатор: бас, пэд, бочка, хай-хэт, дилей, лимитер → WAV | `./projects/synth/synth` (пишет `projects/synth/track.wav`) |
 | `x11_window` | живое окно X11 «сырым» протоколом: рукопожатие с MIT-MAGIC-COOKIE-1, CreateWindow, заливки, шрифт `fixed` | `./projects/x11_window/x11_window` |
+| `snake` | змейка 24×24 в X11: стрелки/WASD, `R` — заново, `Esc` — выход; самопроверка логики через `--self-test` | `./projects/snake/snake` |
 | `nbody` | столкновение двух спиральных галактик: O(N²) на `vec4d`, Velocity Verlet, 4 потока, шлейфы и свечение | `./projects/nbody/nbody 300 raw \| ffmpeg -f rawvideo -pix_fmt rgb24 -s 1280x720 -r 30 -i - -c:v libx264 -pix_fmt yuv420p -crf 18 projects/nbody/galaxy_collision.mp4` |
 
 Сборка какого-либо проекта (пример для `synth`, у остальных так же):

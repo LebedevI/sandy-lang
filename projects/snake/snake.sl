@@ -255,7 +255,7 @@
   (store.u32 tx 8 39)
   (store.u32 tx 12 31)
   (store.u8 tx 16 8)
-  (store.u32 tx 20 9)
+  (store.u32 tx 20 11)
   (call cp tx 24 "Sandy Snake" 11)
   (call xw (load.i64 st 0) tx 36)
   ;; MapWindow
@@ -305,10 +305,6 @@
   (store.u16 tx 32 (i64.and (i64.shr rect 32) 0xFFFF))
   (store.u16 tx 34 (i64.and (i64.shr rect 48) 0xFFFF))
   (ret (call xw (load.i64 st 0) tx 36)))
-
-(fn rect ((x i64) (y i64) (w i64) (h i64)) i64
-  (ret (i64.or (i64.or x (i64.shl y 16))
-               (i64.or (i64.shl w 32) (i64.shl h 48)))))
 
 ;; ImageText8 в произвольной точке окна.
 (fn textat ((st ptr) (tx ptr) (pos i64) (s ptr) (n i64) (color i64)) i64
@@ -437,22 +433,25 @@
 
 ;; ----------------------------------------------------------- отрисовка
 
-(fn cell_px ((cell i64) (base i64)) i64
-  (let (v i64) (i64.mul cell 24))
-  (set v (i64.add v base))
-  (ret v))
-
 (fn paint ((st ptr) (tx ptr) (rx ptr) (g ptr)) i64
-  (call fill st tx (call rect 0 0 640 672) 0x00101820)
+  (call fill st tx 0x02A0028000000000 0x00101820)
   (call text st tx 24 "SNAKE - SandyLang" 17 0x00FFFFFF)
   (call cp rx 1024 "SCORE " 6)
   (let (score_len i64) (call pdec rx 1030 (load.i64 g 4144)))
+  (set score_len (i64.sub score_len 1024))
   (call text st tx 44 (ptr.add rx 1024) score_len 0x00A0C0D0)
-  (call fill st tx (call rect 28 60 584 584) 0x00304858)
-  (call fill st tx (call rect 32 64 576 576) 0x00182830)
-  (let (food_x i64) (call cell_px (load.i64 g 4120) 34))
-  (let (food_y i64) (call cell_px (load.i64 g 4128) 66))
-  (call fill st tx (call rect food_x food_y 20 20) 0x00FF5555)
+  (call fill st tx 0x02480248003C001C 0x00304858)
+  (call fill st tx 0x0240024000400020 0x00182830)
+  (let (food_x i64) (load.i64 g 4120))
+  (let (food_y i64) (load.i64 g 4128))
+  (set food_x (i64.mul food_x 24))
+  (set food_y (i64.mul food_y 24))
+  (set food_x (i64.add food_x 34))
+  (set food_y (i64.add food_y 66))
+  (set food_y (i64.shl food_y 16))
+  (let (food_rect i64) (i64.or food_x food_y))
+  (set food_rect (i64.or food_rect 0x0014001400000000))
+  (call fill st tx food_rect 0x00FF5555)
   (let (i i64) 0)
   (let (color i64) 0)
   (while (i64.lt i (load.i64 g 4096))
@@ -463,10 +462,13 @@
     (set body_y (i64.mul body_y 24))
     (set body_x (i64.add body_x 34))
     (set body_y (i64.add body_y 66))
-    (call fill st tx (call rect body_x body_y 20 20) color)
+    (set body_y (i64.shl body_y 16))
+    (let (body_rect i64) (i64.or body_x body_y))
+    (set body_rect (i64.or body_rect 0x0014001400000000))
+    (call fill st tx body_rect color)
     (set i (i64.add i 1)))
   (if (i64.ne (load.i64 g 4152) 0)
-      (call fill st tx (call rect 120 280 400 104) 0x00101018)
+      (call fill st tx 0x0068019001180078 0x00101018)
       (else (set g g)))
   (if (i64.eq (load.i64 g 4152) 1)
       (call textat st tx (i64.or 264 (i64.shl 316 16)) "GAME OVER" 9 0x00FF6666)
