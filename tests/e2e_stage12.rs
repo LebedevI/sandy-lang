@@ -159,7 +159,7 @@ fn broadcast_of_variable_uses_register_value() {
 /// Многопоточный расчёт: 100 млн интервалов, 4 ядра, 15 верных знаков.
 #[test]
 fn bench_pi_reaches_15_digits() {
-    let src = include_str!("../bench_pi.sl");
+    let src = include_str!("../bench/micro/bench_pi.sl");
     let d = compile_ok("pi_bench", src);
     let (code, out) = run_prog(&d);
     assert_eq!(code, 0);

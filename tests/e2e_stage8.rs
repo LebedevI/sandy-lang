@@ -143,7 +143,7 @@ fn nested_loop_has_no_frame_traffic() {
 /// в горячей части `_start`.
 #[test]
 fn bench_dot_v3_outer_loop_is_clean() {
-    let src = include_str!("../bench_dot_v3.sl");
+    let src = include_str!("../bench/micro/bench_dot_v3.sl");
     let d = compile_ok("bench_v3_stage8", src);
     assert_eq!(exit_code(&d), 192);
 

@@ -189,7 +189,7 @@ fn inline_call_in_while_condition_rejected() {
 /// dot64_fast в виде отдельной функции не существует.
 #[test]
 fn bench_dot_v3_inlined() {
-    let src = include_str!("../bench_dot_v3.sl");
+    let src = include_str!("../bench/micro/bench_dot_v3.sl");
     let d = compile_ok("bench_v3", src);
     assert_eq!(exit_code(&d), 192);
 

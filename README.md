@@ -264,13 +264,15 @@ ffprobe projects/synth/track.wav      # pcm_s16le, 48000 Hz, 2 ch, 16.00 s
 Микро-тест 10 млн пар `store+load`: 0.004 с → 0.083 с (≈21×), без флага
 оверхед ровно нулевой — ни хелпера, ни таблицы, ни одного лишнего байта.
 
-### Примеры и бенчмарки в корне
+### Примеры и бенчмарки
 
 `examples/` — маленькие программы по темам (`exit42`, `02_while_sum`,
-`03_vec8f`, `04_vec4d`, `05_vec4i`). В корне: `bench_mt.sl` (AES на 4 потоках),
-`bench_pi.sl`
-(π на `vec4d`), `bench_dot*.sl` (эволюция dot product от 509 до 27.3 такта),
-`bench_crypto.sl`, `demo_report.sl`.
+`03_vec8f`, `04_vec4d`, `05_vec4i`) и демонстрация вывода `demo_report.sl`.
+
+`bench/micro/` — автономные микробенчмарки: `bench_mt.sl` (AES на 4 потоках),
+`bench_pi.sl` (π на `vec4d`), `bench_dot*.sl` (эволюция dot product от 509 до
+27.3 такта), `bench_crypto.sl` и исходный `dot_product.sl`. Регрессионный стенд
+сравнения с GCC находится в `bench/vs_c/`.
 
 ## 4. Документация для LLM
 

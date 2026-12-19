@@ -164,7 +164,7 @@ fn bad_strings_rejected() {
 /// Демонстрационная программа: CRC32C + раунд AES-128 + AVX dot product.
 #[test]
 fn demo_report_output() {
-    let src = include_str!("../demo_report.sl");
+    let src = include_str!("../examples/demo_report.sl");
     let (code, out) = stdout_of("demo_report", src);
     assert_eq!(code, 0);
     let expected = "SandyLang demo report\n\

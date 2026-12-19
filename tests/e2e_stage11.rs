@@ -202,7 +202,7 @@ fn spawn_rejects_bad_worker() {
 /// Многопоточный бенчмарк: 4 потока × AES-128, 8 ГБ суммарно.
 #[test]
 fn bench_mt_runs_four_threads() {
-    let src = include_str!("../bench_mt.sl");
+    let src = include_str!("../bench/micro/bench_mt.sl");
     let d = compile_ok("mt_bench", src);
     let (code, out) = run_prog(&d);
     assert_eq!(code, 0);

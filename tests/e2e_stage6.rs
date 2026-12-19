@@ -106,7 +106,7 @@ fn avx_hadd_ps_works_on_both_lanes() {
 /// dot64_fast из bench_dot_v2: в цикле и в редукции нет обращений к стеку.
 #[test]
 fn dot64_fast_has_no_stack_traffic() {
-    let src = include_str!("../bench_dot_v2.sl");
+    let src = include_str!("../bench/micro/bench_dot_v2.sl");
     let d = compile_ok("stackless", src);
     assert_eq!(exit_code(&d), 192);
 

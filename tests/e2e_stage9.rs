@@ -171,7 +171,7 @@ fn large_immediates_are_compared_correctly() {
 /// без обращений к кадру в горячем цикле.
 #[test]
 fn bench_crypto_compiles_and_runs() {
-    let src = include_str!("../bench_crypto.sl");
+    let src = include_str!("../bench/micro/bench_crypto.sl");
     let d = compile_ok("bench_crypto", src);
     assert_eq!(exit_code(&d), 0);
 
