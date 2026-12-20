@@ -1,23 +1,14 @@
 //! CLI-компилятор SandyLang: `.sl` -> NASM `.asm` -> ELF64 через nasm и ld.
 
-mod ast;
-mod codegen;
-mod diagnostic;
-mod inline;
-mod lexer;
-mod parser;
-mod sema;
-mod spec;
-mod vectorize;
-
 use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
-use vectorize::OptimizationNote;
+use sandyc::diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
+use sandyc::vectorize::OptimizationNote;
+use sandyc::{codegen, inline, lexer, parser, sema, spec, vectorize};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiagnosticsMode {

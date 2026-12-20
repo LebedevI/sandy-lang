@@ -1,0 +1,20 @@
+//! Библиотека компилятора SandyLang.
+//!
+//! Общий front-end (`lexer`, `parser`, `ast`, `sema`), оптимизации (`inline`,
+//! `vectorize`), кодогенератор (`codegen`), диагностика (`diagnostic`),
+//! машинный манифест (`spec`) и эталонная модель семантики (`interp`, этап 39).
+//!
+//! `sandyc` (`src/main.rs`) — тонкий CLI поверх этой библиотеки. Эталонная
+//! модель не обращается к `codegen`/`vectorize`/`inline` и используется
+//! differential-стендом (`tests/model_l1.rs` и последующие этапы 39).
+
+pub mod ast;
+pub mod codegen;
+pub mod diagnostic;
+pub mod inline;
+pub mod interp;
+pub mod lexer;
+pub mod parser;
+pub mod sema;
+pub mod spec;
+pub mod vectorize;
