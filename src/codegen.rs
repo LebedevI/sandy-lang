@@ -1881,14 +1881,95 @@ impl Codegen {
     }
 
     fn gen_block(&mut self, body: &[Stmt]) -> Result<bool, CodegenError> {
-        let mut ended = false;
+        // Смещения слотов, объявленных НЕПОСРЕДСТВЕННО в этом блоке:
+        // освобождать прижатые регистры можно только для них (переменные
+        // внешних блоков видны и после выхода из вложенного блока).
+        let mut own_offsets: std::collections::BTreeSet<i32> = Default::default();
         for s in body {
+            if let Stmt::Let { name, .. } = s {
+                if let Some((off, _)) = self.slots.get(name) {
+                    own_offsets.insert(*off);
+                }
+            }
+        }
+        let mut ended = false;
+        for (i, s) in body.iter().enumerate() {
             if ended {
                 break;
             }
             ended = self.gen_stmt(s)?;
+            if !ended {
+                self.release_dead_inline_pins(&body[i + 1..], &own_offsets);
+            }
         }
         Ok(ended)
+    }
+
+    /// Освободить прижатые регистры встроенных временных (`__inl_*`),
+    /// объявленных в этом блоке и больше не читаемых в его оставшейся части.
+    ///
+    /// Каждое место встраивания (`inline fn` и автоинлайнинг) объявляет
+    /// уникальные `__inl_<id>_*`; раньше они оставались прижатыми до конца
+    /// функции, и несколько вызовов маленькой функции в одном блоке
+    /// исчерпывали пул скретч-регистров («выражение слишком сложное»).
+    /// Освобождаем только верхние регистры пула — стековая дисциплина
+    /// аллокатора не нарушается; значение умершей переменной в слот не
+    /// пишется (её больше никто не прочитает).
+    fn release_dead_inline_pins(
+        &mut self,
+        rest: &[Stmt],
+        own_offsets: &std::collections::BTreeSet<i32>,
+    ) {
+        if self.pinned.is_empty() {
+            return;
+        }
+        let mut reads: Vec<&str> = Vec::new();
+        collect_reads(rest, &mut reads);
+        loop {
+            let mut freed_any = false;
+            for want_int in [true, false] {
+                let top = if want_int {
+                    self.int_next
+                } else {
+                    self.vec_next
+                };
+                if top == 0 {
+                    continue;
+                }
+                let idx = top - 1;
+                let cand: Option<(i32, usize, Ty)> = self
+                    .pinned
+                    .iter()
+                    .find(|(_, v)| {
+                        let (i, ty) = **v;
+                        i == idx && (cls_of(ty) == Cls::Int) == want_int
+                    })
+                    .map(|(&off, v)| (off, v.0, v.1));
+                let Some((off, pidx, ty)) = cand else {
+                    continue;
+                };
+                if !own_offsets.contains(&off) {
+                    continue;
+                }
+                let Some(name) = self
+                    .slots
+                    .iter()
+                    .find(|(_, (o, _))| *o == off)
+                    .map(|(n, _)| n.clone())
+                else {
+                    continue;
+                };
+                if !name.starts_with("__inl_") || reads.iter().any(|r| *r == name) {
+                    continue;
+                }
+                self.pinned.remove(&off);
+                self.free(ty, pidx);
+                freed_any = true;
+            }
+            if !freed_any {
+                break;
+            }
+        }
     }
 
     fn gen_stmt(&mut self, s: &Stmt) -> Result<bool, CodegenError> {

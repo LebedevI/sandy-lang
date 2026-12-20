@@ -16,5 +16,6 @@ pub mod interp;
 pub mod lexer;
 pub mod parser;
 pub mod sema;
+pub mod slgen;
 pub mod spec;
 pub mod vectorize;

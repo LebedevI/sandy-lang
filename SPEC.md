@@ -1437,6 +1437,9 @@ front-end (`lexer`, `parser`, `ast`, `sema`) модель использоват
 | L4 | `vec4i`/`vec4f`/`vec8f`/`vec4d`, `sse.*`/`avx.*`/`aes.*`/`sse4.crc32c` | план этапа 39 |
 | L5 | детерминированные `atomic.*` в одном потоке (`load_i64`/`store_i64`/`add_i64`) | план этапа 39 |
 
+Генератор `slgen` (этап 39) реализует уровни L1–L2 (см. §13.6), модель —
+исполняет их (`eval` + `run_program`); уровни L3–L5 — план этапа.
+
 Вне модели (генератор такие операции не порождает): `time.*`,
 `sys.clock_gettime`, `thread.spawn`, `sys.futex_*`, `cpu.pause`, сетевые
 syscall'ы (`sys.socket`/`bind`/`connect`/`accept`/`setsockopt`/`listen`),
@@ -1503,8 +1506,9 @@ Differential-стенд сравнивает эталонную модель и 
 
 Компилятор собирается из библиотеки `sandyc` (`src/lib.rs`: `ast`, `lexer`,
 `parser`, `sema`, `inline`, `vectorize`, `codegen`, `diagnostic`, `spec`,
-`interp`) и тонких CLI `src/main.rs` (`sandyc`) и `src/bin/slref.rs`
-(`slref`). Модель (`sandyc::interp`):
+`interp`, `slgen`) и тонких CLI `src/main.rs` (`sandyc`), `src/bin/slref.rs`
+(`slref`), `src/bin/slgen.rs` (`slgen`) и `src/bin/sldiff.rs` (`sldiff`).
+Модель (`sandyc::interp`):
 `eval(op, &[Value]) -> Result<Value, ModelError>` для операций L1
 (`Value::{I64, F32, F64}`, `ModelError::{Trap, Undefined, Unsupported,
 TypeError}`), `run_program(&Program, Options) -> RunResult` для программы
@@ -1544,3 +1548,36 @@ stderr `slref: limit: …` (по умолчанию 50 000 000 шагов; ша�
 или итерация цикла, `--max-steps N`). Все служебные сообщения модели
 начинаются с `slref: `, поэтому differential-стенд отличает их от вывода
 программы (коды 0–255 — это код из `sys.exit`).
+
+### 13.6. Генератор `slgen` и дифференциальный стенд `sldiff` (L1–L2)
+
+```
+slgen --seed <S> --level <1|2> [--out <файл>] [--no-inline-fns]
+sldiff --seed <S> [--count <N>] [--level <1|2>] [--sandyc <path>]
+       [--variants <список>] [--repro-dir <dir>] [--max-steps <N>]
+       [--timeout-ms <N>] [--no-inline-fns]
+```
+
+`slgen` детерминированно (один seed → один текст; комментарий
+`; slgen seed=… level=…` в первой строке) строит корректную программу
+уровня **L1** (скаляры `i64`/`f32`/`f64`, конверсии, `print.*`, `sys.exit`,
+глубокая цепочка `and/or/xor` глубины 9–12) или **L2** (плюс `if`/`else`,
+функции с 1–2 параметрами, `inline fn`, ограниченный `while` в отдельной
+функции, шаблонная рекурсия с убывающим аргументом). Гарантии генератора:
+делитель `i64.div/rem` — положительный литерал (нет trap-исходов), циклы
+ограничены литеральным пределом, аргумент рекурсии — в `[0, 4]`, числа
+переменных в функции ограничены (пул скретч-регистров кодогена не
+исчерпывается). Уровни L3–L5 (память, SIMD, атомики) — план этапа 39.
+
+`sldiff` для каждого seed-а генерирует программу, компилирует её каждым
+вариантом (по умолчанию `default`, `--no-vec`, `--no-inline`,
+`--vec-reduce`, `--bounds-check`), запускает ELF с таймаутом (5 с), исполняет
+модель `run_program` и сверяет по правилам §13.3 (исход/сигнал, stdout
+побитово, пустой stderr нативного ELF); варианты дополнительно сравниваются
+с `default` (для L1–L2 все варианты обязаны совпадать побитово, включая
+`--vec-reduce` — генератор не делает float-сумм циклами). При любом
+расхождении, ошибке компиляции или ошибке модели исходник и отчёт
+сохраняются в `--repro-dir` (по умолчанию `docs/repro/stage39/`):
+`seed-<S>-L<L>.sl` и `.report.txt`. Коды: 0 — расхождений нет, 1 — найдены,
+2 — ошибка CLI. Расширенный прогон вне `cargo test`:
+`scripts/diff-fuzz.sh [level] [count] [seed0]`.
