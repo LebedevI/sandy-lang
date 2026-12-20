@@ -424,9 +424,9 @@
 
 ;; ---------- запись файла ----------
 (fn save ((base ptr) (ns i64)) void
-  (let (path ptr) (sys.argv 1))
-  (if (i64.lt (sys.argc) 2)
-      (set path "projects/synth/track.wav")
+  (let (path ptr) "projects/synth/track.wav")
+  (if (i64.ge (sys.argc) 2)
+      (set path (sys.argv 1))
       (else (set path path)))
   (let (fd i64) (sys.open path 577 420))
   (if (i64.lt fd 0) (call die) (else (set fd fd)))

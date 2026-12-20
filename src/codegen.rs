@@ -3195,10 +3195,12 @@ impl Codegen {
                     self.ins(&format!("imul {rd}, qword [rsp]"));
                 } else if op == "i64.add" {
                     self.ins(&format!("add {rd}, qword [rsp]"));
-                } else {
+                } else if op == "i64.sub" {
                     // lhs - rhs = -(rhs - lhs)
                     self.ins(&format!("neg {rd}"));
                     self.ins(&format!("add {rd}, qword [rsp]"));
+                } else {
+                    self.ins(&format!("{arith} {rd}, qword [rsp]"));
                 }
                 self.drop_spill(Ty::I64);
             }
@@ -3980,7 +3982,11 @@ impl Codegen {
     /// Операнд памяти для «чистой» загрузки через промотированный указатель
     /// (`p` уже в регистре). Для переменной в слоте так делать нельзя: слот
     /// хранит сам адрес, и `[rbp-8+rax]` указывал бы в кадр, а не в буфер.
+    /// Под `--bounds-check` загрузка идёт через gen_load/gen_vec_load с guard.
     fn mem_of(&self, e: &Expr) -> Option<String> {
+        if self.bounds_check {
+            return None;
+        }
         let Expr::Call { op, args, .. } = e else {
             return None;
         };

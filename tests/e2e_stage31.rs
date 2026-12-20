@@ -307,6 +307,36 @@ fn tails_and_edge_lengths() {
     assert_matches_no_vec("s31_tails", &src);
 }
 
+/// Условие векторной части не должно переполняться на границах i64.
+/// Для больших стартов адрес остаётся аффинным относительно начала диапазона.
+#[test]
+fn extreme_loop_bounds_match_no_vec() {
+    let max = "9223372036854775807";
+    let min = "(i64.sub -9223372036854775807 1)";
+    for (name, init, n) in [
+        ("min", "0", min),
+        ("negative", "0", "-3"),
+        ("zero", "0", "0"),
+        ("short", "0", "3"),
+        ("exact", "0", "4"),
+        ("max_tail", "(i64.sub 9223372036854775807 2)", max),
+        ("max_vector", "(i64.sub 9223372036854775807 6)", max),
+    ] {
+        let src = format!(
+            r#"(fn _start () void
+  (let (x ptr) (alloc_aligned 64 64))
+  (let (i i64) {init})
+  (while (i64.lt i {n})
+    (store.f64 x (i64.mul (i64.sub i {init}) 8) 1.0)
+    (set i (i64.add i 1)))
+  (print.i64 i)
+  (sys.exit 0))"#
+        );
+        let ins = assert_matches_no_vec(&format!("s31_bound_{name}"), &src);
+        assert_has_ymm(&ins, "vmovups");
+    }
+}
+
 /// Конверсии инвариантов всех разрешённых видов внутри тела цикла.
 #[test]
 fn invariant_conversions() {
@@ -469,6 +499,55 @@ fn reject_load_store_alias_same_base() {
         src,
         "1.000000000000000\n2.000000000000000\n3.000000000000000\n4.000000000000000\n5.000000000000000\n6.000000000000000\n7.000000000000000\n8.000000000000000\n9.000000000000000\n",
     );
+}
+
+/// Разные имена могут содержать один адрес: `a[i+1] = b[i]` при `a = b = x`
+/// обязано остаться скалярным и совпасть с `--no-vec`.
+#[test]
+fn reject_load_store_alias_different_names() {
+    let src = r#"
+(fn _start () void
+  (let (x ptr) (alloc_aligned 256 64))
+  (let (i i64) 0)
+  (while (i64.lt i 20)
+    (store.f64 x (i64.mul i 8) (i64.to_f64 i))
+    (set i (i64.add i 1)))
+  (let (a ptr) x)
+  (let (b ptr) x)
+  (let (j i64) 0)
+  (while (i64.lt j 19)
+    (store.f64 a (i64.add (i64.mul j 8) 8) (load.f64 b (i64.mul j 8)))
+    (set j (i64.add j 1)))
+  (let (k i64) 0)
+  (while (i64.lt k 20)
+    (print.f64 (load.f64 x (i64.mul k 8)))
+    (set k (i64.add k 1)))
+  (sys.exit 0))
+"#;
+    let ins = assert_matches_no_vec("s31_neg_alias_names", src);
+    assert_no_ymm(&ins);
+}
+
+#[test]
+fn reject_store_store_alias_different_names() {
+    let src = r#"
+(fn _start () void
+  (let (x ptr) (alloc_aligned 256 64))
+  (let (a ptr) x)
+  (let (b ptr) x)
+  (let (i i64) 1)
+  (while (i64.lt i 9)
+    (store.f64 a (i64.mul (i64.sub i 1) 8) 1.0)
+    (store.f64 b (i64.mul i 8) 2.0)
+    (set i (i64.add i 1)))
+  (let (k i64) 0)
+  (while (i64.lt k 10)
+    (print.f64 (load.f64 x (i64.mul k 8)))
+    (set k (i64.add k 1)))
+  (sys.exit 0))
+"#;
+    let ins = assert_matches_no_vec("s31_neg_store_alias_names", src);
+    assert_no_ymm(&ins);
 }
 
 /// Редукция: накопление в переменную, объявленную до цикла.

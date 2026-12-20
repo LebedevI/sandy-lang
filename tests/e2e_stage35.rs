@@ -600,6 +600,11 @@ fn optimization_rejection_reasons_and_scalar_silence() {
         assert!(note.get("span").get("line").number() > 0);
     }
 
+    let aliased_names = "(fn _start () void (let (x ptr) (alloc_aligned 256 64)) (let (a ptr) x) (let (b ptr) x) (let (i i64) 0) (while (i64.lt i 8) (store.f64 a (i64.add (i64.mul i 8) 8) (load.f64 b (i64.mul i 8))) (set i (i64.add i 1))) (sys.exit 0))";
+    let (out, json) = compile_json(&dir, aliased_names, &["-S"]);
+    assert!(out.status.success());
+    assert_eq!(reasons(&json), vec!["possible_alias"]);
+
     let scalar = "(fn _start () void (let (i i64) 0) (while (i64.lt i 8) (set i (i64.add i 1))) (sys.exit 0))";
     let (_, json) = compile_json(&dir, scalar, &["-S"]);
     assert!(json.get("optimizations").array().is_empty());

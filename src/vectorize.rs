@@ -25,9 +25,9 @@
 //! Редукции сумм (`set acc (f64.add acc X)` / f32) включаются только флагом
 //! `--vec-reduce`: они реассоциируют сложение float (4 независимых YMM-
 //! аккумулятора по 4/8 ланок, финальное дерево сложений и `avx.reduce_add_*`,
-//! затем `INIT_ACC + reduce + хвост`). Вызовы, вложенные циклы и алиасы
-//! load/store по одной базе с разными смещениями запрещены (консервативно:
-//! ложный отказ, не ложный прогон).
+//! затем `INIT_ACC + reduce + хвост`). Вызовы, вложенные циклы и обращения
+//! к памяти с недоказанной независимостью запрещены (консервативно: ложный
+//! отказ, не ложный прогон).
 //!
 //! Скалярные типы: f64 (4 ланки, `vec4d`) и f32 (8 ланок, `vec8f`).
 //! Векторный цикл идёт по исходной индукционной переменной, граница
@@ -40,7 +40,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ast::{Expr, Program, Span, Stmt, Ty};
+use crate::ast::{Expr, FnDef, Program, Span, Stmt, Ty};
 
 /// Параметры векторизации для скалярного типа.
 #[derive(Clone, Copy, PartialEq)]
@@ -257,10 +257,13 @@ pub fn run(mut prog: Program, opts: Options) -> (Program, Vec<OptimizationNote>)
         }
         let mut v = VecFn {
             bcasts: Vec::new(),
+            ptrs: BTreeMap::new(),
+            emit_ind: String::new(),
             opts,
             function: f.name.clone(),
             notes: Vec::new(),
         };
+        v.ptrs = pointer_origins(f);
         let body = std::mem::take(&mut f.body);
         f.body = v.rewrite_block(body, &scope);
         notes.extend(v.notes);
@@ -268,10 +271,26 @@ pub fn run(mut prog: Program, opts: Options) -> (Program, Vec<OptimizationNote>)
     (prog, notes)
 }
 
+#[derive(Clone)]
+enum PtrOrigin {
+    Unknown,
+    Alloc {
+        id: Span,
+        size: Option<i64>,
+        offset: Option<i64>,
+    },
+}
+
 struct VecFn {
     /// Инвариантные скалярные выражения текущего цикла, вынесенные в
     /// broadcast-регистры перед векторным `while`: `(выражение, имя __vec_bK)`.
     bcasts: Vec<(Expr, String)>,
+    ptrs: BTreeMap<String, PtrOrigin>,
+    /// Имя индукционной переменной в эмитируемом векторном теле. Обычно
+    /// совпадает с исходным `ind`, но под внешним guard-`if` это локальная
+    /// копия `__vec_iv_<ind>`: копия объявлена внутри ветки и потому
+    /// промоутится в регистр, не упираясь в резерв пула (см. Этап 37).
+    emit_ind: String,
     opts: Options,
     function: String,
     notes: Vec<OptimizationNote>,
@@ -485,12 +504,41 @@ impl VecFn {
             return Err(fail(OptimizationReason::UnsupportedExpression));
         };
 
-        // Load и store по одной базе допустимы только на идентичном смещении
-        // (`y[i] = … y[i]`): итерации независимы. Любой сдвиг вроде
-        // `x[i] = x[i-1] + 1` создаёт перекрёстную зависимость — отказ.
+        // Разные имена указателей недостаточны для доказательства независимости:
+        // они могут содержать один адрес. Допустимы обращения к разным
+        // allocation, к одному адресу с идентичным смещением и к доказуемо
+        // непересекающимся диапазонам одного allocation.
         for (base, coef, res) in &parser.loads {
-            if let Some((sc, sr)) = parser.store_offsets.get(base) {
-                if coef != sc || !same_opt_expr(res.as_ref(), sr.as_ref()) {
+            for (store, (sc, sr)) in &parser.store_offsets {
+                if !self.independent_access(
+                    base,
+                    *coef,
+                    res.as_ref(),
+                    store,
+                    *sc,
+                    sr.as_ref(),
+                    init,
+                    n_expr,
+                    &elem,
+                ) {
+                    return Err(fail(OptimizationReason::PossibleAlias));
+                }
+            }
+        }
+        let stores: Vec<_> = parser.store_offsets.iter().collect();
+        for (i, (a, (ac, ar))) in stores.iter().enumerate() {
+            for (b, (bc, br)) in stores.iter().skip(i + 1) {
+                if !self.independent_access(
+                    a,
+                    *ac,
+                    ar.as_ref(),
+                    b,
+                    *bc,
+                    br.as_ref(),
+                    init,
+                    n_expr,
+                    &elem,
+                ) {
                     return Err(fail(OptimizationReason::PossibleAlias));
                 }
             }
@@ -513,6 +561,8 @@ impl VecFn {
         let step = elem.lanes * n_accs;
         let needs_all_ones = ops_have_if(&ops);
         let all_ones_name = format!("__vec_allones_{ind}");
+        let vid = format!("__vec_iv_{ind}");
+        self.emit_ind = vid.clone();
 
         let mut vec_body: Vec<Stmt> = Vec::new();
         for k in 0..n_accs {
@@ -571,26 +621,57 @@ impl VecFn {
             });
         }
 
-        // Граница инвариантна и чиста, поэтому инлайнится в условие.
-        // Сравнение `(N - step) >= i` знаковое: при N < step разность
-        // отрицательна и векторных итераций не выполняется.
+        // При N < MIN + step даже диапазон от MIN содержит меньше одного
+        // векторного шага. Внешняя проверка не даёт N - step переполниться.
+        // Для остальных N прежнее знаковое сравнение безопасно: при N < step
+        // разность отрицательна и векторных итераций не выполняется.
+        // Счётчик векторной части — локальная копия внутри ветки: `if` перед
+        // циклом сбрасывает прижатые значения, а копия, объявленная веткой,
+        // снова прижимается/промоутится и не теряет регистр в плотных функциях.
         vec_body.push(Stmt::Set {
-            name: ind.to_string(),
-            value: call("i64.add", vec![ident(ind, span), int_lit(step, span)], span),
-            span,
-        });
-        stmts.push(Stmt::While {
-            cond: call(
-                "i64.ge",
-                vec![
-                    call("i64.sub", vec![n_expr.clone(), int_lit(step, span)], span),
-                    ident(ind, span),
-                ],
+            name: vid.clone(),
+            value: call(
+                "i64.add",
+                vec![ident(&vid, span), int_lit(step, span)],
                 span,
             ),
-            body: vec_body,
             span,
         });
+        stmts.push(Stmt::If {
+            cond: call(
+                "i64.ge",
+                vec![n_expr.clone(), int_lit(i64::MIN + step, span)],
+                span,
+            ),
+            then_body: vec![
+                Stmt::Let {
+                    name: vid.clone(),
+                    ty: Ty::I64,
+                    value: ident(ind, span),
+                    span,
+                },
+                Stmt::While {
+                    cond: call(
+                        "i64.ge",
+                        vec![
+                            call("i64.sub", vec![n_expr.clone(), int_lit(step, span)], span),
+                            ident(&vid, span),
+                        ],
+                        span,
+                    ),
+                    body: vec_body,
+                    span,
+                },
+                Stmt::Set {
+                    name: ind.to_string(),
+                    value: ident(&vid, span),
+                    span,
+                },
+            ],
+            else_body: None,
+            span,
+        });
+        self.emit_ind.clear();
 
         // Финальная свёртка аккумуляторов и редукция ланок:
         // строго `INIT_ACC + reduce(lane_sums)`, затем скалярный хвост.
@@ -621,6 +702,67 @@ impl VecFn {
         Ok((stmts, Vec::new(), applied_reason))
     }
 
+    fn independent_access(
+        &self,
+        a: &str,
+        ac: i64,
+        ar: Option<&Expr>,
+        b: &str,
+        bc: i64,
+        br: Option<&Expr>,
+        init: &Expr,
+        n: &Expr,
+        elem: &Elem,
+    ) -> bool {
+        if let (Some(init), Some(n)) = (int_const(init), int_const(n)) {
+            if init >= n {
+                return true;
+            }
+        }
+        let ao = self.ptrs.get(a).unwrap_or(&PtrOrigin::Unknown);
+        let bo = self.ptrs.get(b).unwrap_or(&PtrOrigin::Unknown);
+        let same_base = a == b
+            || match (ao, bo) {
+                (
+                    PtrOrigin::Alloc {
+                        id: ai, offset: ao, ..
+                    },
+                    PtrOrigin::Alloc {
+                        id: bi, offset: bo, ..
+                    },
+                ) => ai == bi && ao.is_some() && ao == bo,
+                _ => false,
+            };
+        if same_base {
+            return ac == bc && same_opt_expr(ar, br);
+        }
+        if let (
+            PtrOrigin::Alloc {
+                id: ai,
+                size: asize,
+                offset: aoff,
+            },
+            PtrOrigin::Alloc {
+                id: bi,
+                offset: boff,
+                ..
+            },
+        ) = (ao, bo)
+        {
+            if ai != bi {
+                return true;
+            }
+            if let (Some(size), Some(aoff), Some(boff)) = (*asize, *aoff, *boff) {
+                let arange = access_range(aoff, ac, ar, init, n, size, elem.size);
+                let brange = access_range(boff, bc, br, init, n, size, elem.size);
+                if let (Some((a0, a1)), Some((b0, b1))) = (arange, brange) {
+                    return a1 <= b0 || b1 <= a0;
+                }
+            }
+        }
+        false
+    }
+
     /// Эмит векторных инструкций для проверенных операций тела цикла.
     /// `cur` — текущие значения изменённых в ветке темпов (SSA-подстановка);
     /// `shift` — смещение в байтах для k-го аккумулятора редукции.
@@ -638,7 +780,8 @@ impl VecFn {
         acc_idx: i64,
     ) {
         let elem = &p.elem;
-        let ind = p.ind;
+        let ind = self.emit_ind.clone();
+        let ind = ind.as_str();
         for op in ops {
             match op {
                 BodyOp::LetTemp { name, value, span } => {
@@ -814,7 +957,7 @@ impl VecFn {
                         // Инвариантная загрузка: один элемент на все ланки.
                         return self.hoist_bcast(e.clone());
                     }
-                    let off = vec_offset(p.ind, coef, res, elem, shift, *span);
+                    let off = vec_offset(&self.emit_ind, coef, res, elem, shift, *span);
                     return call(
                         &format!("avx.load_{}", elem.suffix),
                         vec![args[0].clone(), off],
@@ -1342,6 +1485,130 @@ fn tree_sum(names: &[String], sfx: &str, span: Span) -> Expr {
 
 fn float_zero(span: Span) -> Expr {
     Expr::Float { value: 0.0, span }
+}
+
+fn pointer_origins(f: &FnDef) -> BTreeMap<String, PtrOrigin> {
+    let mut lets = BTreeMap::new();
+    let mut assigned = BTreeSet::new();
+    collect_pointer_facts(&f.body, &mut lets, &mut assigned);
+    let mut names: BTreeSet<String> = f
+        .params
+        .iter()
+        .filter(|p| p.ty == Ty::Ptr)
+        .map(|p| p.name.clone())
+        .collect();
+    names.extend(
+        lets.iter()
+            .filter(|(_, (ty, _))| *ty == Ty::Ptr)
+            .map(|(name, _)| name.clone()),
+    );
+    names
+        .into_iter()
+        .map(|name| {
+            let origin = resolve_ptr(&name, &lets, &assigned, &mut BTreeSet::new());
+            (name, origin)
+        })
+        .collect()
+}
+
+fn collect_pointer_facts<'a>(
+    body: &'a [Stmt],
+    lets: &mut BTreeMap<String, (Ty, &'a Expr)>,
+    assigned: &mut BTreeSet<String>,
+) {
+    for s in body {
+        match s {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                lets.insert(name.clone(), (*ty, value));
+            }
+            Stmt::Set { name, .. } => {
+                assigned.insert(name.clone());
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_pointer_facts(then_body, lets, assigned);
+                if let Some(body) = else_body {
+                    collect_pointer_facts(body, lets, assigned);
+                }
+            }
+            Stmt::While { body, .. } => collect_pointer_facts(body, lets, assigned),
+            Stmt::Ret { .. } | Stmt::Expr(_) => {}
+        }
+    }
+}
+
+fn resolve_ptr(
+    name: &str,
+    lets: &BTreeMap<String, (Ty, &Expr)>,
+    assigned: &BTreeSet<String>,
+    visiting: &mut BTreeSet<String>,
+) -> PtrOrigin {
+    if assigned.contains(name) || !visiting.insert(name.to_string()) {
+        return PtrOrigin::Unknown;
+    }
+    let origin = match lets.get(name) {
+        Some((Ty::Ptr, value)) => resolve_ptr_expr(value, lets, assigned, visiting),
+        _ => PtrOrigin::Unknown,
+    };
+    visiting.remove(name);
+    origin
+}
+
+fn resolve_ptr_expr(
+    e: &Expr,
+    lets: &BTreeMap<String, (Ty, &Expr)>,
+    assigned: &BTreeSet<String>,
+    visiting: &mut BTreeSet<String>,
+) -> PtrOrigin {
+    match e {
+        Expr::Ident { name, .. } => resolve_ptr(name, lets, assigned, visiting),
+        Expr::Call { op, args, span } if op == "alloc_aligned" && args.len() == 2 => {
+            PtrOrigin::Alloc {
+                id: *span,
+                size: int_const(&args[0]),
+                offset: Some(0),
+            }
+        }
+        Expr::Call { op, args, .. } if op == "ptr.add" && args.len() == 2 => {
+            let delta = int_const(&args[1]);
+            match (resolve_ptr_expr(&args[0], lets, assigned, visiting), delta) {
+                (PtrOrigin::Alloc { id, size, offset }, Some(delta)) => PtrOrigin::Alloc {
+                    id,
+                    size,
+                    offset: offset.and_then(|offset| offset.checked_add(delta)),
+                },
+                _ => PtrOrigin::Unknown,
+            }
+        }
+        _ => PtrOrigin::Unknown,
+    }
+}
+
+fn access_range(
+    base: i64,
+    coef: i64,
+    res: Option<&Expr>,
+    init: &Expr,
+    n: &Expr,
+    size: i64,
+    elem_size: i64,
+) -> Option<(i128, i128)> {
+    let init = int_const(init)? as i128;
+    let n = int_const(n)? as i128;
+    let res = match res {
+        Some(e) => int_const(e)? as i128,
+        None => 0,
+    };
+    let first = base as i128 + init * coef as i128 + res;
+    let last = base as i128 + (n - 1) * coef as i128 + res;
+    let start = first.min(last);
+    let end = first.max(last) + elem_size as i128;
+    (start >= 0 && end <= size as i128).then_some((start, end))
 }
 
 fn expr_mentions(e: &Expr, name: &str) -> bool {

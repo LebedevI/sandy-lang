@@ -372,6 +372,75 @@ fn oob_read_on_single_buffer_panics() {
     assert!(err.contains("out-of-bounds"), "stderr: {err}");
 }
 
+/// Memory-folding не должен подставлять загрузку в арифметическую инструкцию
+/// в обход проверки границ. Последний допустимый адрес остаётся доступным.
+#[test]
+fn folded_loads_respect_bounds_check() {
+    let cases = [
+        ("i64", "i64", "0", "i64.add 1 (load.i64 p {offset})", 56),
+        (
+            "f32",
+            "f32",
+            "(i64.to_f32 0)",
+            "f32.add (i64.to_f32 1) (load.f32 p {offset})",
+            60,
+        ),
+        (
+            "f64",
+            "f64",
+            "(i64.to_f64 0)",
+            "f64.add (i64.to_f64 1) (load.f64 p {offset})",
+            56,
+        ),
+        (
+            "sse",
+            "vec4f",
+            "(sse.load_ps p 0)",
+            "sse.add_ps x (sse.load_ps p {offset})",
+            48,
+        ),
+        (
+            "avx",
+            "vec8f",
+            "(avx.load_ps p 0)",
+            "avx.add_ps x (avx.load_ps p {offset})",
+            32,
+        ),
+        (
+            "aes",
+            "vec4i",
+            "(sse.load_epi32 p 0)",
+            "aes.enc x (sse.load_epi32 p {offset})",
+            48,
+        ),
+    ];
+    for (name, ty, init, expr, last) in cases {
+        for (suffix, offset, expected) in [("oob", 64, 101), ("last", last, 0)] {
+            let expr = expr.replace("{offset}", &offset.to_string());
+            let src = format!(
+                r#"(fn _start () void
+  (let (p ptr) (alloc_aligned 64 64))
+  (let (i i64) 0)
+  (let (x {ty}) {init})
+  (while (i64.lt i 1)
+    (set x ({expr}))
+    (set i (i64.add i 1)))
+  (sys.exit 0))"#
+            );
+            let d = compile(
+                &format!("bc_folded_{name}_{suffix}"),
+                &src,
+                &["--bounds-check"],
+            );
+            let (code, _, err) = run(&d);
+            assert_eq!(code, expected, "случай {name}/{suffix}, stderr: {err}");
+            if expected == 101 {
+                assert!(err.contains("out-of-bounds"), "stderr: {err}");
+            }
+        }
+    }
+}
+
 #[test]
 fn oob_write_on_single_buffer_panics() {
     let src = r#"
@@ -485,6 +554,37 @@ fn deep_nested_expression() {
 "#;
     let d = compile("ra_deep", src, &[]);
     assert_eq!(run(&d).0, 30); // 5*3 + 5*3
+}
+
+/// При исчерпании девяти GPR fallback обязан сохранять операцию: коммутативные
+/// and/or/xor выполняются с lhs на стеке, а sub требует обратного порядка.
+#[test]
+fn deep_nested_int_bin_register_fallback() {
+    let cases: [(&str, i64, fn(i64, i64) -> i64); 4] = [
+        ("i64.and", -1, |a, b| a & b),
+        ("i64.or", 0, |a, b| a | b),
+        ("i64.xor", 0, |a, b| a ^ b),
+        ("i64.sub", 1, |a, b| a - b),
+    ];
+    let mut body = String::new();
+    let mut expected = String::new();
+    for (op, outer, apply) in cases {
+        for (lhs, rhs) in [(6, 3), (3, 6)] {
+            let mut expr = format!("({op} {lhs} {rhs})");
+            let mut value = apply(lhs, rhs);
+            for _ in 0..8 {
+                expr = format!("({op} {outer} {expr})");
+                value = apply(outer, value);
+            }
+            body.push_str(&format!("(print.i64 {expr})\n"));
+            expected.push_str(&format!("{value}\n"));
+        }
+    }
+    let src = format!("(fn _start () void\n{body}(sys.exit 0))");
+    let d = compile("ra_deep_int_bin_fallback", &src, &[]);
+    let (code, stdout, stderr) = run(&d);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(stdout, expected);
 }
 
 /// Вызов с шестью аргументами после плотного заполнения пула: ABI-регистры
