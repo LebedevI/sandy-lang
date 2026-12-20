@@ -348,6 +348,240 @@ fn futex_misaligned_returns_einval_under_bounds_check() {
     assert_eq!(out, "-22\n");
 }
 
+// ------------------------------------------------ атомики: выравнивание и границы
+
+/// Матрица невыровненных обращений: `ptr.add b 1/4` и ненулевое смещение
+/// `off % 8 != 0` — PANIC 101 для load/store/add, причём в ОБОИХ режимах
+/// (align_guard работает всегда, а под `--bounds-check` адрес ещё и внутри
+/// буфера, так что до операции доходит именно проверка выравнивания).
+#[test]
+fn atomic_misalignment_matrix_panics_in_both_modes() {
+    let cases = [
+        (
+            "ptr1_load",
+            "(let (p ptr) (ptr.add b 1)) (atomic.load_i64 p 0)",
+        ),
+        (
+            "ptr1_store",
+            "(let (p ptr) (ptr.add b 1)) (atomic.store_i64 p 0 7)",
+        ),
+        (
+            "ptr1_add",
+            "(let (p ptr) (ptr.add b 1)) (atomic.add_i64 p 0 1)",
+        ),
+        (
+            "ptr4_load",
+            "(let (p ptr) (ptr.add b 4)) (atomic.load_i64 p 0)",
+        ),
+        (
+            "ptr4_store",
+            "(let (p ptr) (ptr.add b 4)) (atomic.store_i64 p 0 7)",
+        ),
+        (
+            "ptr4_add",
+            "(let (p ptr) (ptr.add b 4)) (atomic.add_i64 p 0 1)",
+        ),
+        ("off4_load", "(atomic.load_i64 b 4)"),
+        ("off4_store", "(atomic.store_i64 b 4 7)"),
+        ("off4_add", "(atomic.add_i64 b 4 1)"),
+        ("off12_add", "(atomic.add_i64 b 12 1)"),
+    ];
+    for (mode_name, extra) in [("fast", &[][..]), ("bc", &["--bounds-check"][..])] {
+        for &(name, body) in cases.iter() {
+            let src = format!(
+                "(fn _start () void\n  (let (b ptr) (alloc_aligned 64 64))\n  {body}\n  (sys.exit 0))\n"
+            );
+            let d = compile(&format!("am_{name}_{mode_name}"), &src, extra);
+            let (code, _, err) = run_args(&d, &[]);
+            assert_eq!(
+                code, 101,
+                "{name} ({mode_name}): ожидался PANIC 101, stderr: {err}"
+            );
+            assert!(
+                err.contains("unaligned atomic access"),
+                "{name} ({mode_name}): stderr: {err}"
+            );
+        }
+    }
+}
+
+/// Граница буфера под `--bounds-check`: последнее выровненное слово
+/// (смещение 56, 8 байт до конца) легально для store/add/load; любое слово
+/// за концом — PANIC 101, в том числе через `ptr.add b 56` + смещение 8.
+#[test]
+fn atomic_boundary_under_bounds_check() {
+    let ok = r#"
+(fn _start () void
+  (let (b ptr) (alloc_aligned 64 64))
+  (atomic.store_i64 b 56 7)
+  (let (old i64) (atomic.add_i64 b 56 3))
+  (let (v i64) (atomic.load_i64 b 56))
+  (sys.exit (i64.add old v)))
+"#;
+    let d = compile("atomic_edge_ok", ok, &["--bounds-check"]);
+    let (code, _, err) = run_args(&d, &[]);
+    assert_eq!(code, 17, "old=7 + v=10; stderr: {err}");
+
+    let oob = [
+        ("load", "(atomic.load_i64 b 64)"),
+        ("store", "(atomic.store_i64 b 64 5)"),
+        ("add", "(atomic.add_i64 b 64 1)"),
+        ("add_off", "(atomic.add_i64 (ptr.add b 56) 8 1)"),
+    ];
+    for &(name, body) in oob.iter() {
+        let src = format!(
+            "(fn _start () void\n  (let (b ptr) (alloc_aligned 64 64))\n  {body}\n  (sys.exit 0))\n"
+        );
+        let d = compile(&format!("atomic_oob_{name}"), &src, &["--bounds-check"]);
+        let (code, _, err) = run_args(&d, &[]);
+        assert_eq!(code, 101, "{name}: stderr: {err}");
+        assert!(
+            err.contains("memory out-of-bounds access"),
+            "{name}: stderr: {err}"
+        );
+    }
+}
+
+/// `guard` и `align_guard` не занимают регистры пула и не портят живые
+/// значения: пять прижатых локальных (в том числе rsi/rdi) переживают
+/// atomic.*; функция из шести прижатых локалей заполняет пул 9/9 с dst,
+/// значением и базой — атомарная операция с обеими проверками компилируется
+/// и даёт тот же результат, что без флага. Заодно проверяется разметка asm.
+#[test]
+fn atomic_guards_keep_pool_registers_in_dense_functions() {
+    // Пять прижатых локалей: v4 попадает в rsi, v5 — в rdi, которые
+    // guard/align_guard сохраняют через push/pop.
+    let pin5 = r#"
+(fn pin5 ((b ptr)) i64
+  (let (v1 i64) 11)
+  (let (v2 i64) 22)
+  (let (v3 i64) 33)
+  (let (v4 i64) 44)
+  (let (v5 i64) 55)
+  (let (old i64) (atomic.add_i64 b 0 1))
+  (atomic.store_i64 b 8 (i64.add v4 v5))
+  (let (w i64) (load.i64 b 8))
+  (ret (i64.add (i64.add (i64.add v1 v2) (i64.add v3 v4)) (i64.add v5 w))))
+
+(fn _start () void
+  (let (b ptr) (alloc_aligned 64 64))
+  (store.i64 b 0 100)
+  (let (r i64) (call pin5 b))
+  (if (i64.eq r 264) (sys.exit 0) (else (sys.exit (i64.and r 255)))))
+"#;
+    // Шесть прижатых локалей + dst + значение + база = пул 9/9.
+    let tight6 = r#"
+(fn tight ((b ptr)) i64
+  (let (v1 i64) 1)
+  (let (v2 i64) 2)
+  (let (v3 i64) 3)
+  (let (v4 i64) 4)
+  (let (v5 i64) 5)
+  (let (v6 i64) 6)
+  (let (old i64) (atomic.add_i64 b 0 10))
+  (let (s i64) 0)
+  (set s (i64.add s v1))
+  (set s (i64.add s v2))
+  (set s (i64.add s v3))
+  (set s (i64.add s v4))
+  (set s (i64.add s v5))
+  (set s (i64.add s v6))
+  (ret (i64.add s old)))
+
+(fn _start () void
+  (let (b ptr) (alloc_aligned 64 64))
+  (store.i64 b 0 100)
+  (let (r i64) (call tight b))
+  (if (i64.eq r 121) (sys.exit 0) (else (sys.exit (i64.and r 255)))))
+"#;
+    // Runtime-смещение (i64.mul) + значение-выражение: адрес и значение
+    // считаются во временные регистры до guard/align_guard.
+    let dense2 = r#"
+(fn dense2 ((b ptr) (k i64)) i64
+  (let (a i64) (i64.add k 1))
+  (let (c i64) (i64.add k 2))
+  (let (d i64) (i64.add k 3))
+  (let (old i64) (atomic.add_i64 b (i64.mul k 8) 5))
+  (atomic.store_i64 b (i64.mul k 8) (i64.add old a))
+  (let (v i64) (atomic.load_i64 b (i64.mul k 8)))
+  (ret (i64.add (i64.add a c) (i64.add d v))))
+
+(fn _start () void
+  (let (b ptr) (alloc_aligned 64 64))
+  (store.i64 b 8 10)
+  (let (r i64) (call dense2 b 1))
+  (if (i64.eq r 21) (sys.exit 0) (else (sys.exit (i64.and r 255)))))
+"#;
+    for (name, src) in [("pin5", pin5), ("tight6", tight6), ("dense2", dense2)] {
+        for (mode, extra) in [("fast", &[][..]), ("bc", &["--bounds-check"][..])] {
+            let d = compile(&format!("guard_{name}_{mode}"), src, extra);
+            let (code, _, err) = run_args(&d, &[]);
+            assert_eq!(code, 0, "{name} ({mode}): stderr: {err}");
+            let asm = std::fs::read_to_string(d.join("prog.asm")).expect("нет .asm");
+            assert!(
+                asm.contains("test edi, 7"),
+                "{name} ({mode}): нет align_guard"
+            );
+            let has_bounds = asm.contains("call __rt_check_bounds");
+            assert_eq!(
+                has_bounds,
+                mode == "bc",
+                "{name} ({mode}): guard границ должен быть только под флагом"
+            );
+        }
+    }
+}
+
+// ------------------------------------------------ futex: контракт возврата
+
+/// Контракт возврата futex (syscall 202): несовпадение значения → -EAGAIN
+/// (-11), wake без ожидающих → 0, невыровненный адрес → -EINVAL (-22),
+/// несогласованный адрес → -EFAULT (-14). Под `--bounds-check` несогласованный
+/// адрес даёт PANIC 101 (проверяется отдельно), а слово на смещении 4
+/// (4-байтное выравнивание, не 8) легально.
+#[test]
+fn futex_return_contract_single_thread() {
+    let fast = r#"
+(fn _start () void
+  (let (b ptr) (alloc_aligned 64 64))
+  (store.i64 b 0 5)
+  (let (r1 i64) (sys.futex_wait b 4))
+  (let (r2 i64) (sys.futex_wake b 1))
+  (let (r3 i64) (sys.futex_wait (ptr.add b 2) 5))
+  (let (bad ptr) (ptr.add b 1099511627776))
+  (let (r4 i64) (sys.futex_wait bad 0))
+  (print.i64 r1)
+  (print.i64 r2)
+  (print.i64 r3)
+  (print.i64 r4)
+  (sys.exit 0))
+"#;
+    let d = compile("futex_contract_fast", fast, &[]);
+    let (code, out, err) = run_args(&d, &[]);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out, "-11\n0\n-22\n-14\n");
+
+    let bc = r#"
+(fn _start () void
+  (let (b ptr) (alloc_aligned 64 64))
+  (store.i64 b 0 5)
+  (store.u32 b 4 0)
+  (let (r1 i64) (sys.futex_wait b 4))
+  (let (r2 i64) (sys.futex_wake b 1))
+  (let (r3 i64) (sys.futex_wait (ptr.add b 2) 5))
+  (let (r4 i64) (sys.futex_wake (ptr.add b 4) 1))
+  (print.i64 r1)
+  (print.i64 r2)
+  (print.i64 r3)
+  (print.i64 r4)
+  (sys.exit 0))
+"#;
+    let d = compile("futex_contract_bc", bc, &["--bounds-check"]);
+    let (code, out, err) = run_args(&d, &[]);
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out, "-11\n0\n-22\n0\n");
+}
+
 // ------------------------------------------------ системные вызовы -------
 
 /// sys.write: валидный буфер печатает байт, выход за конец — PANIC до syscall.
@@ -579,6 +813,32 @@ fn spawn_valid_stack_top_at_buffer_end_works() {
     let d = compile("spawn_top_end", src, &["--bounds-check"]);
     let (code, _, err) = run_args(&d, &[]);
     assert_eq!(code, 0, "stderr: {err}");
+}
+
+/// `stack_top` не обязан быть кратным 16: кодоген округляет его вниз, и
+/// заголовок [top-16, top) всё равно внутри буфера; возвращаемый tid > 0.
+#[test]
+fn spawn_unaligned_stack_top_is_rounded_down() {
+    let src = r#"
+(fn worker ((arg ptr)) void
+  (atomic.add_i64 arg 0 1)
+  (ret))
+
+(fn _start () void
+  (let (b ptr) (alloc_aligned 65600 64))
+  (store.i64 b 0 0)
+  (let (t i64) (thread.spawn worker (ptr.add b 65601) b))
+  (let (done i64) 0)
+  (while (i64.lt done 1)
+    (set done (atomic.load_i64 b 0))
+    (cpu.pause))
+  (if (i64.gt t 0) (sys.exit 0) (else (sys.exit 5))))
+"#;
+    for (mode, extra) in [("fast", &[][..]), ("bc", &["--bounds-check"][..])] {
+        let d = compile(&format!("spawn_top_odd_{mode}"), src, extra);
+        let (code, _, err) = run_args(&d, &[]);
+        assert_eq!(code, 0, "{mode}: stderr: {err}");
+    }
 }
 
 // ------------------------------------------------ mmap / munmap ------------
