@@ -1432,7 +1432,7 @@ front-end (`lexer`, `parser`, `ast`, `sema`) модель использоват
 | Уровень | Что моделируется | Статус |
 |---|---|---|
 | L1 | скаляры `i64`, `f32`, `f64`: §6.1–6.3 — арифметика, сравнения, сдвиги, `i64.ctz`, конверсии | реализован (`interp::eval`), тесты `tests/model_l1.rs` |
-| L2 | `let`/`set`, `if`/`else`, `while`, функции и вызовы, `inline fn`, `print.*`, `sys.exit` | план этапа 39 |
+| L2 | `let`/`set`, `if`/`else`, `while`, `ret`, функции и вызовы, `inline fn`, `print.*`, `str.len`/`str.ptr`, `sys.exit` | реализован (`interp::run_program`, CLI `slref`), тесты `tests/model_l2.rs` |
 | L3 | память: `alloc_aligned`, `load.*`/`store.*`, `ptr.add`, строковые литералы, `sys.argv` | план этапа 39 |
 | L4 | `vec4i`/`vec4f`/`vec8f`/`vec4d`, `sse.*`/`avx.*`/`aes.*`/`sse4.crc32c` | план этапа 39 |
 | L5 | детерминированные `atomic.*` в одном потоке (`load_i64`/`store_i64`/`add_i64`) | план этапа 39 |
@@ -1503,8 +1503,44 @@ Differential-стенд сравнивает эталонную модель и 
 
 Компилятор собирается из библиотеки `sandyc` (`src/lib.rs`: `ast`, `lexer`,
 `parser`, `sema`, `inline`, `vectorize`, `codegen`, `diagnostic`, `spec`,
-`interp`) и тонкого CLI `src/main.rs`. Модель (`sandyc::interp::eval`)
-принимает имя операции и значения `Value::{I64, F32, F64}`, возвращает
-`Value` либо `ModelError::{Trap, Undefined, Unsupported, TypeError}`;
-`interp::bits` даёт побитовое представление значения для сравнения с
+`interp`) и тонких CLI `src/main.rs` (`sandyc`) и `src/bin/slref.rs`
+(`slref`). Модель (`sandyc::interp`):
+`eval(op, &[Value]) -> Result<Value, ModelError>` для операций L1
+(`Value::{I64, F32, F64}`, `ModelError::{Trap, Undefined, Unsupported,
+TypeError}`), `run_program(&Program, Options) -> RunResult` для программы
+целиком (L1–L2), `bits(Value)` — побитовое представление для сравнения с
 нативным выводом.
+
+### 13.5. Интерпретатор `slref` (уровни L1–L2)
+
+```
+slref <файл.sl> [--max-steps N]
+slref -h
+```
+
+`slref` читает `.sl`, проходит общий front-end (лексер → парсер → sema;
+ошибка — код 2, диагностика в stderr) и исполняет AST на модели
+`sandyc::interp::run_program`. Поддержано (L2): `let`/`set`, `if`/`else`
+(истина — ненулевое `i64`), `while`, `ret` (в т.ч. ранний выход из цикла),
+функции и `(call …)`, `inline fn` (семантически обычный вызов), скалярные
+операции L1; `print.i64`/`print.hex64`/`print.f64`/`print.str` — форматы
+совпадают с рантайм-хелперами §6.13 побитово (включая `-0.0`, NaN/inf и
+алгоритм 15 дробных цифр `cvttsd2si(frac·1e15)`); `str.len`/`str.ptr` —
+только на строковом литерале (как в кодогене); `sys.exit` — код возврата
+процесса, младшие 8 бит аргумента.
+
+Вне L2 (код 5, `slref: unsupported: …`): память (`alloc_aligned`,
+`load.*`/`store.*`, `ptr.add`), `sys.*` кроме `sys.exit`, `time.*`,
+`cpu.*`, SIMD (`sse.*`/`avx.*`/`aes.*`/`sse4.*`), `atomic.*`,
+`thread.spawn`, `sys.futex_*`. Неопределённые исходы (код 5,
+`slref: undefined: …`): `i64.ctz 0`, завершение `_start` без `sys.exit`
+(нативный код делает `ret` из точки входа), превышение глубины вызовов
+модели (`MAX_CALL_DEPTH` = 512), несовпадения типов во время исполнения.
+
+Trap `SIGFPE` модели (деление на 0, `i64::MIN / -1`): код 3, stderr
+`slref: trap: SIGFPE: …`; stdout, напечатанный до trap, сохранён — как у
+нативного процесса, убитого сигналом. Превышение лимита шагов: код 4,
+stderr `slref: limit: …` (по умолчанию 50 000 000 шагов; шаг — оператор
+или итерация цикла, `--max-steps N`). Все служебные сообщения модели
+начинаются с `slref: `, поэтому differential-стенд отличает их от вывода
+программы (коды 0–255 — это код из `sys.exit`).

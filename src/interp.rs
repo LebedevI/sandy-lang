@@ -8,9 +8,11 @@
 //! Уровень L1 — скалярные значения (`i64`, `f32`, `f64`) и операции
 //! §6.1–6.3: целочисленная арифметика и сравнения, деление с trap-исходами,
 //! сдвиги с маской 6 бит, `i64.ctz`, IEEE-754 для `f32`/`f64`, конверсии.
-//! Более высокие уровни (управление, память, SIMD, атомики) добавляются
-//! следующими шагами этапа 39; здесь их нет, и `eval` возвращает
-//! [`ModelError::Unsupported`].
+//! Уровень L2 — исполнение AST: `let`/`set`, `if`/`else`, `while`, функции и
+//! вызовы (включая `inline fn` — семантически обычный вызов), `ret`,
+//! `print.*`, `str.len`/`str.ptr`, `sys.exit` (`run_program`).
+//! Более высокие уровни (память, SIMD, атомики) добавляются следующими шагами
+//! этапа 39; здесь их нет, и `eval`/`run_program` возвращают `Unsupported`.
 
 /// Значение эталонной модели уровня L1.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -292,4 +294,485 @@ pub fn bits(value: Value) -> i64 {
         Value::F64(v) => v.to_bits() as i64,
         Value::F32(v) => v.to_bits() as i64,
     }
+}
+
+// ===========================================================================
+// Уровень L2: исполнение AST (условия, циклы, функции, печать, sys.exit)
+// ===========================================================================
+
+use std::collections::BTreeMap;
+
+use crate::ast::{Expr, FnDef, Program, Stmt};
+
+/// Значение переменной/выражения в интерпретаторе L2.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SlotValue {
+    Scalar(Value),
+    /// Строковый литерал (тип `ptr`); доступен только операциям, которым и
+    /// кодоген разрешает литерал: `print.str`, `str.len`, `str.ptr`.
+    Str(String),
+    Void,
+}
+
+/// Параметры запуска эталонной модели.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Предел шагов (операторов и итераций цикла); при превышении — `StepLimit`.
+    pub max_steps: u64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            max_steps: 50_000_000,
+        }
+    }
+}
+
+/// Предел глубины пользовательских вызовов (защита стека интерпретатора).
+pub const MAX_CALL_DEPTH: usize = 512;
+
+/// Исход исполнения программы в эталонной модели.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    /// Программа завершилась через `(sys.exit code)`: код возврата процесса
+    /// (младшие 8 бит аргумента, как у ядра).
+    Exit(i32),
+    /// Trap: нативный процесс завершился бы сигналом `SIGFPE` (8).
+    Trap(Trap),
+    /// Превышен `max_steps`.
+    StepLimit,
+    /// Операция или конструкция вне эталонной модели L1–L2.
+    Unsupported(String),
+    /// Исход не определён семантикой (например, `_start` без `sys.exit`).
+    Undefined(String),
+}
+
+/// Результат запуска программы в эталонной модели.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunResult {
+    pub outcome: Outcome,
+    pub stdout: Vec<u8>,
+    /// stderr программы (в L2 язык не имеет записи в stderr — пусто).
+    pub stderr: Vec<u8>,
+    pub steps: u64,
+}
+
+/// Внутренний управляющий поток: `Err::Exit` пробрасывается через любые
+/// выражения как немедленное завершение процесса (`exit_group`).
+enum Err {
+    Trap(Trap),
+    StepLimit,
+    Unsupported(String),
+    Undefined(String),
+    Exit(i32),
+}
+
+enum Ctrl {
+    Next,
+    Ret(Option<SlotValue>),
+}
+
+struct Interp<'a> {
+    fns: BTreeMap<&'a str, &'a FnDef>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    steps: u64,
+    max_steps: u64,
+    depth: usize,
+}
+
+/// Исполнить программу на эталонной модели (уровни L1–L2): точка входа
+/// `_start`, наблюдаемые результаты — stdout, stderr и исход (код выхода,
+/// trap, лимит шагов, неподдерживаемая конструкция).
+pub fn run_program(prog: &Program, opts: Options) -> RunResult {
+    let mut fns = BTreeMap::new();
+    for f in &prog.fns {
+        fns.insert(f.name.as_str(), f);
+    }
+    let mut interp = Interp {
+        fns,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        steps: 0,
+        max_steps: opts.max_steps,
+        depth: 0,
+    };
+    let outcome = match prog.fns.iter().find(|f| f.name == "_start") {
+        None => Outcome::Undefined("в программе нет функции `_start`".to_string()),
+        Some(start) => {
+            let mut frame = BTreeMap::new();
+            match interp.exec_block(&start.body, &mut frame) {
+                Ok(Ctrl::Next) | Ok(Ctrl::Ret(_)) => Outcome::Undefined(
+                    "`_start` завершилась без `sys.exit` (нативный код сделал бы `ret` из точки входа)"
+                        .to_string(),
+                ),
+                Err(Err::Exit(code)) => Outcome::Exit(code),
+                Err(Err::Trap(t)) => Outcome::Trap(t),
+                Err(Err::StepLimit) => Outcome::StepLimit,
+                Err(Err::Unsupported(m)) => Outcome::Unsupported(m),
+                Err(Err::Undefined(m)) => Outcome::Undefined(m),
+            }
+        }
+    };
+    RunResult {
+        outcome,
+        stdout: interp.stdout,
+        stderr: interp.stderr,
+        steps: interp.steps,
+    }
+}
+
+impl<'a> Interp<'a> {
+    fn tick(&mut self) -> Result<(), Err> {
+        self.steps += 1;
+        if self.steps > self.max_steps {
+            return Err(Err::StepLimit);
+        }
+        Ok(())
+    }
+
+    fn exec_block(
+        &mut self,
+        body: &[Stmt],
+        frame: &mut BTreeMap<String, SlotValue>,
+    ) -> Result<Ctrl, Err> {
+        for stmt in body {
+            match self.exec_stmt(stmt, frame)? {
+                Ctrl::Next => {}
+                other => return Ok(other),
+            }
+        }
+        Ok(Ctrl::Next)
+    }
+
+    fn exec_stmt(
+        &mut self,
+        stmt: &Stmt,
+        frame: &mut BTreeMap<String, SlotValue>,
+    ) -> Result<Ctrl, Err> {
+        self.tick()?;
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                let v = self.eval(value, frame)?;
+                frame.insert(name.clone(), v);
+                Ok(Ctrl::Next)
+            }
+            Stmt::Set { name, value, .. } => {
+                let v = self.eval(value, frame)?;
+                if let Some(slot) = frame.get_mut(name) {
+                    *slot = v;
+                } else {
+                    return Err(Err::Undefined(format!(
+                        "присваивание необъявленной переменной `{name}`"
+                    )));
+                }
+                Ok(Ctrl::Next)
+            }
+            Stmt::Ret { value, .. } => {
+                let v = match value {
+                    Some(e) => Some(self.eval(e, frame)?),
+                    None => None,
+                };
+                Ok(Ctrl::Ret(v))
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                if self.eval_cond(cond, frame)? {
+                    self.exec_block(then_body, frame)
+                } else if let Some(body) = else_body {
+                    self.exec_block(body, frame)
+                } else {
+                    Ok(Ctrl::Next)
+                }
+            }
+            Stmt::While { cond, body, .. } => loop {
+                self.tick()?;
+                if !self.eval_cond(cond, frame)? {
+                    return Ok(Ctrl::Next);
+                }
+                match self.exec_block(body, frame)? {
+                    Ctrl::Next => {}
+                    other => return Ok(other),
+                }
+            },
+            Stmt::Expr(e) => {
+                self.eval(e, frame)?;
+                Ok(Ctrl::Next)
+            }
+        }
+    }
+
+    fn eval_cond(&mut self, cond: &Expr, frame: &BTreeMap<String, SlotValue>) -> Result<bool, Err> {
+        match self.eval(cond, frame)? {
+            SlotValue::Scalar(Value::I64(v)) => Ok(v != 0),
+            SlotValue::Scalar(other) => Err(Err::Unsupported(format!(
+                "условие должно быть i64, получено {other:?}"
+            ))),
+            SlotValue::Str(_) | SlotValue::Void => {
+                Err(Err::Unsupported("условие должно быть i64".to_string()))
+            }
+        }
+    }
+
+    fn eval(&mut self, e: &Expr, frame: &BTreeMap<String, SlotValue>) -> Result<SlotValue, Err> {
+        match e {
+            Expr::Int { value, .. } => Ok(SlotValue::Scalar(Value::I64(*value))),
+            Expr::Float { value, .. } => Ok(SlotValue::Scalar(Value::F64(*value))),
+            Expr::Str { value, .. } => Ok(SlotValue::Str(value.clone())),
+            Expr::Ident { name, .. } => frame
+                .get(name)
+                .cloned()
+                .ok_or_else(|| Err::Undefined(format!("неизвестная переменная `{name}`"))),
+            Expr::Call { op, args, .. } => self.eval_call(op, args, frame),
+        }
+    }
+
+    fn eval_call(
+        &mut self,
+        op: &str,
+        args: &[Expr],
+        frame: &BTreeMap<String, SlotValue>,
+    ) -> Result<SlotValue, Err> {
+        match op {
+            "call" => return self.call_user(args, frame),
+            "sys.exit" => {
+                let code = self.eval_i64_arg(op, args, 0, frame)?;
+                return Err(Err::Exit((code & 0xff) as i32));
+            }
+            "print.i64" => {
+                let v = self.eval_i64_arg(op, args, 0, frame)?;
+                self.stdout.extend_from_slice(&format_i64(v));
+                return Ok(SlotValue::Void);
+            }
+            "print.hex64" => {
+                let v = self.eval_i64_arg(op, args, 0, frame)?;
+                self.stdout.extend_from_slice(&format_hex64(v));
+                return Ok(SlotValue::Void);
+            }
+            "print.f64" => {
+                let v = self.eval_f64_arg(op, args, 0, frame)?;
+                self.stdout.extend_from_slice(&format_f64(v));
+                return Ok(SlotValue::Void);
+            }
+            "print.str" => {
+                // Кодоген требует именно литерал (`print.str "…"`), а не
+                // указатель: модель повторяет это ограничение.
+                let Some(Expr::Str { value, .. }) = args.first() else {
+                    return Err(Err::Unsupported(
+                        "print.str требует строковый литерал (как кодоген)".to_string(),
+                    ));
+                };
+                self.stdout.extend_from_slice(value.as_bytes());
+                return Ok(SlotValue::Void);
+            }
+            "str.len" => {
+                let Some(Expr::Str { value, .. }) = args.first() else {
+                    return Err(Err::Unsupported(
+                        "str.len требует строковый литерал (как кодоген)".to_string(),
+                    ));
+                };
+                return Ok(SlotValue::Scalar(Value::I64(value.len() as i64)));
+            }
+            "str.ptr" => {
+                let Some(Expr::Str { value, .. }) = args.first() else {
+                    return Err(Err::Unsupported(
+                        "str.ptr требует строковый литерал (как кодоген)".to_string(),
+                    ));
+                };
+                return Ok(SlotValue::Str(value.clone()));
+            }
+            _ => {}
+        }
+
+        // Скалярные операции уровня L1: все аргументы обязаны быть скалярами.
+        let mut values = Vec::with_capacity(args.len());
+        for a in args {
+            match self.eval(a, frame)? {
+                SlotValue::Scalar(v) => values.push(v),
+                SlotValue::Str(_) => {
+                    return Err(Err::Unsupported(format!(
+                        "операция `{op}` со строковым/ptr-аргументом вне модели L1–L2"
+                    )));
+                }
+                SlotValue::Void => {
+                    return Err(Err::Unsupported(format!(
+                        "операция `{op}` с void-аргументом вне модели L1–L2"
+                    )));
+                }
+            }
+        }
+        match eval(op, &values) {
+            Ok(v) => Ok(SlotValue::Scalar(v)),
+            Err(ModelError::Trap(t)) => Err(Err::Trap(t)),
+            Err(ModelError::Undefined(m)) => Err(Err::Undefined(m.to_string())),
+            Err(ModelError::Unsupported(m)) => Err(Err::Unsupported(m)),
+            Err(ModelError::TypeError(m)) => Err(Err::Undefined(format!(
+                "несовпадение типов во время исполнения: {m}"
+            ))),
+        }
+    }
+
+    fn eval_i64_arg(
+        &mut self,
+        op: &str,
+        args: &[Expr],
+        idx: usize,
+        frame: &BTreeMap<String, SlotValue>,
+    ) -> Result<i64, Err> {
+        let Some(arg) = args.get(idx) else {
+            return Err(Err::Undefined(format!(
+                "операция `{op}`: нет аргумента {idx}"
+            )));
+        };
+        match self.eval(arg, frame)? {
+            SlotValue::Scalar(Value::I64(v)) => Ok(v),
+            other => Err(Err::Unsupported(format!(
+                "операция `{op}` ожидает i64, получено {other:?}"
+            ))),
+        }
+    }
+
+    fn eval_f64_arg(
+        &mut self,
+        op: &str,
+        args: &[Expr],
+        idx: usize,
+        frame: &BTreeMap<String, SlotValue>,
+    ) -> Result<f64, Err> {
+        let Some(arg) = args.get(idx) else {
+            return Err(Err::Undefined(format!(
+                "операция `{op}`: нет аргумента {idx}"
+            )));
+        };
+        match self.eval(arg, frame)? {
+            SlotValue::Scalar(Value::F64(v)) => Ok(v),
+            other => Err(Err::Unsupported(format!(
+                "операция `{op}` ожидает f64, получено {other:?}"
+            ))),
+        }
+    }
+
+    fn call_user(
+        &mut self,
+        args: &[Expr],
+        frame: &BTreeMap<String, SlotValue>,
+    ) -> Result<SlotValue, Err> {
+        let Some(Expr::Ident { name, .. }) = args.first() else {
+            return Err(Err::Undefined(
+                "`call` требует имя функции первым аргументом".to_string(),
+            ));
+        };
+        let Some(callee) = self.fns.get(name.as_str()).copied() else {
+            return Err(Err::Undefined(format!("функция `{name}` не найдена")));
+        };
+        let mut argv = Vec::with_capacity(args.len().saturating_sub(1));
+        for a in &args[1..] {
+            argv.push(self.eval(a, frame)?);
+        }
+        if argv.len() != callee.params.len() {
+            return Err(Err::Undefined(format!(
+                "функция `{name}` ожидает {} арг., передано {}",
+                callee.params.len(),
+                argv.len()
+            )));
+        }
+        if self.depth >= MAX_CALL_DEPTH {
+            return Err(Err::Undefined(format!(
+                "глубина вызовов превысила {MAX_CALL_DEPTH}"
+            )));
+        }
+        let mut new_frame = BTreeMap::new();
+        for (p, v) in callee.params.iter().zip(argv) {
+            new_frame.insert(p.name.clone(), v);
+        }
+        self.depth += 1;
+        let res = self.exec_block(&callee.body, &mut new_frame);
+        self.depth -= 1;
+        match res? {
+            Ctrl::Next => Ok(SlotValue::Void),
+            Ctrl::Ret(Some(v)) => Ok(v),
+            Ctrl::Ret(None) => Ok(SlotValue::Void),
+        }
+    }
+}
+
+/// Печать `i64` в точности как рантайм `__rt_print_i64`: знак, десятичные
+/// цифры (для `i64::MIN` — беззнаковое деление после `neg`), `\n`.
+pub fn format_i64(v: i64) -> Vec<u8> {
+    let neg = v < 0;
+    let mut u = if neg {
+        v.wrapping_neg() as u64
+    } else {
+        v as u64
+    };
+    let mut digits = Vec::with_capacity(20);
+    loop {
+        digits.push((u % 10) as u8 + b'0');
+        u /= 10;
+        if u == 0 {
+            break;
+        }
+    }
+    if neg {
+        digits.push(b'-');
+    }
+    digits.reverse();
+    digits.push(b'\n');
+    digits
+}
+
+/// Печать `i64` как `__rt_print_hex64`: `0x` + 16 hex-цифр (нижний регистр) + `\n`.
+pub fn format_hex64(v: i64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(19);
+    out.extend_from_slice(b"0x");
+    out.extend_from_slice(format!("{:016x}", v as u64).as_bytes());
+    out.push(b'\n');
+    out
+}
+
+/// Печать `f64` в точности как рантайм `__rt_print_f64` (SPEC §6.13):
+/// знак по биту 63; целая часть — `cvttsd2si` от модуля; 15 дробных цифр
+/// как `cvttsd2si(frac * 1e15)`, выведенные как 15-значное целое; `\n`.
+/// Для `|x| >= 2^63` поведение не определено (§6.13), а NaN/inf печатаются
+/// так же, как это делает алгоритм рантайма (детерминированные биты).
+pub fn format_f64(x: f64) -> Vec<u8> {
+    let bits = x.to_bits();
+    let neg = (bits >> 63) != 0;
+    let abs = f64::from_bits(bits & 0x7fff_ffff_ffff_ffff);
+    let int = f64_to_i64(abs); // cvttsd2si
+    let frac = abs - (int as f64); // cvtsi2sd + subsd
+    let scaled = frac * f64::from_bits(0x430C_6BF5_2634_0000); // 1e15
+    let mut frac_num = f64_to_i64(scaled) as u64; // cvttsd2si; div — беззнаковое
+    let mut frac_digits = Vec::with_capacity(15);
+    for _ in 0..15 {
+        frac_digits.push((frac_num % 10) as u8 + b'0');
+        frac_num /= 10;
+    }
+    frac_digits.reverse();
+
+    let mut int_num = int as u64;
+    let mut int_digits = Vec::with_capacity(20);
+    loop {
+        int_digits.push((int_num % 10) as u8 + b'0');
+        int_num /= 10;
+        if int_num == 0 {
+            break;
+        }
+    }
+    int_digits.reverse();
+
+    let mut out = Vec::with_capacity(40);
+    if neg {
+        out.push(b'-');
+    }
+    out.extend_from_slice(&int_digits);
+    out.push(b'.');
+    out.extend_from_slice(&frac_digits);
+    out.push(b'\n');
+    out
 }

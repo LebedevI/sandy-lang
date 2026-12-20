@@ -231,3 +231,34 @@
 * `cargo test`: **302 passed**, 0 failed, 40 suites (37 интеграционных файлов
   + unittests lib/main + doctests); `cargo fmt --check` пройден.
 
+## Этап 39 — 20.12.2026 (пункт 2: интерпретатор `slref` уровня L1–L2)
+
+* `src/bin/slref.rs` (158 строк) — CLI эталонного интерпретатора:
+  `slref файл.sl [--max-steps N]`. Коды: 0–255 — из `sys.exit` (младшие
+  8 бит), 2 — CLI/лексер/парсер/sema, 3 — trap SIGFPE, 4 — лимит шагов,
+  5 — вне модели/неопределённый исход; служебные строки начинаются с
+  `slref: `; stdout до trap сохраняется, как у нативного процесса.
+* `src/interp.rs` (778 строк): L2 — `run_program` + `SlotValue`/`Options`/
+  `Outcome`/`RunResult`; `let`/`set`, `if`/`else` (истина — ненулевое i64),
+  `while`, `ret` (включая ранний выход из цикла), функции и `(call …)`,
+  `inline fn` как обычный вызов, `print.i64`/`hex64`/`f64`/`str`,
+  `str.len`/`str.ptr` (только литерал, как в кодогене), `sys.exit`;
+  `format_i64`/`format_hex64`/`format_f64` повторяют рантайм-хелперы §6.13
+  (включая `-0.0`, NaN/inf и 15 дробных цифр `cvttsd2si(frac·1e15)`).
+  Предел шагов по умолчанию 50 000 000, `MAX_CALL_DEPTH` = 512.
+* `tests/model_l2.rs` — **5 тестов**: управление/циклы/функции/inline/
+  рекурсия и ранний `ret` (совпадение stdout и кода возврата с нативом);
+  форматы печати (i64 MIN/MAX, hex64, ±0.0, 1e15, 1e-15, 5e-324, 9.2e18,
+  NaN/±inf, f32-конверсия, print.str с escape); арифметика против
+  Rust-эталона (120 бинарных операций, 60 div/rem, 40 троек сдвигов — как
+  в `audit_differential.rs`) и совпадение с нативом; trap на 0 и
+  `i64::MIN / -1` (в т.ч. внутри функции): натив — сигнал 8, `slref` — код 3
+  и `slref: trap: SIGFPE:`, stdout до trap совпал; лимит шагов (код 4),
+  `alloc_aligned` (код 5, unsupported), `_start` без `sys.exit` (код 5,
+  undefined), ошибка sema и CLI (код 2), `--help` (код 0).
+* SPEC §13.1 (L2 реализован), §13.4 (API библиотеки), §13.5 (CLI `slref`,
+  коды возврата, вне-L2 и неопределённые исходы).
+* `cargo test`: **307 passed**, 0 failed, 42 suites; `cargo fmt --check`
+  пройден; `.asm` примера `03_vec8f` и `--dump-spec` vs этап 38 — без
+  изменений.
+
