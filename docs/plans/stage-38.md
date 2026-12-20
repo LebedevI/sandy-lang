@@ -1,6 +1,7 @@
 # Этап 38. Память, атомарные операции и многопоточность
 
-Статус: **в работе** (пункты 1–3 закрыты 20.12.2026).  
+Статус: **завершён** (20.12.2026; пункты 1–3 — коммиты `a3d89ce`, `7aece9e`,
+`829fdd4`, приёмка — коммит закрытия).  
 Основание: [`ROADMAP.md`](ROADMAP.md), этап 38; реестр —
 [`docs/audit-stage-36.md`](../audit-stage-36.md) (A36-05 перенесён из этапа 37).
 
@@ -207,6 +208,14 @@ syscall-пар до `syscall`, guard заголовка `[top-16, top)`, спи�
 
 ### 4. Документация гарантий
 
+**Выполнено (20.12.2026):** раздел `SPEC.md` §7.2 «Гарантии и ограничения
+`--bounds-check`» написан (таблица «проверяется / не проверяется», оценка
+точного отслеживания объектов — не внедрять), обновлены §6.9 (argv без окна
+128 КБ, покрытие syscall), §6.14 (контракты `thread.spawn`/futex, TSO),
+§7.1 (покрытие и цена); исправлена строка `sys.exit` (§6.9 — `exit_group`
+231). Явно зафиксировано: `--bounds-check` — диагностический инструмент, а не
+полная memory safety; без флага проверок нет и оверхед нулевой.
+
 * Новый раздел `SPEC.md` §7.2 «Гарантии и ограничения `--bounds-check`»:
   таблица «что проверяется / что не проверяется» по итогам этапа (буферы
   `alloc_aligned`, литералы, точный argv, `mmap`-таблица, какие syscall-пары,
@@ -222,6 +231,18 @@ syscall-пар до `syscall`, guard заголовка `[top-16, top)`, спи�
 
 ### 5. Тесты и приёмка
 
+**Выполнено (20.12.2026, закрытие этапа):** `cargo fmt --check`,
+`cargo build --release`, `cargo test` — 297 passed / 0 failed, 37 suites;
+40/40 сборок (14 программ `projects/` + 6 примеров × 2 режима); выводы fast и
+bc совпали на `mandelbrot`, `raytracer`, `mlp_engine`, `mlp_train`,
+`fastgrep`, `snake --self-test`, `ml_runtime` (`export_model` + `ml_infer`),
+`synth`, `nbody 2 raw` (энергия), `http_server` (GET / — 200, 1212 Б);
+`audit_concurrency` 13 тестов × 10 повторов = 130/130; `bench/vs_c/build.sh`,
+`check.py` (все допуски), `run_bench.py` (7 бенчмарков × 5 вариантов, коды 0,
+выводы совпали); детерминизм `.asm`/ELF в двух режимах (`fastgrep`,
+`mlp_engine`); запрещённых инструкций Sandy Bridge в 40 бинарниках — 0.
+Цифры — в [`docs/results.md`](../results.md).
+
 * `tests/e2e_stage38.rs` — регрессии A36-05 и всех подтверждённых находок
   этапа; `tests/audit_concurrency.rs` — дополнительные стресс-тесты атомиков/
   потоков/futex; каждый исправленный дефект имеет тест, падающий на
@@ -230,7 +251,7 @@ syscall-пар до `syscall`, guard заголовка `[top-16, top)`, спи�
   в обычном режиме и с `--bounds-check` (40/40); ключевые проекты
   (`mlp_engine`, `mlp_train`, `mandelbrot`, `raytracer`, `fastgrep`, `snake
   --self-test`, `ml_runtime`, `synth`, `nbody`) — выводы/файлы в двух режимах
-  совпадают; `audit_concurrency` 40/40; `bench/vs_c/build.sh`, `check.py`,
+  совпадают; `audit_concurrency` 13 тестов × 10 повторов = 130/130; `bench/vs_c/build.sh`, `check.py`,
   `run_bench.py`; ISA (`objdump`: 0 запрещённых AVX2/FMA/BMI/VAES); ELF и
   детерминизм `.asm`/ELF в двух режимах.
 * Замеры:

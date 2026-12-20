@@ -175,3 +175,32 @@
   0.27–0.29 с); всего `cargo test` — **297 passed**, 37 suites;
   `cargo fmt --check` пройден. Запрещённых инструкций Sandy Bridge в новых
   тестовых ELF (oldsum, mixobs, futex_wake2, many_threads, futex_trunc) — 0.
+
+## Этап 38 — 20.12.2026 (закрытие этапа: приёмочный прогон)
+
+* `cargo fmt --check`, `cargo build --release` — пройдены; `cargo test` —
+  **297 passed**, 0 failed, 37 suites (295 e2e + 2 unit).
+* 14 проектов (13 каталогов, `ml_runtime` — 2 программы) и 6 примеров,
+  обычный режим и `--bounds-check`: **40/40** сборок успешны.
+* Ключевые проекты, выводы fast и bc совпали: `mandelbrot` 24 883 217 Б
+  (sha256 `37b0cf1f3bf8364b…`), `raytracer` 6 220 817 Б
+  (`f2633409ac80e347…`), `mlp_engine` 209 Б (`4bd108754a30b61d…`),
+  `mlp_train` 446 Б (`5f3d0c24f5871768…`), `fastgrep` (файл 8 800 000 Б,
+  200 000 совпадений) sha256 `b3971f96cda97973…`, `snake --self-test` — ok,
+  `ml_runtime`: модель 18 752 Б sha256 `5401402ed012cb92…`, `ml_infer` —
+  сумма классов 3 500 000, `synth` — WAV 3 072 044 Б sha256
+  `a5e139de8e8053d8…`, `nbody 2 raw` — 5 529 600 Б, `energy_drift_x1e9=263`,
+  `http_server` GET / — 200, 1212 Б (тело совпало), `self_bench` — код 0
+  (временные поля не сравнивались).
+* `tests/audit_concurrency.rs`: 13 тестов × 10 повторов = **130/130** passed.
+* `bench/vs_c`: `build.sh` ok; `check.py` — все допуски пройдены (b1
+  1.000×/0.812×, b2 1.000×/0.993×, b3 0.617×/0.536× — инструкции/такты к
+  baseline); `run_bench.py` — код 0, `results.json`: 7 бенчмарков × 5
+  вариантов, выводы всех вариантов совпали; Sandy / gcc -O2 по тактам b1–b7:
+  0.993×, 1.012×, 1.167×, 0.941×, 0.928×, 0.557×, 0.243×.
+* Детерминизм (`fastgrep`, `mlp_engine`, обычный режим и `--bounds-check`):
+  `.asm` и ELF двух прогонов побайтово совпали.
+* `objdump` 40 собранных бинарников: запрещённых для Sandy Bridge инструкций
+  (AVX2/FMA/BMI/VAES/AVX-512) — **0**.
+* Этап 38 завершён; следующий — этап 39 (эталонная модель и differential
+  testing).
