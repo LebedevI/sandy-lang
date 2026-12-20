@@ -1433,12 +1433,12 @@ front-end (`lexer`, `parser`, `ast`, `sema`) модель использоват
 |---|---|---|
 | L1 | скаляры `i64`, `f32`, `f64`: §6.1–6.3 — арифметика, сравнения, сдвиги, `i64.ctz`, конверсии | реализован (`interp::eval`), тесты `tests/model_l1.rs` |
 | L2 | `let`/`set`, `if`/`else`, `while`, `ret`, функции и вызовы, `inline fn`, `print.*`, `str.len`/`str.ptr`, `sys.exit` | реализован (`interp::run_program`, CLI `slref`), тесты `tests/model_l2.rs` |
-| L3 | память: `alloc_aligned`, `load.*`/`store.*`, `ptr.add`, строковые литералы, `sys.argv` | план этапа 39 |
-| L4 | `vec4i`/`vec4f`/`vec8f`/`vec4d`, `sse.*`/`avx.*`/`aes.*`/`sse4.crc32c` | план этапа 39 |
-| L5 | детерминированные `atomic.*` в одном потоке (`load_i64`/`store_i64`/`add_i64`) | план этапа 39 |
+| L3 | память: `alloc_aligned`, `load.*`/`store.*`, `ptr.add`, строковые литералы, `sys.argc`/`sys.argv` | реализован (`interp::run_program` + `memory.rs`), тесты `tests/model_l3.rs` |
+| L4 | `vec4i`/`vec4f`/`vec8f`/`vec4d`, `sse.*`/`avx.*`/`aes.*`/`sse4.crc32c` | реализован (`simd.rs`), тесты `tests/model_l4.rs` |
+| L5 | детерминированные `atomic.*` в одном потоке (`load_i64`/`store_i64`/`add_i64`) | реализован (`interp::run_program`), тесты `tests/model_l5.rs` |
 
-Генератор `slgen` (этап 39) реализует уровни L1–L2 (см. §13.6), модель —
-исполняет их (`eval` + `run_program`); уровни L3–L5 — план этапа.
+Генератор `slgen` (этап 39) реализует уровни L1–L5 (см. §13.6), модель
+исполняет их (`eval` + `run_program`).
 
 Вне модели (генератор такие операции не порождает): `time.*`,
 `sys.clock_gettime`, `thread.spawn`, `sys.futex_*`, `cpu.pause`, сетевые
@@ -1479,6 +1479,63 @@ syscall'ы (`sys.socket`/`bind`/`connect`/`accept`/`setsockopt`/`listen`),
 * Неверное число аргументов или несовпадение типов — `ModelError::TypeError`
   (неявных приведений в языке нет, §6).
 
+### 13.2.1. L3: память
+
+* `alloc_aligned size align` привязан к синтаксическому месту вызова в AST:
+  для каждого такого места — отдельный статический буфер (как `.bss` в
+  кодогене), обнулённый до первого использования; повторное исполнение того
+  же места возвращает тот же адрес и НЕ обнуляет содержимое. `size`/`align`
+  ≤ 0 или неверные — `MemError::BadAlloc` → `Undefined` (натив: PANIC).
+  Следствие: автоинлайнинг не встраивает функции, содержащие
+  `alloc_aligned`, а явный `inline fn` с `alloc_aligned` отвергается sema
+  (`SemaInvalidInline`) — иначе встраивание размножило бы статический буфер
+  и два вызова перестали бы делить память.
+* Байтовое адресное пространство: регионы (аллокации и строковые литералы)
+  с базами и размерами. `load.*`/`store.*` требуют, чтобы доступ целиком
+  лежал в одном регионе, иначе `MemError::OutOfBounds` → `Undefined` (натив
+  без флагов читает/пишет соседнюю память, с `--bounds-check` — PANIC 101).
+* Строковые литералы — read-only регионы с завершающим NUL, интернируются
+  по тексту: одинаковые литералы имеют один адрес и один регион. Запись в
+  литерал — `MemError::ReadOnly` → `Undefined` (натив: SIGSEGV).
+* `ptr.add p n` — обёртывающее сложение адреса с `n as u64` (без проверки
+  границ; проверка — на доступе).
+* `sys.argc` = 1 + число аргументов, переданных модели (`Options::args` или
+  `slref … -- арг…`); `sys.argv i` — `argv[0]` = `"prog"` (фиксировано,
+  чтобы адреса/пути не попадали в сравнение), `argv[1..]` — аргументы;
+  выход за `0..argc` — `Undefined` (натив: PANIC 101).
+
+### 13.2.2. L4: SIMD
+
+* Векторы — `[f32; 4]` (`vec4f`), `[f32; 8]` (`vec8f`), `[f64; 4]`
+  (`vec4d`), `[i32; 4]` (`vec4i`); операции поэлементные, IEEE-754 с
+  округлением после каждой операции; `f32`-операции считаются в `f32`.
+* Сравнения дают маску «все единицы/все нули» по элементу; `movemask_ps`/
+  `movemask_pd`/`movemask_epi8` — старшие биты (байты) как у инструкций;
+  `blendv_*` выбирает элемент по знаку маски (целиком, не побитно).
+* `hadd_*` дублирует суммы половин (как инструкция), `reduce_add_*`/`reduce`
+  сохраняют порядок сложения «слева-направо по элементам»; `sse.extract_f32_0`
+  и `cast_f128_lo`/`extract_f128_hi` — как инструкции.
+* `aes.enc`/`aes.enc_last`/`aes.dec`/`aes.dec_last` — один раунд FIPS 197;
+  `aes.dec` на Sandy Bridge: `InvShiftRows → InvSubBytes → InvMixColumns →
+  AddRoundKey` (порядок проверен сравнением с CPU; в тексте FIPS 197
+  `InvMixColumns` стоит после `AddRoundKey`); `aes.imc` — `InvMixColumns`.
+* `sse4.crc32_u64` — CRC-32C (Castagnoli, отражённый полином `0x82F63B78`)
+  без входных/выходных инверсий, 8 байт данных, «сырой» аккумулятор.
+* `avx.rsqrt_ps` в модели — `Unsupported` (приближённая инструкция, ~12 бит
+  точности; точное значение зависит от таблицы CPU); генератор её не
+  порождает. Остальные SIMD-операции вне реализованного набора —
+  `SimdError::Unsupported` (`Undefined`/код 5 в CLI).
+
+### 13.2.3. L5: атомики (один поток)
+
+* `atomic.load_i64`, `atomic.store_i64`, `atomic.add_i64` — как инструкции
+  `mov`/`xchg`/`lock xadd` для одного потока: `add_i64` возвращает ПРЕЖНЕЕ
+  значение, новое — обёртывающее `wrapping_add`; `print.hex64` показывает
+  результат.
+* Адрес обязан быть выровнен на 8 байт; невыровненный доступ — `Undefined`
+  (натив: PANIC 101 «unaligned atomic access»). Гонки, потоки, `futex.*`
+  и `thread.spawn` вне модели (`Unsupported`).
+
 ### 13.3. Наблюдаемые результаты и правила сравнения
 
 Наблюдаемые результаты программы: код возврата процесса (0–255), stdout,
@@ -1497,8 +1554,10 @@ Differential-стенд сравнивает эталонную модель и 
   совпадать с моделью побитово; `--bounds-check` — тоже (генератор не
   порождает программ, нарушающих границы); `--vec-reduce` разрешает
   реассоциацию сумм `f64`/`f32`, поэтому его отличия от модели допускаются
-  только для сумм (не для поэлементных операций) и в границах допуска,
-  который фиксируется при реализации генератора L2;
+  только для сумм (не для поэлементных операций) и в границах заявленного
+  допуска; генератор L1–L5 цикловые float-суммы не строит (только явные
+  `avx.reduce_add_*`/`hadd`, которые `--vec-reduce` не переставляет), так что
+  в прогонах L1–L5 от `--vec-reduce` тоже требуется побитовое совпадение;
 * недетерминированные величины (время, адреса, `tid`) в сравнение не входят
   и генератором не порождаются.
 
@@ -1506,19 +1565,26 @@ Differential-стенд сравнивает эталонную модель и 
 
 Компилятор собирается из библиотеки `sandyc` (`src/lib.rs`: `ast`, `lexer`,
 `parser`, `sema`, `inline`, `vectorize`, `codegen`, `diagnostic`, `spec`,
-`interp`, `slgen`) и тонких CLI `src/main.rs` (`sandyc`), `src/bin/slref.rs`
-(`slref`), `src/bin/slgen.rs` (`slgen`) и `src/bin/sldiff.rs` (`sldiff`).
-Модель (`sandyc::interp`):
-`eval(op, &[Value]) -> Result<Value, ModelError>` для операций L1
-(`Value::{I64, F32, F64}`, `ModelError::{Trap, Undefined, Unsupported,
-TypeError}`), `run_program(&Program, Options) -> RunResult` для программы
-целиком (L1–L2), `bits(Value)` — побитовое представление для сравнения с
-нативным выводом.
+`interp`, `memory`, `simd`, `slgen`) и тонких CLI `src/main.rs` (`sandyc`),
+`src/bin/slref.rs` (`slref`), `src/bin/slgen.rs` (`slgen`) и
+`src/bin/sldiff.rs` (`sldiff`).
 
-### 13.5. Интерпретатор `slref` (уровни L1–L2)
+Модель:
+* `sandyc::interp`: `eval(op, &[Value]) -> Result<Value, ModelError>` для
+  скалярных операций L1 (`Value::{I64, F32, F64, Ptr, Vec4i, Vec4f, Vec8f,
+  Vec4d}`, `ModelError::{Trap, Undefined, Unsupported, TypeError}`),
+  `run_program(&Program, Options) -> RunResult` для программы целиком
+  (L1–L5; `Options { max_steps, args }`, `Options::new(max_steps)`),
+  `bits(Value)` — побитовое представление для сравнения с нативным выводом;
+* `sandyc::memory`: `Memory`/`MemError::{OutOfBounds, ReadOnly, BadAlloc}` —
+  регионы L3 (аллокации, литералы, `alloc_aligned` по месту вызова);
+* `sandyc::simd`: `simd::eval(op, &[Value]) -> Result<Value, SimdError>` —
+  SIMD/AES/CRC32C L4 (`SimdError::{Unsupported, TypeError}`).
+
+### 13.5. Интерпретатор `slref` (уровни L1–L5)
 
 ```
-slref <файл.sl> [--max-steps N]
+slref <файл.sl> [--max-steps N] [-- арг…]
 slref -h
 ```
 
@@ -1533,13 +1599,20 @@ slref -h
 только на строковом литерале (как в кодогене); `sys.exit` — код возврата
 процесса, младшие 8 бит аргумента.
 
-Вне L2 (код 5, `slref: unsupported: …`): память (`alloc_aligned`,
-`load.*`/`store.*`, `ptr.add`), `sys.*` кроме `sys.exit`, `time.*`,
-`cpu.*`, SIMD (`sse.*`/`avx.*`/`aes.*`/`sse4.*`), `atomic.*`,
-`thread.spawn`, `sys.futex_*`. Неопределённые исходы (код 5,
-`slref: undefined: …`): `i64.ctz 0`, завершение `_start` без `sys.exit`
-(нативный код делает `ret` из точки входа), превышение глубины вызовов
-модели (`MAX_CALL_DEPTH` = 512), несовпадения типов во время исполнения.
+Уровни L3–L5 поддержаны: память (`alloc_aligned`, `load.*`/`store.*`,
+`ptr.add`, `store.ptr`/`load.ptr`, строковые литералы, `sys.argc`/`sys.argv`
+— аргументы после `--`), SIMD (`sse.*`/`avx.*`/`aes.*`/`sse4.crc32_u64`),
+однопоточные `atomic.*`; семантика — §13.2.1–13.2.3.
+
+Вне модели (код 5, `slref: unsupported: …`): `time.*`, `cpu.*`,
+`thread.spawn`, `sys.futex_*`, `avx.rsqrt_ps`, сетевые/файловые
+syscall'ы и прочие системные операции (`sys.*` кроме `sys.exit`/`sys.argc`/
+`sys.argv`). Неопределённые исходы (код 5, `slref: undefined: …`):
+`i64.ctz 0`, завершение `_start` без `sys.exit` (нативный код делает `ret`
+из точки входа), превышение глубины вызовов модели (`MAX_CALL_DEPTH` =
+512), несовпадения типов во время исполнения, доступ вне региона памяти
+(`OutOfBounds`), запись в строковый литерал (`ReadOnly`), невыровненный
+`atomic.*`, `sys.argv` вне диапазона.
 
 Trap `SIGFPE` модели (деление на 0, `i64::MIN / -1`): код 3, stderr
 `slref: trap: SIGFPE: …`; stdout, напечатанный до trap, сохранён — как у
@@ -1549,11 +1622,11 @@ stderr `slref: limit: …` (по умолчанию 50 000 000 шагов; ша�
 начинаются с `slref: `, поэтому differential-стенд отличает их от вывода
 программы (коды 0–255 — это код из `sys.exit`).
 
-### 13.6. Генератор `slgen` и дифференциальный стенд `sldiff` (L1–L2)
+### 13.6. Генератор `slgen` и дифференциальный стенд `sldiff` (L1–L5)
 
 ```
-slgen --seed <S> --level <1|2> [--out <файл>] [--no-inline-fns]
-sldiff --seed <S> [--count <N>] [--level <1|2>] [--sandyc <path>]
+slgen --seed <S> --level <1|2|3|4|5> [--out <файл>] [--no-inline-fns]
+sldiff --seed <S> [--count <N>] [--level <1|2|3|4|5>] [--sandyc <path>]
        [--variants <список>] [--repro-dir <dir>] [--max-steps <N>]
        [--timeout-ms <N>] [--no-inline-fns]
 ```
@@ -1567,17 +1640,29 @@ sldiff --seed <S> [--count <N>] [--level <1|2>] [--sandyc <path>]
 делитель `i64.div/rem` — положительный литерал (нет trap-исходов), циклы
 ограничены литеральным пределом, аргумент рекурсии — в `[0, 4]`, числа
 переменных в функции ограничены (пул скретч-регистров кодогена не
-исчерпывается). Уровни L3–L5 (память, SIMD, атомики) — план этапа 39.
+исчерпывается). Уровни: **L3** — `alloc_aligned` (64/128 байт), `load.*`/
+`store.*` всех ширин, `ptr.add`, `store.ptr`/`load.ptr`, строковые литералы
+(все доступы в границах и выровнены); **L4** — `vec8f`/`vec4f`/`vec4d`/
+`vec4i`: broadcast, арифметика, сравнения и `movemask_*`, `blendv_*`,
+`and/or/xor`, `hadd_*`, `reduce_add_*`, `extract`/`cast`, AES-раунды,
+`crc32_u64` (операнды положительные, делители ненулевые; `rsqrt_ps` не
+генерируется); **L5** — однопоточные `atomic.store_i64`/`load_i64`/`add_i64`
+с выравниванием по 8 байт (потоки и гонки не генерируются).
 
 `sldiff` для каждого seed-а генерирует программу, компилирует её каждым
 вариантом (по умолчанию `default`, `--no-vec`, `--no-inline`,
 `--vec-reduce`, `--bounds-check`), запускает ELF с таймаутом (5 с), исполняет
 модель `run_program` и сверяет по правилам §13.3 (исход/сигнал, stdout
 побитово, пустой stderr нативного ELF); варианты дополнительно сравниваются
-с `default` (для L1–L2 все варианты обязаны совпадать побитово, включая
+с `default` (для L1–L5 все варианты обязаны совпадать побитово, включая
 `--vec-reduce` — генератор не делает float-сумм циклами). При любом
 расхождении, ошибке компиляции или ошибке модели исходник и отчёт
 сохраняются в `--repro-dir` (по умолчанию `docs/repro/stage39/`):
-`seed-<S>-L<L>.sl` и `.report.txt`. Коды: 0 — расхождений нет, 1 — найдены,
-2 — ошибка CLI. Расширенный прогон вне `cargo test`:
-`scripts/diff-fuzz.sh [level] [count] [seed0]`.
+`seed-<S>-L<L>.sl` и `.report.txt`, затем failing case минимизируется:
+удаляются целые верхнеуровневые функции (кроме `_start`) и строки (ddmin),
+пока свойство «стенд видит расхождение» сохраняется; результат — в
+`seed-<S>-L<L>.min.sl`, в отчёте — `minimized:`, `minimized_lines:
+original N -> M`, `problems_minimized:`. Каталог репро по умолчанию —
+`docs/repro/stage39/` (описание и каталог — в его `README.md`). Коды: 0 —
+расхождений нет, 1 — найдены, 2 — ошибка CLI. Расширенный прогон вне
+`cargo test`: `scripts/diff-fuzz.sh [level] [count] [seed0]`.

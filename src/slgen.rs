@@ -22,14 +22,17 @@
 use std::fmt::Write as _;
 
 /// Максимальный реализованный уровень генератора (L1–L2).
-pub const MAX_LEVEL: u8 = 2;
+pub const MAX_LEVEL: u8 = 5;
 
 /// Параметры генерации.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub seed: u64,
     /// Уровень: 1 — скаляры/конверсии/печать; 2 — + управление, функции,
-    /// циклы, `inline fn`, ограниченная рекурсия.
+    /// циклы, `inline fn`, ограниченная рекурсия; 3 — + память
+    /// (`alloc_aligned`, load/store, `ptr.add`, строки); 4 — + SIMD
+    /// (`vec*`, `sse.*`/`avx.*`/`aes.*`/`sse4.crc32c`); 5 — + однопоточные
+    /// `atomic.*`.
     pub level: u8,
     /// Разрешать `inline fn` (вызов семантически обычный).
     pub inline_fns: bool,
@@ -99,6 +102,12 @@ enum FnKind {
     Plain { arity: usize, recursive: bool },
     /// `() -> i64` с ограниченным `while`-циклом (2 локальные переменные).
     Loop,
+    /// `() -> i64` с операциями памяти (L3).
+    Mem,
+    /// `() -> i64` с SIMD/AES/CRC32C (L4).
+    Simd,
+    /// `() -> i64` с атомиками (L5, один поток).
+    Atomic,
 }
 
 struct FnInfo {
@@ -443,6 +452,333 @@ impl Gen {
         )
     }
 
+    /// Выбор литерала `i64` из безопасного набора (в т.ч. отрицательные).
+    fn lit_i64(&mut self) -> String {
+        self.rng.pick(INT_LITS).to_string()
+    }
+
+    /// `() -> i64` с операциями памяти L3: все доступы в границах буфера и
+    /// выровнены по размеру элемента.
+    fn emit_mem_helper(&mut self, name: &str) -> String {
+        let p = self.fresh("p");
+        let a = self.fresh("a");
+        let size: i64 = if self.rng.chance(1, 3) { 128 } else { 64 };
+        let mut body = String::new();
+        let _ = writeln!(body, "  (let ({p} ptr) (alloc_aligned {size} 64))");
+        let _ = writeln!(body, "  (let ({a} i64) {})", self.rng.range(0, 100));
+        let mut extra: Option<String> = None;
+        let ops = 4 + self.rng.below(3);
+        for _ in 0..ops {
+            match self.rng.below(8) {
+                0 => {
+                    let off = self.rng.range(0, size / 8 - 1) * 8;
+                    let v = self.lit_i64();
+                    let _ = writeln!(body, "  (store.i64 {p} {off} {v})");
+                    let _ = writeln!(body, "  (set {a} (i64.add {a} (load.i64 {p} {off})))");
+                }
+                1 => {
+                    let (op, w) = *self.rng.pick(&[("u8", 1i64), ("u16", 2), ("u32", 4)]);
+                    let off = self.rng.range(0, size / w - 1) * w;
+                    let v = self.lit_i64();
+                    let _ = writeln!(body, "  (store.{op} {p} {off} {v})");
+                    let _ = writeln!(body, "  (set {a} (i64.add {a} (load.{op} {p} {off})))");
+                }
+                2 => {
+                    let off = self.rng.range(0, size / 8 - 1) * 8;
+                    let v = self.rng.pick(F64_LITS).to_string();
+                    let _ = writeln!(body, "  (store.f64 {p} {off} {v})");
+                    let _ = writeln!(body, "  (print.f64 (load.f64 {p} {off}))");
+                }
+                3 => {
+                    let off = self.rng.range(0, size / 4 - 1) * 4;
+                    let v = self.rng.pick(F64_LITS).to_string();
+                    let _ = writeln!(body, "  (store.f32 {p} {off} (f64.to_f32 {v}))");
+                    let _ = writeln!(body, "  (print.hex64 (load.u32 {p} {off}))");
+                }
+                4 => {
+                    // Строковый литерал читаем без локальной переменной
+                    // (локальные p/a/q не должны переиспользоваться под
+                    // указатель на литерал: литерал — короче 8 байт).
+                    let _ = writeln!(body, "  (print.i64 (str.len \"abcdef\"))");
+                    let _ = writeln!(body, "  (print.i64 (load.u8 (str.ptr \"abcdef\") 0))");
+                    let _ = writeln!(body, "  (print.i64 (load.u8 (str.ptr \"abcdef\") 5))");
+                }
+                5 => {
+                    if extra.is_none() {
+                        let q = self.fresh("q");
+                        let off = self.rng.range(1, size / 8 - 3) * 8;
+                        let v = self.lit_i64();
+                        let _ = writeln!(body, "  (let ({q} ptr) (ptr.add {p} {off}))");
+                        let _ = writeln!(body, "  (store.i64 {q} 0 {v})");
+                        let _ = writeln!(body, "  (set {a} (i64.add {a} (load.i64 {p} {off})))");
+                        extra = Some(q);
+                    } else {
+                        let off = self.rng.range(0, size / 8 - 1) * 8;
+                        let v = self.lit_i64();
+                        let _ = writeln!(body, "  (store.i64 {p} {off} {v})");
+                        let _ = writeln!(body, "  (set {a} (i64.add {a} (load.i64 {p} {off})))");
+                    }
+                }
+                6 => {
+                    if let Some(ref q) = extra {
+                        let q = q.clone();
+                        let _ = writeln!(body, "  (store.ptr {p} 0 {q})");
+                        let _ = writeln!(body, "  (set {q} (load.ptr {p} 0))");
+                        let _ = writeln!(body, "  (set {a} (i64.add {a} (load.i64 {q} 0)))");
+                    } else {
+                        let off = self.rng.range(0, size / 8 - 1) * 8;
+                        let v = self.lit_i64();
+                        let _ = writeln!(body, "  (store.i64 {p} {off} {v})");
+                        let _ = writeln!(body, "  (set {a} (i64.add {a} (load.i64 {p} {off})))");
+                    }
+                }
+                _ => {
+                    let off = self.rng.range(1, size / 8 - 2) * 8;
+                    let v = self.lit_i64();
+                    let _ = writeln!(body, "  (store.i64 {p} {off} {v})");
+                    let _ = writeln!(body, "  (print.hex64 (load.i64 {p} {off}))");
+                }
+            }
+        }
+        let _ = writeln!(body, "  (ret {a})");
+        format!("(fn {name} () i64\n{body})")
+    }
+
+    fn dump_vec32(&self, p: &str) -> String {
+        format!(
+            "  (print.hex64 (load.i64 {p} 0))\n  (print.hex64 (load.i64 {p} 8))\n  (print.hex64 (load.i64 {p} 16))\n  (print.hex64 (load.i64 {p} 24))\n"
+        )
+    }
+
+    fn dump_vec16(&self, p: &str, off: i64) -> String {
+        format!(
+            "  (print.hex64 (load.i64 {p} {off}))\n  (print.hex64 (load.i64 {p} {}))\n",
+            off + 8
+        )
+    }
+
+    /// `() -> i64` с SIMD-операциями L4 (без `rsqrt_ps` и без NaN-исходов:
+    /// операнды положительные, делители ненулевые).
+    fn emit_simd_helper(&mut self, name: &str) -> String {
+        let p = self.fresh("p");
+        let mut body = String::new();
+        let _ = writeln!(body, "  (let ({p} ptr) (alloc_aligned 64 64))");
+        let sections = 1 + self.rng.below(2); // 1..=2
+        let pos = ["0.5", "1.25", "2.0", "2.5", "3.5", "4.0", "0.25", "1.5"];
+        for _ in 0..sections {
+            match self.rng.below(6) {
+                0 => {
+                    // vec8f
+                    let a = self.fresh("v");
+                    let b = self.fresh("v");
+                    let l1 = *self.rng.pick(&pos);
+                    let l2 = *self.rng.pick(&pos);
+                    let _ = writeln!(
+                        body,
+                        "  (let ({a} vec8f) (avx.broadcast_ss (f64.to_f32 {l1})))"
+                    );
+                    let _ = writeln!(
+                        body,
+                        "  (let ({b} vec8f) (avx.broadcast_ss (f64.to_f32 {l2})))"
+                    );
+                    let expr = match self.rng.below(10) {
+                        0 => format!("(avx.add_ps {a} {b})"),
+                        1 => format!("(avx.sub_ps {a} {b})"),
+                        2 => format!("(avx.mul_ps {a} {b})"),
+                        3 => format!("(avx.div_ps {a} {b})"),
+                        4 => format!("(avx.sqrt_ps {a})"),
+                        5 => format!("(avx.min_ps {a} {b})"),
+                        6 => format!("(avx.max_ps {a} {b})"),
+                        7 => format!("(avx.hadd_ps {a} {b})"),
+                        8 => format!("(avx.blendv_ps {a} {b} (avx.cmp_lt_ps {a} {b}))"),
+                        _ => {
+                            let c = *self.rng.pick(&["avx.and_ps", "avx.or_ps", "avx.xor_ps"]);
+                            format!("({c} {a} {b})")
+                        }
+                    };
+                    let _ = writeln!(body, "  (avx.store_ps {p} 0 {expr})");
+                    body.push_str(&self.dump_vec32(&p));
+                    let cmp = *self.rng.pick(&[
+                        "avx.cmp_eq_ps",
+                        "avx.cmp_ne_ps",
+                        "avx.cmp_lt_ps",
+                        "avx.cmp_le_ps",
+                        "avx.cmp_gt_ps",
+                        "avx.cmp_ge_ps",
+                    ]);
+                    let _ = writeln!(body, "  (print.hex64 (avx.movemask_ps ({cmp} {a} {b})))");
+                    let _ = writeln!(
+                        body,
+                        "  (store.f32 {p} 0 (avx.reduce_add_ps (avx.load_ps {p} 0)))"
+                    );
+                    let _ = writeln!(body, "  (print.hex64 (load.u32 {p} 0))");
+                }
+                1 => {
+                    // vec4d
+                    let a = self.fresh("v");
+                    let b = self.fresh("v");
+                    let l1 = *self.rng.pick(&pos);
+                    let l2 = *self.rng.pick(&pos);
+                    let _ = writeln!(body, "  (let ({a} vec4d) (avx.broadcast_sd {l1}))");
+                    let _ = writeln!(body, "  (let ({b} vec4d) (avx.broadcast_sd {l2}))");
+                    let expr = match self.rng.below(9) {
+                        0 => format!("(avx.add_pd {a} {b})"),
+                        1 => format!("(avx.sub_pd {a} {b})"),
+                        2 => format!("(avx.mul_pd {a} {b})"),
+                        3 => format!("(avx.div_pd {a} {b})"),
+                        4 => format!("(avx.sqrt_pd {a})"),
+                        5 => format!("(avx.min_pd {a} {b})"),
+                        6 => format!("(avx.max_pd {a} {b})"),
+                        7 => format!("(avx.hadd_pd {a} {b})"),
+                        _ => format!("(avx.blendv_pd {a} {b} (avx.cmp_lt_pd {a} {b}))"),
+                    };
+                    let _ = writeln!(body, "  (avx.store_pd {p} 0 {expr})");
+                    body.push_str(&self.dump_vec32(&p));
+                    let _ = writeln!(
+                        body,
+                        "  (print.hex64 (avx.movemask_pd (avx.cmp_lt_pd {a} {b})))"
+                    );
+                    let _ = writeln!(
+                        body,
+                        "  (print.f64 (avx.reduce_add_pd (avx.load_pd {p} 0)))"
+                    );
+                }
+                2 => {
+                    // vec4f / sse
+                    let a = self.fresh("v");
+                    let b = self.fresh("v");
+                    let l1 = *self.rng.pick(&pos);
+                    let l2 = *self.rng.pick(&pos);
+                    let _ = writeln!(
+                        body,
+                        "  (let ({a} vec4f) (sse.broadcast_ss (f64.to_f32 {l1})))"
+                    );
+                    let _ = writeln!(
+                        body,
+                        "  (let ({b} vec4f) (sse.broadcast_ss (f64.to_f32 {l2})))"
+                    );
+                    let expr = match self.rng.below(5) {
+                        0 => format!("(sse.add_ps {a} {b})"),
+                        1 => format!("(sse.sub_ps {a} {b})"),
+                        2 => format!("(sse.mul_ps {a} {b})"),
+                        3 => format!("(sse.div_ps {a} {b})"),
+                        _ => format!("(sse.hadd_ps {a} {b})"),
+                    };
+                    let _ = writeln!(body, "  (sse.store_ps {p} 0 {expr})");
+                    body.push_str(&self.dump_vec16(&p, 0));
+                    let _ = writeln!(
+                        body,
+                        "  (store.f32 {p} 0 (sse.extract_f32_0 (sse.load_ps {p} 0)))"
+                    );
+                    let _ = writeln!(body, "  (print.hex64 (load.u32 {p} 0))");
+                }
+                3 => {
+                    // vec4i / epi32
+                    let x = self.fresh("v");
+                    let y = self.fresh("v");
+                    let c1 = self.rng.range(-100, 100);
+                    let c2 = self.rng.range(-100, 100);
+                    let _ = writeln!(body, "  (let ({x} vec4i) (sse.broadcast_epi32 {c1}))");
+                    let _ = writeln!(body, "  (let ({y} vec4i) (sse.broadcast_epi32 {c2}))");
+                    let expr = match self.rng.below(6) {
+                        0 => format!("(sse.add_epi32 {x} {y})"),
+                        1 => format!("(sse.sub_epi32 {x} {y})"),
+                        2 => format!("(sse.mul_epi32 {x} {y})"),
+                        3 => format!("(sse.and_epi32 {x} {y})"),
+                        4 => format!("(sse.xor_si128 {x} {y})"),
+                        _ => {
+                            let u1 = self.rng.range(0, 255);
+                            let u2 = if self.rng.chance(1, 2) {
+                                u1
+                            } else {
+                                self.rng.range(0, 255)
+                            };
+                            format!(
+                                "(sse.cmpeq_epi8 (sse.broadcast_u8 {u1}) (sse.broadcast_u8 {u2}))"
+                            )
+                        }
+                    };
+                    let _ = writeln!(body, "  (sse.store_epi32 {p} 0 {expr})");
+                    body.push_str(&self.dump_vec16(&p, 0));
+                    let _ = writeln!(
+                        body,
+                        "  (print.hex64 (sse.movemask_epi8 (sse.load_epi32 {p} 0)))"
+                    );
+                }
+                4 => {
+                    // AES-раунд
+                    let a1 = self.lit_i64();
+                    let a2 = self.lit_i64();
+                    let k1 = self.lit_i64();
+                    let k2 = self.lit_i64();
+                    let _ = writeln!(body, "  (store.i64 {p} 0 {a1})");
+                    let _ = writeln!(body, "  (store.i64 {p} 8 {a2})");
+                    let _ = writeln!(body, "  (store.i64 {p} 16 {k1})");
+                    let _ = writeln!(body, "  (store.i64 {p} 24 {k2})");
+                    let op = *self.rng.pick(&[
+                        "aes.enc",
+                        "aes.enc_last",
+                        "aes.dec",
+                        "aes.dec_last",
+                        "aes.imc",
+                    ]);
+                    if op == "aes.imc" {
+                        let _ = writeln!(
+                            body,
+                            "  (sse.store_epi32 {p} 32 ({op} (sse.load_epi32 {p} 0)))"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            body,
+                            "  (sse.store_epi32 {p} 32 ({op} (sse.load_epi32 {p} 0) (sse.load_epi32 {p} 16)))"
+                        );
+                    }
+                    body.push_str(&self.dump_vec16(&p, 32));
+                }
+                _ => {
+                    // CRC32C
+                    let v = self.lit_i64();
+                    let d = self.lit_i64();
+                    let _ = writeln!(body, "  (print.hex64 (sse4.crc32_u64 {v} {d}))");
+                    let _ = writeln!(
+                        body,
+                        "  (print.hex64 (sse4.crc32_u64 (sse4.crc32_u64 {d} {v}) {d}))"
+                    );
+                }
+            }
+        }
+        let _ = writeln!(body, "  (ret 0)");
+        format!("(fn {name} () i64\n{body})")
+    }
+
+    /// `() -> i64` с однопоточными атомиками L5 (выравнивание по 8).
+    fn emit_atomic_helper(&mut self, name: &str) -> String {
+        let p = self.fresh("p");
+        let a = self.fresh("a");
+        let mut body = String::new();
+        let _ = writeln!(body, "  (let ({p} ptr) (alloc_aligned 64 64))");
+        let _ = writeln!(body, "  (let ({a} i64) {})", self.rng.range(0, 50));
+        let off = self.rng.range(0, 7) * 8;
+        let v1 = self.lit_i64();
+        let v2 = self.lit_i64();
+        let _ = writeln!(body, "  (atomic.store_i64 {p} {off} {v1})");
+        let _ = writeln!(body, "  (print.hex64 (atomic.load_i64 {p} {off}))");
+        let _ = writeln!(
+            body,
+            "  (set {a} (i64.add {a} (atomic.add_i64 {p} {off} {v2})))"
+        );
+        let _ = writeln!(body, "  (print.hex64 (atomic.load_i64 {p} {off}))");
+        let off2 = (off + 8) % 56;
+        let v3 = self.lit_i64();
+        let _ = writeln!(body, "  (atomic.store_i64 {p} {off2} {v3})");
+        let _ = writeln!(
+            body,
+            "  (set {a} (i64.add {a} (atomic.load_i64 {p} {off2})))"
+        );
+        let _ = writeln!(body, "  (ret {a})");
+        format!("(fn {name} () i64\n{body})")
+    }
+
     fn emit_start(&mut self) -> String {
         let mut ctx = Ctx::default();
         let mut body = String::new();
@@ -463,7 +799,7 @@ impl Gen {
         let n_stmts = 4 + self.rng.below(4); // 4..=7
         let mut used_deep = false;
         for _ in 0..n_stmts {
-            match self.rng.below(11) {
+            match self.rng.below(14) {
                 0 | 1 => {
                     let depth = 1 + self.rng.below(2) as u32;
                     let e = self.int_expr(&ctx, depth);
@@ -572,7 +908,7 @@ impl Gen {
                         let _ = writeln!(body, "  (print.str \"{s}\")");
                     }
                 }
-                _ => {
+                10 => {
                     // Глубокая цепочка and/or/xor прямо в `_start` (при
                     // одном int-локале пул не исчерпывается): ловит
                     // исторический дефект A36-01 на старом компиляторе.
@@ -580,6 +916,45 @@ impl Gen {
                         let e = self.deep_int_expr();
                         let _ = writeln!(body, "  (print.i64 {e})");
                         used_deep = true;
+                    } else {
+                        let s = self.rng.pick(STRINGS);
+                        let _ = writeln!(body, "  (print.str \"{s}\")");
+                    }
+                }
+                11 => {
+                    let mh = self
+                        .helpers
+                        .iter()
+                        .find(|h| matches!(h.kind, FnKind::Mem))
+                        .map(|h| h.name.clone());
+                    if let Some(name) = mh {
+                        let _ = writeln!(body, "  (print.i64 (call {name}))");
+                    } else {
+                        let s = self.rng.pick(STRINGS);
+                        let _ = writeln!(body, "  (print.str \"{s}\")");
+                    }
+                }
+                12 => {
+                    let sh = self
+                        .helpers
+                        .iter()
+                        .find(|h| matches!(h.kind, FnKind::Simd))
+                        .map(|h| h.name.clone());
+                    if let Some(name) = sh {
+                        let _ = writeln!(body, "  (print.i64 (call {name}))");
+                    } else {
+                        let s = self.rng.pick(STRINGS);
+                        let _ = writeln!(body, "  (print.str \"{s}\")");
+                    }
+                }
+                _ => {
+                    let ah = self
+                        .helpers
+                        .iter()
+                        .find(|h| matches!(h.kind, FnKind::Atomic))
+                        .map(|h| h.name.clone());
+                    if let Some(name) = ah {
+                        let _ = writeln!(body, "  (print.i64 (call {name}))");
                     } else {
                         let s = self.rng.pick(STRINGS);
                         let _ = writeln!(body, "  (print.str \"{s}\")");
@@ -634,6 +1009,36 @@ impl Gen {
                 out.push_str("\n\n");
             }
         }
+        if self.opts.level >= 3 {
+            let name = format!("g{}", self.helpers.len());
+            let text = self.emit_mem_helper(&name);
+            self.helpers.push(FnInfo {
+                name,
+                kind: FnKind::Mem,
+            });
+            out.push_str(&text);
+            out.push_str("\n\n");
+        }
+        if self.opts.level >= 4 {
+            let name = format!("g{}", self.helpers.len());
+            let text = self.emit_simd_helper(&name);
+            self.helpers.push(FnInfo {
+                name,
+                kind: FnKind::Simd,
+            });
+            out.push_str(&text);
+            out.push_str("\n\n");
+        }
+        if self.opts.level >= 5 {
+            let name = format!("g{}", self.helpers.len());
+            let text = self.emit_atomic_helper(&name);
+            self.helpers.push(FnInfo {
+                name,
+                kind: FnKind::Atomic,
+            });
+            out.push_str(&text);
+            out.push_str("\n\n");
+        }
         out.push_str(&self.emit_start());
         out
     }
@@ -646,8 +1051,8 @@ impl Gen {
 pub fn generate(opts: Options) -> Result<String, String> {
     if opts.level == 0 || opts.level > MAX_LEVEL {
         return Err(format!(
-            "уровень L{} не реализован генератором (поддержаны L1–L2; L3–L5 — план этапа 39)",
-            opts.level
+            "уровень L{} не поддержан генератором (поддержаны L1–L{});",
+            opts.level, MAX_LEVEL
         ));
     }
     let mut g = Gen::new(opts);

@@ -1,8 +1,8 @@
 //! `slgen` — генератор типизированных случайных программ SandyLang
-//! (этап 39, уровни L1–L2).
+//! (этап 39, уровни L1–L5).
 //!
 //! ```
-//! slgen --seed <S> --level <1|2> [--out <файл>] [--no-inline-fns]
+//! slgen --seed <S> --level <1..5> [--out <файл>] [--no-inline-fns]
 //! ```
 //!
 //! Один и тот же seed и уровень всегда дают один и тот же текст программы.
@@ -15,16 +15,17 @@ use std::process::exit;
 use sandyc::slgen::{MAX_LEVEL, Options, generate};
 
 const USAGE: &str = "\
-slgen — генератор типизированных случайных программ SandyLang (этап 39, L1–L2)
+slgen — генератор типизированных случайных программ SandyLang (этап 39, L1–L5)
 
 Использование:
-  slgen --seed <S> --level <1|2> [--out <файл>] [--no-inline-fns]
+  slgen --seed <S> --level <1..5> [--out <файл>] [--no-inline-fns]
   slgen -h | --help
 
 Параметры:
   --seed <S>        seed ГПСЧ (u64), детерминирует программу
-  --level <1|2>     уровень генератора (L1 — скаляры и печать; L2 — плюс
-                    управление, циклы, функции, inline fn, рекурсия)
+  --level <1..5>    уровень генератора (L1 — скаляры и печать; L2 — плюс
+                    управление, циклы, функции, inline fn, рекурсия;
+                    L3 — память; L4 — SIMD/AES/CRC32C; L5 — атомики)
   --out <файл>      записать программу в файл (по умолчанию — в stdout)
   --no-inline-fns   не генерировать `inline fn`
 
@@ -75,15 +76,13 @@ fn main() {
             "--level" => {
                 i += 1;
                 let Some(text) = args.get(i) else {
-                    eprintln!("slgen: error: --level требует 1 или 2");
+                    eprintln!("slgen: error: --level требует число 1..{}", MAX_LEVEL);
                     exit(2);
                 };
                 match parse_level(text) {
                     Some(l) => level = Some(l),
                     None => {
-                        eprintln!(
-                            "slgen: error: уровень `{text}` не поддержан (L1–L{MAX_LEVEL}; L3–L5 — план этапа 39)"
-                        );
+                        eprintln!("slgen: error: уровень `{text}` не поддержан (L1–L{MAX_LEVEL})");
                         exit(2);
                     }
                 }

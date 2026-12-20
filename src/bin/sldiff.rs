@@ -4,12 +4,13 @@
 //! заданными вариантами `sandyc`, запускает каждый ELF с таймаутом и
 //! сравнивает с эталонной моделью (`sandyc::interp::run_program`), а также
 //! варианты между собой. При расхождении сохраняет исходник и отчёт в
-//! каталог репро.
+//! каталог репро и минимизирует failing case (удаление функций и строк с
+//! сохранением свойства «стенд видит расхождение»).
 //!
 //! Правила сравнения — SPEC §13.3: код возврата (или сигнал) и stdout
 //! совпадают побитово; trap модели (`Trap`) соответствует гибели нативного
 //! процесса от сигнала `SIGFPE` (8); stderr нативного процесса должен быть
-//! пуст (модель в L1–L2 в stderr не пишет).
+//! пуст (модель в stderr не пишет).
 //!
 //! ```
 //! sldiff --seed 1 --count 20 --level 2 --sandyc ./target/release/sandyc
@@ -31,14 +32,14 @@ const USAGE: &str = "\
 sldiff — дифференциальный стенд SandyLang (этап 39): slgen → sandyc × варианты → ELF vs модель
 
 Использование:
-  sldiff --seed <S> [--count <N>] [--level <1|2>] [--sandyc <path>]
+  sldiff --seed <S> [--count <N>] [--level <1..5>] [--sandyc <path>]
          [--variants <список>] [--repro-dir <dir>] [--max-steps <N>]
          [--timeout-ms <N>] [--no-inline-fns]
 
 Параметры:
   --seed <S>         первый seed (по умолчанию 1)
   --count <N>        число seed-ов подряд (по умолчанию 1)
-  --level <1|2>      уровень генератора (по умолчанию 2)
+  --level <1..5>     уровень генератора (по умолчанию 2)
   --sandyc <path>    компилятор (по умолчанию $SANDYC или `sandyc` из PATH)
   --variants <list>  варианты компиляции через запятую (по умолчанию
                      default,no-vec,no-inline,vec-reduce,bounds-check;
@@ -192,7 +193,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                     .map_err(|_| format!("некорректный --level `{v}`"))?;
                 if cfg.level == 0 || cfg.level > sandyc::slgen::MAX_LEVEL {
                     return Err(format!(
-                        "уровень `{v}` не поддержан (L1–L{}); L3–L5 — план этапа 39",
+                        "уровень `{v}` не поддержан (L1–L{})",
                         sandyc::slgen::MAX_LEVEL
                     ));
                 }
@@ -328,7 +329,8 @@ fn preview(bytes: &[u8]) -> String {
 }
 
 /// Запустить модель на исходнике; `Err` — программа не проходит front-end
-/// или исход модели вне L1–L2 (это ошибка генератора/стенда, не программы).
+/// или исход модели вне эталонной модели (это ошибка генератора/стенда,
+/// не программы).
 fn run_model(src: &str, max_steps: u64) -> Result<RunOutcome, String> {
     let tokens = lexer::tokenize(src).map_err(|errs| {
         format!(
@@ -357,12 +359,12 @@ fn run_model(src: &str, max_steps: u64) -> Result<RunOutcome, String> {
                 .join("; ")
         ));
     }
-    let result = run_program(&prog, ModelOptions { max_steps });
+    let result = run_program(&prog, ModelOptions::new(max_steps));
     let verdict = match &result.outcome {
         Outcome::Exit(code) => Verdict::Exit(*code),
         Outcome::Trap(_) => Verdict::Signal(8), // SIGFPE
         Outcome::StepLimit => return Err("модель: превышен лимит шагов".to_string()),
-        Outcome::Unsupported(m) => return Err(format!("модель: вне L1–L2: {m}")),
+        Outcome::Unsupported(m) => return Err(format!("модель: вне эталонной модели: {m}")),
         Outcome::Undefined(m) => return Err(format!("модель: неопределённый исход: {m}")),
     };
     Ok(RunOutcome {
@@ -372,28 +374,37 @@ fn run_model(src: &str, max_steps: u64) -> Result<RunOutcome, String> {
     })
 }
 
-/// Итог по одному seed: список расхождений.
+/// Итог по одному seed: генерация + проверка исходника.
 fn check_seed(cfg: &Config, seed: u64, workdir: &Path) -> Vec<String> {
-    let mut problems = Vec::new();
     let Ok(src) = generate(GenOptions {
         seed,
         level: cfg.level,
         inline_fns: cfg.inline_fns,
     }) else {
-        problems.push(format!("generator: ошибка генерации для seed {seed}"));
-        return problems;
+        return vec![format!("generator: ошибка генерации для seed {seed}")];
     };
+    let problems = check_source(cfg, &src, workdir);
+    if !problems.is_empty() {
+        let minimized = minimize_source(cfg, &src, workdir);
+        save_repro(cfg, seed, &src, &problems, minimized.as_ref());
+    }
+    problems
+}
+
+/// Проверить один исходник: модель против всех выбранных вариантов
+/// компиляции (без сохранения репро).
+fn check_source(cfg: &Config, src: &str, workdir: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
     let sl_path = workdir.join("prog.sl");
-    if let Err(e) = fs::write(&sl_path, &src) {
+    if let Err(e) = fs::write(&sl_path, src) {
         problems.push(format!("запись исходника: {e}"));
         return problems;
     }
 
-    let model = match run_model(&src, cfg.max_steps) {
+    let model = match run_model(src, cfg.max_steps) {
         Ok(m) => m,
         Err(msg) => {
             problems.push(format!("{msg}"));
-            save_repro(cfg, seed, &src, &problems);
             return problems;
         }
     };
@@ -472,13 +483,168 @@ fn check_seed(cfg: &Config, seed: u64, workdir: &Path) -> Vec<String> {
             }
         }
     }
-    if !problems.is_empty() {
-        save_repro(cfg, seed, &src, &problems);
-    }
     problems
 }
 
-fn save_repro(cfg: &Config, seed: u64, src: &str, problems: &[String]) {
+/// Свойство минимизации: программа проходит front-end и стенд сообщает
+/// расхождение (ошибка лексера/парсера/sema после удаления строк —
+/// не «интересно», это просто сломанная программа).
+fn is_interesting(cfg: &Config, src: &str, workdir: &Path) -> Option<Vec<String>> {
+    let problems = check_source(cfg, src, workdir);
+    if problems.is_empty() {
+        return None;
+    }
+    let broken = problems.iter().any(|p| {
+        p.contains("лексер:")
+            || p.contains("парсер:")
+            || p.contains("sema:")
+            || p.contains("запись исходника")
+    });
+    if broken {
+        return None;
+    }
+    Some(problems)
+}
+
+/// Границы верхнеуровневых форм (`(fn …)` / `(inline fn …)`) по номерам
+/// строк включительно. Комментарии и строковые литералы не считаются.
+fn top_level_blocks(lines: &[String]) -> Vec<(usize, usize)> {
+    let mut blocks = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        if depth == 0 && !in_str && (trimmed.is_empty() || trimmed.starts_with(';')) {
+            continue;
+        }
+        let mut opened = false;
+        for ch in line.chars() {
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_str = true,
+                ';' => break,
+                '(' => {
+                    if depth == 0 {
+                        opened = true;
+                        start = i;
+                    }
+                    depth += 1;
+                }
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        let _ = opened;
+        if depth == 0 && !in_str && !trimmed.is_empty() && !trimmed.starts_with(';') {
+            blocks.push((start, i));
+        }
+    }
+    blocks
+}
+
+/// Минимизация failing case: сначала удаляются целиком верхнеуровневые
+/// функции (кроме `_start`), затем delta-debugging по строкам (ddmin):
+/// удаляем группы строк, пока свойство «стенд видит расхождение»
+/// сохраняется. Возвращает `(минимизированный_исходник, его_проблемы)`.
+fn minimize_source(cfg: &Config, src: &str, workdir: &Path) -> Option<(String, Vec<String>)> {
+    is_interesting(cfg, src, workdir)?;
+    let mut lines: Vec<String> = src.lines().map(|s| s.to_string()).collect();
+
+    // 1. Удаление целых верхнеуровневых форм (кроме `_start`).
+    loop {
+        let mut removed = false;
+        for (s, e) in top_level_blocks(&lines) {
+            if lines[s..=e].iter().any(|l| l.contains("(fn _start")) {
+                continue;
+            }
+            let mut cand = lines[..s].to_vec();
+            cand.extend_from_slice(&lines[e + 1..]);
+            let text = cand.join("\n") + "\n";
+            if is_interesting(cfg, &text, workdir).is_some() {
+                lines = cand;
+                removed = true;
+                break;
+            }
+        }
+        if !removed {
+            break;
+        }
+    }
+
+    // 2. ddmin по строкам.
+    let mut n = 2usize;
+    while lines.len() >= 2 {
+        let chunk = lines.len().div_ceil(n).max(1);
+        let mut reduced = false;
+        let mut start = 0usize;
+        while start < lines.len() {
+            let end = (start + chunk).min(lines.len());
+            let mut cand = lines[..start].to_vec();
+            cand.extend_from_slice(&lines[end..]);
+            if !cand.is_empty() {
+                let text = cand.join("\n") + "\n";
+                if is_interesting(cfg, &text, workdir).is_some() {
+                    lines = cand;
+                    reduced = true;
+                    continue;
+                }
+            }
+            start = end;
+        }
+        if reduced {
+            n = (n - 1).max(2);
+        } else if n >= lines.len() {
+            break;
+        } else {
+            n = (n * 2).min(lines.len());
+        }
+    }
+
+    // 3. После удаления строк могут осиротеть функции — ещё раз пробуем
+    // удалить целые верхнеуровневые формы.
+    loop {
+        let mut removed = false;
+        for (s, e) in top_level_blocks(&lines) {
+            if lines[s..=e].iter().any(|l| l.contains("(fn _start")) {
+                continue;
+            }
+            let mut cand = lines[..s].to_vec();
+            cand.extend_from_slice(&lines[e + 1..]);
+            let text = cand.join("\n") + "\n";
+            if is_interesting(cfg, &text, workdir).is_some() {
+                lines = cand;
+                removed = true;
+                break;
+            }
+        }
+        if !removed {
+            break;
+        }
+    }
+
+    let text = format!("{}\n", lines.join("\n"));
+    let problems = is_interesting(cfg, &text, workdir)?;
+    Some((text, problems))
+}
+
+fn save_repro(
+    cfg: &Config,
+    seed: u64,
+    src: &str,
+    problems: &[String],
+    minimized: Option<&(String, Vec<String>)>,
+) {
     if let Err(e) = fs::create_dir_all(&cfg.repro_dir) {
         eprintln!("sldiff: не удалось создать каталог репро: {e}");
         return;
@@ -499,6 +665,29 @@ fn save_repro(cfg: &Config, seed: u64, src: &str, problems: &[String]) {
     let _ = writeln!(report, "problems:");
     for p in problems {
         let _ = writeln!(report, "  - {p}");
+    }
+    if let Some((min_src, min_problems)) = minimized {
+        let min_path = cfg.repro_dir.join(format!("{stem}.min.sl"));
+        match fs::write(&min_path, min_src) {
+            Ok(()) => {
+                let _ = writeln!(report, "minimized: {}", min_path.display());
+                let _ = writeln!(
+                    report,
+                    "minimized_lines: original {} -> {}",
+                    src.lines().count(),
+                    min_src.lines().count()
+                );
+                let _ = writeln!(report, "problems_minimized:");
+                for p in min_problems {
+                    let _ = writeln!(report, "  - {p}");
+                }
+            }
+            Err(e) => {
+                eprintln!("sldiff: не удалось сохранить минимизированный исходник: {e}");
+            }
+        }
+    } else {
+        let _ = writeln!(report, "minimized: (не удалось)");
     }
     if let Err(e) = fs::write(&report_path, report) {
         eprintln!("sldiff: не удалось сохранить отчёт репро: {e}");

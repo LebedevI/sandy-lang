@@ -1513,6 +1513,32 @@ fn reaches(
     false
 }
 
+/// Есть ли в теле вызов `alloc_aligned`.
+fn fn_uses_alloc(body: &[Stmt]) -> bool {
+    fn expr(e: &Expr) -> bool {
+        match e {
+            Expr::Call { op, args, .. } => op == "alloc_aligned" || args.iter().any(expr),
+            _ => false,
+        }
+    }
+    body.iter().any(|s| match s {
+        Stmt::Let { value, .. } | Stmt::Set { value, .. } => expr(value),
+        Stmt::Ret { value, .. } => value.as_ref().is_some_and(expr),
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr(cond)
+                || fn_uses_alloc(then_body)
+                || else_body.as_deref().is_some_and(fn_uses_alloc)
+        }
+        Stmt::While { cond, body, .. } => expr(cond) || fn_uses_alloc(body),
+        Stmt::Expr(e) => expr(e),
+    })
+}
+
 fn check_inline_rules(fns: &[FnDef], table: &BTreeMap<&str, &FnDef>, errs: &mut Vec<SemaError>) {
     for f in fns.iter().filter(|f| f.inline) {
         let mut rets = Vec::new();
@@ -1526,6 +1552,22 @@ fn check_inline_rules(fns: &[FnDef], table: &BTreeMap<&str, &FnDef>, errs: &mut 
                     f.name
                 ),
                 rets[0],
+            ));
+        }
+    }
+
+    // `inline fn` не может содержать `alloc_aligned`: статический буфер
+    // привязан к месту вызова, а встраивание размножает места вызова —
+    // два вызова начали бы пользоваться разными буферами.
+    for f in fns.iter().filter(|f| f.inline) {
+        if fn_uses_alloc(&f.body) {
+            errs.push(sema_error(
+                DiagnosticCode::SemaInvalidInline,
+                format!(
+                    "`inline fn {}` содержит `alloc_aligned`: статический буфер должен быть один на функцию, встраивание размножило бы его; объявите функцию обычной `fn`",
+                    f.name
+                ),
+                f.span,
             ));
         }
     }

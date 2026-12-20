@@ -1,4 +1,4 @@
-//! `slref` — CLI эталонной модели SandyLang (этап 39, уровни L1–L2).
+//! `slref` — CLI эталонной модели SandyLang (этап 39, уровни L1–L5).
 //!
 //! Запускает программу на независимой от кодогенератора модели (`sandyc::interp`):
 //! скалярные операции `i64`/`f32`/`f64`, `let`/`set`, `if`/`else`, `while`,
@@ -9,7 +9,7 @@
 //! * 2 — ошибка CLI/файла/лексер/парсер/sema;
 //! * 3 — trap `SIGFPE`; в stderr строка `slref: trap: SIGFPE: …`;
 //! * 4 — превышен лимит шагов; в stderr `slref: limit: …`;
-//! * 5 — конструкция вне модели L1–L2 или неопределённый исход; в stderr
+//! * 5 — конструкция вне модели L1–L5 или неопределённый исход; в stderr
 //!   `slref: unsupported: …` / `slref: undefined: …`.
 //!
 //! Служебные сообщения модели всегда начинаются с `slref: ` — по этому
@@ -26,33 +26,40 @@ use sandyc::interp::{Options, Outcome, Trap, run_program};
 use sandyc::{lexer, parser, sema};
 
 const USAGE: &str = "\
-slref — эталонный интерпретатор SandyLang (этап 39, уровни L1–L2)
+slref — эталонный интерпретатор SandyLang (этап 39, уровни L1–L5)
 
 Использование:
-  slref <файл.sl> [--max-steps N]
+  slref <файл.sl> [--max-steps N] [-- арг…]
   slref -h | --help
 
 Параметры:
   --max-steps N   предел шагов интерпретации (по умолчанию 50000000)
+  -- арг…         аргументы программы (argv[1..] для sys.argc/sys.argv;
+                  argv[0] в модели — \"prog\")
 
 Коды возврата:
   0–255  код из (sys.exit code) — младшие 8 бит аргумента
   2      ошибка CLI, файла или компиляции (лексер/парсер/sema)
   3      trap SIGFPE (деление на 0, i64::MIN / -1)
   4      превышен лимит шагов
-  5      операция/конструкция вне модели L1–L2 или неопределённый исход
+  5      операция/конструкция вне модели L1–L5 или неопределённый исход
 ";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut file: Option<String> = None;
     let mut max_steps = Options::default().max_steps;
+    let mut prog_args: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return;
+            }
+            "--" => {
+                prog_args = args[i + 1..].to_vec();
+                break;
             }
             "--max-steps" => {
                 i += 1;
@@ -114,7 +121,13 @@ fn main() {
         exit(2);
     }
 
-    let result = run_program(&prog, Options { max_steps });
+    let result = run_program(
+        &prog,
+        Options {
+            max_steps,
+            args: prog_args,
+        },
+    );
     let mut stdout = std::io::stdout().lock();
     let _ = stdout.write_all(&result.stdout);
     let _ = stdout.flush();

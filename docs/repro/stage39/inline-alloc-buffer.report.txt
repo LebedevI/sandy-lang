@@ -1,0 +1,16 @@
+seed: (регрессия, не из генератора)
+level: L3
+kind: дефект семантики инлайнинга (найден моделью памяти L3)
+status: исправлен
+sandyc: коммит 1de57cd (до исправления)
+source: docs/repro/stage39/inline-alloc-buffer.sl
+symptom:
+  - default: stdout "42\n0\n" (каждое встраивание получило свой .bss-буфер)
+  - --no-inline и модель L3: stdout "42\n42\n" (одно место вызова — один буфер)
+  - `inline fn` с alloc_aligned компилировался, размножая буфер
+fix:
+  - src/inline.rs: автоинлайнинг пропускает функции с alloc_aligned
+  - src/sema.rs: явный `inline fn` с alloc_aligned отвергается (SemaInvalidInline)
+regression:
+  - tests/e2e_stage39.rs::inline_does_not_duplicate_static_buffers
+  - tests/model_l3.rs::l3_memory_ops_match_native (вызов touch 0/1: 42, 42)

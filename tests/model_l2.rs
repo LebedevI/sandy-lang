@@ -358,13 +358,14 @@ fn l2_limits_and_errors() {
         "неожиданный stderr: {stderr}"
     );
 
-    // Операция вне L1–L2 (память) — код 5 с понятным сообщением.
-    let memory = "(fn _start () void\n  (let (p ptr) (alloc_aligned 64 64))\n  (store.i64 p 0 7)\n  (print.i64 (load.i64 p 0))\n  (sys.exit 0))\n";
-    let out = slref("memory", memory, &[]);
+    // Операция вне модели (время — недетерминировано) — код 5 с
+    // понятным сообщением.
+    let unsupported = "(fn _start () void\n  (print.i64 (time.now_ns))\n  (sys.exit 0))\n";
+    let out = slref("unsupported", unsupported, &[]);
     assert_eq!(out.status.code(), Some(5));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("slref: unsupported:") && stderr.contains("alloc_aligned"),
+        stderr.contains("slref: unsupported:") && stderr.contains("time.now_ns"),
         "неожиданный stderr: {stderr}"
     );
 

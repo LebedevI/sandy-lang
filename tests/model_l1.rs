@@ -491,6 +491,7 @@ fn expect_of(v: Value) -> Expect {
         Value::F64(x) => Expect::Bits(x.to_bits() as i64),
         Value::F32(x) if x.is_nan() => Expect::NanF32,
         Value::F32(x) => Expect::Bits(x.to_bits() as i64),
+        _ => panic!("expect_of: значение не скалярного типа L1"),
     }
 }
 
@@ -501,6 +502,7 @@ fn emit_result(cases: &mut Vec<Case>, value: Value, expr: &str, desc: String) {
         Value::I64(_) => format!("  (print.hex64 {expr})"),
         Value::F64(_) => format!("  (store.f64 b 0 {expr})\n  (print.hex64 (load.i64 b 0))"),
         Value::F32(_) => format!("  (store.f32 b 8 {expr})\n  (print.hex64 (load.u32 b 8))"),
+        _ => panic!("emit_result: значение не скалярного типа L1"),
     };
     cases.push(Case {
         stmt,

@@ -517,6 +517,32 @@ fn rename_expr(e: &mut Expr, map: &BTreeMap<String, String>) {
 // ---------- кандидаты автоинлайнинга ----------
 
 /// Число операторов в теле (включая вложенные блоки `if`/`while`).
+/// Есть ли в теле вызов `alloc_aligned` (статический буфер).
+fn body_uses_alloc(body: &[Stmt]) -> bool {
+    fn expr(e: &Expr) -> bool {
+        match e {
+            Expr::Call { op, args, .. } => op == "alloc_aligned" || args.iter().any(expr),
+            _ => false,
+        }
+    }
+    body.iter().any(|s| match s {
+        Stmt::Let { value, .. } | Stmt::Set { value, .. } => expr(value),
+        Stmt::Ret { value, .. } => value.as_ref().is_some_and(expr),
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr(cond)
+                || body_uses_alloc(then_body)
+                || else_body.as_deref().is_some_and(body_uses_alloc)
+        }
+        Stmt::While { cond, body, .. } => expr(cond) || body_uses_alloc(body),
+        Stmt::Expr(e) => expr(e),
+    })
+}
+
 fn stmt_cost(body: &[Stmt]) -> usize {
     body.iter()
         .map(|s| match s {
@@ -554,6 +580,13 @@ fn auto_ok(f: &FnDef, all: &BTreeMap<String, FnDef>) -> bool {
     let mut callees = Vec::new();
     collect_callees_stmts(&f.body, &mut callees);
     if callees.iter().any(|c| c == "thread.spawn") {
+        return false;
+    }
+    // `alloc_aligned` — статический буфер на синтаксическое место вызова.
+    // Встраивание размножает место вызова и, значит, буфер: два вызова
+    // одной функции с `alloc_aligned` перестали бы делить память. Такие
+    // функции не встраиваем (семантика важнее скорости).
+    if body_uses_alloc(&f.body) {
         return false;
     }
     let mut seen = BTreeSet::new();

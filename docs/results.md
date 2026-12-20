@@ -305,3 +305,70 @@
 * `cargo test`: **313 passed**, 0 failed, 45 suites (2 unit + 311
   интеграционных); `cargo fmt --check` пройден.
 
+## Этап 39 — 20.12.2026 (пункт 4: модель и генератор L3–L5, минимизация)
+
+* Модель (SPEC §13.2.1–13.2.3, §13.4–13.6):
+  - `src/memory.rs` (165 строк): `Memory` — регионы (аллокации и литералы),
+    `alloc_aligned` привязан к месту вызова в AST (повторный вызов — тот же
+    адрес, содержимое не обнуляется), литералы read-only с NUL и
+    интернированием по тексту; доступ целиком в одном регионе, иначе
+    `OutOfBounds` → `Undefined` (натив без флагов читает соседнюю память,
+    с `--bounds-check` — PANIC 101), запись в литерал → `ReadOnly`;
+  - `src/simd.rs` (660 строк): `sse.*`/`avx.*`/`aes.*`/`sse4.*` (кроме
+    загрузок/сохранений), включая `hadd`/`reduce_add`, сравнения/маски,
+    `blendv`, `movemask`, `cast_f128_lo`/`extract_f128_hi`; AES — раунд
+    FIPS 197, `aes.dec` в порядке CPU (`InvShiftRows → InvSubBytes →
+    InvMixColumns → AddRoundKey`; проверено перебором перестановок против
+    нативного вывода Sandy Bridge), `sse4.crc32_u64` — Castagnoli
+    (`0x82F63B78`) без инверсий; `avx.rsqrt_ps` — `Unsupported` (генератор
+    её не порождает);
+  - `src/interp.rs` (1 159 строк): `run_program` покрывает L1–L5;
+    `Options { max_steps, args }` (`args` — `sys.argv[1..]`, `argv[0]` в
+    модели — `"prog"`); L3 `load.*`/`store.*` всех ширин, `ptr.add`,
+    `store.ptr`/`load.ptr`, `sys.argc`/`sys.argv` (вне диапазона —
+    `Undefined`, натив — PANIC 101); L5 `atomic.load_i64/store_i64/add_i64`
+    в одном потоке (`add` возвращает прежнее, обёртывание, выравнивание 8,
+    невыровненный — `Undefined`, натив — PANIC 101).
+* Тесты модели: `tests/model_l3.rs` (3: все ширины и указатели против
+  натива, OOB/read-only/невыровненный atomic, `argc/argv` против натива и
+  `slref -- alpha beta`), `tests/model_l4.rs` (2: 13 операций vec8f, 11
+  vec4d, 5 vec4f, vec4i/`cmpeq_epi8`, 5 AES-раундов, CRC32C — побитовое
+  совпадение с нативом; `rsqrt_ps` → `Unsupported`), `tests/model_l5.rs`
+  (1: атомики против натива и конкретные значения).
+* Генератор `slgen`: `MAX_LEVEL = 5`; L3 — helper памяти (буферы 64/128,
+  все ширины `load/store`, `ptr.add`, `store.ptr`/`load.ptr`, строковые
+  литералы, float/f32, `print.*`), L4 — 1–2 секции из vec8f/vec4d/vec4f/
+  vec4i/AES/CRC32C (положительные операнды, делители ≠ 0), L5 — helper
+  атомиков; `_start` вызывает хелперы уровней; дефект генератора L3 (указатель
+  на строку-литерал переиспользовался под `load.ptr`, чтение 8 байт из
+  7-байтного региона) исправлен до прогона — литерал читается через
+  вложенный `(str.ptr …)` без локальной переменной.
+* Стенд `sldiff`: минимизация failing case (`minimize_source`): удаление
+  целых функций (кроме `_start`) и ddmin по строкам с сохранением свойства
+  «стенд видит расхождение» только на корректных программах (ошибка
+  лексера/парсера/sema отвергает кандидата); результат —
+  `seed-<S>-L<L>.min.sl`, в отчёте `minimized:`, `minimized_lines: original
+  N -> M`, `problems_minimized:`. Пример (подменённый компилятор, seed 3
+  L2): 25 строк → 2 (`(fn _start () void` / `  (sys.exit 88))`), 0.16 с.
+  Каталог репро — `docs/repro/stage39/README.md` (+ регрессия
+  `inline-alloc-buffer`).
+* Прогон: `sldiff --seed 1 --count 150 --level L` для L=1..5, все 5
+  вариантов компиляции (750 seed-ов × 5 = 3750 сборок/запусков): **L1
+  150/150, L2 150/150, L3 150/150, L4 150/150, L5 150/150, fail=0**
+  (~75 с суммарно). Ограниченный прогон в `cargo test`: L1–L2 по 8 seed-ов,
+  L3–L5 по 4 seed-а; `e2e_stage39` — 8 тестов (в т.ч. подмена компилятора
+  на L3–L5 и проверка минимизации), ~1.9 с.
+* **Найден и исправлен дефект инлайнинга** (через модель L3):
+  автоинлайнинг функции с `alloc_aligned` копировал место вызова, а вместе
+  с ним — статический `.bss`-буфер: `touch(mode)` с `alloc_aligned` при
+  `default` давала `42 0` (два буфера) против `42 42` у `--no-inline` и
+  модели. Исправление: `src/inline.rs` не встраивает функции с
+  `alloc_aligned` (авто), `src/sema.rs` отвергает явный `inline fn` с
+  `alloc_aligned` (`SemaInvalidInline`); регрессия
+  `tests/e2e_stage39.rs::inline_does_not_duplicate_static_buffers`.
+* A/B: `.asm` `examples/03_vec8f.sl` и `--dump-spec` (md5
+  `5513233ceef03ce3048e3af86c261167`) побайтово совпали с коммитом
+  `1de57cd`; 40/40 сборок проектов и примеров в двух режимах (`default`,
+  `--bounds-check`).
+* `cargo test`: **321 passed**, 0 failed, 48 suites (2 unit + 319
+  интеграционных); `cargo fmt --check` пройден.

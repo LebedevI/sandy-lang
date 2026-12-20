@@ -11,15 +11,31 @@
 //! Уровень L2 — исполнение AST: `let`/`set`, `if`/`else`, `while`, функции и
 //! вызовы (включая `inline fn` — семантически обычный вызов), `ret`,
 //! `print.*`, `str.len`/`str.ptr`, `sys.exit` (`run_program`).
-//! Более высокие уровни (память, SIMD, атомики) добавляются следующими шагами
-//! этапа 39; здесь их нет, и `eval`/`run_program` возвращают `Unsupported`.
+//! Уровень L3 — память: `alloc_aligned` (статический буфер на место вызова),
+//! `load.*`/`store.*`, `ptr.add`, строковые литералы (read-only),
+//! `sys.argc`/`sys.argv` (`src/memory.rs`).
+//! Уровень L4 — SIMD: `vec4i`/`vec4f`/`vec8f`/`vec4d`, `sse.*`/`avx.*`/
+//! `aes.*`/`sse4.crc32c` (`src/simd.rs`; `avx.rsqrt_ps` не моделируется).
+//! Уровень L5 — детерминированные `atomic.*` в одном потоке.
+//! Потоки/futex/время/сеть вне модели — `Unsupported`.
 
-/// Значение эталонной модели уровня L1.
+/// Значение эталонной модели.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Value {
     I64(i64),
     F32(f32),
     F64(f64),
+    /// Адрес в модели памяти (L3); `ptr.add` и загрузки/сохранения работают
+    /// с байтовым адресным пространством.
+    Ptr(u64),
+    /// 128-бит: 4 × i32 (XMM).
+    Vec4i([i32; 4]),
+    /// 128-бит: 4 × f32 (XMM).
+    Vec4f([f32; 4]),
+    /// 256-бит: 8 × f32 (YMM, AVX 1.0).
+    Vec8f([f32; 8]),
+    /// 256-бит: 4 × f64 (YMM, AVX 1.0).
+    Vec4d([f64; 4]),
 }
 
 /// Trap-исход: нативный процесс завершается сигналом `SIGFPE` (8), кода
@@ -224,6 +240,11 @@ fn type_error(op: &str, args: &[Value]) -> ModelError {
             Value::I64(_) => "i64",
             Value::F32(_) => "f32",
             Value::F64(_) => "f64",
+            Value::Ptr(_) => "ptr",
+            Value::Vec4i(_) => "vec4i",
+            Value::Vec4f(_) => "vec4f",
+            Value::Vec8f(_) => "vec8f",
+            Value::Vec4d(_) => "vec4d",
         })
         .map(str::to_string)
         .collect();
@@ -293,6 +314,21 @@ pub fn bits(value: Value) -> i64 {
         Value::I64(v) => v,
         Value::F64(v) => v.to_bits() as i64,
         Value::F32(v) => v.to_bits() as i64,
+        Value::Ptr(p) => p as i64,
+        // Младшие 64 бита little-endian представления вектора.
+        Value::Vec4i(v) => {
+            let lo = v[0] as u32 as u64 | ((v[1] as u32 as u64) << 32);
+            lo as i64
+        }
+        Value::Vec4f(v) => {
+            let lo = v[0].to_bits() as u64 | ((v[1].to_bits() as u64) << 32);
+            lo as i64
+        }
+        Value::Vec8f(v) => {
+            let lo = v[0].to_bits() as u64 | ((v[1].to_bits() as u64) << 32);
+            lo as i64
+        }
+        Value::Vec4d(v) => v[0].to_bits() as i64,
     }
 }
 
@@ -303,29 +339,37 @@ pub fn bits(value: Value) -> i64 {
 use std::collections::BTreeMap;
 
 use crate::ast::{Expr, FnDef, Program, Stmt};
+use crate::memory::{MemError, Memory};
+use crate::simd::{self, SimdError};
 
-/// Значение переменной/выражения в интерпретаторе L2.
+/// Значение переменной/выражения интерпретатора.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SlotValue {
     Scalar(Value),
-    /// Строковый литерал (тип `ptr`); доступен только операциям, которым и
-    /// кодоген разрешает литерал: `print.str`, `str.len`, `str.ptr`.
-    Str(String),
     Void,
 }
 
 /// Параметры запуска эталонной модели.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Options {
     /// Предел шагов (операторов и итераций цикла); при превышении — `StepLimit`.
     pub max_steps: u64,
+    /// Аргументы программы (argv[1..]); argv[0] в модели — `"prog"`.
+    pub args: Vec<String>,
+}
+
+impl Options {
+    pub fn new(max_steps: u64) -> Self {
+        Self {
+            max_steps,
+            args: Vec::new(),
+        }
+    }
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self {
-            max_steps: 50_000_000,
-        }
+        Self::new(50_000_000)
     }
 }
 
@@ -342,7 +386,7 @@ pub enum Outcome {
     Trap(Trap),
     /// Превышен `max_steps`.
     StepLimit,
-    /// Операция или конструкция вне эталонной модели L1–L2.
+    /// Операция или конструкция вне эталонной модели L1–L5.
     Unsupported(String),
     /// Исход не определён семантикой (например, `_start` без `sys.exit`).
     Undefined(String),
@@ -380,9 +424,11 @@ struct Interp<'a> {
     steps: u64,
     max_steps: u64,
     depth: usize,
+    memory: Memory,
+    args: Vec<String>,
 }
 
-/// Исполнить программу на эталонной модели (уровни L1–L2): точка входа
+/// Исполнить программу на эталонной модели (уровни L1–L5): точка входа
 /// `_start`, наблюдаемые результаты — stdout, stderr и исход (код выхода,
 /// trap, лимит шагов, неподдерживаемая конструкция).
 pub fn run_program(prog: &Program, opts: Options) -> RunResult {
@@ -397,6 +443,8 @@ pub fn run_program(prog: &Program, opts: Options) -> RunResult {
         steps: 0,
         max_steps: opts.max_steps,
         depth: 0,
+        memory: Memory::new(),
+        args: opts.args,
     };
     let outcome = match prog.fns.iter().find(|f| f.name == "_start") {
         None => Outcome::Undefined("в программе нет функции `_start`".to_string()),
@@ -513,9 +561,7 @@ impl<'a> Interp<'a> {
             SlotValue::Scalar(other) => Err(Err::Unsupported(format!(
                 "условие должно быть i64, получено {other:?}"
             ))),
-            SlotValue::Str(_) | SlotValue::Void => {
-                Err(Err::Unsupported("условие должно быть i64".to_string()))
-            }
+            SlotValue::Void => Err(Err::Unsupported("условие должно быть i64".to_string())),
         }
     }
 
@@ -523,12 +569,20 @@ impl<'a> Interp<'a> {
         match e {
             Expr::Int { value, .. } => Ok(SlotValue::Scalar(Value::I64(*value))),
             Expr::Float { value, .. } => Ok(SlotValue::Scalar(Value::F64(*value))),
-            Expr::Str { value, .. } => Ok(SlotValue::Str(value.clone())),
+            Expr::Str { value, .. } => {
+                let addr = self.memory.intern_string(value).map_err(mem_err)?;
+                Ok(SlotValue::Scalar(Value::Ptr(addr)))
+            }
             Expr::Ident { name, .. } => frame
                 .get(name)
                 .cloned()
                 .ok_or_else(|| Err::Undefined(format!("неизвестная переменная `{name}`"))),
-            Expr::Call { op, args, .. } => self.eval_call(op, args, frame),
+            Expr::Call { op, args, .. } => {
+                // Ключ места вызова: адрес узла AST стабилен на время
+                // исполнения программы (Program живёт в run_program).
+                let site = e as *const Expr as usize;
+                self.eval_call(op, args, frame, site)
+            }
         }
     }
 
@@ -537,6 +591,7 @@ impl<'a> Interp<'a> {
         op: &str,
         args: &[Expr],
         frame: &BTreeMap<String, SlotValue>,
+        site: usize,
     ) -> Result<SlotValue, Err> {
         match op {
             "call" => return self.call_user(args, frame),
@@ -584,27 +639,237 @@ impl<'a> Interp<'a> {
                         "str.ptr требует строковый литерал (как кодоген)".to_string(),
                     ));
                 };
-                return Ok(SlotValue::Str(value.clone()));
+                let addr = self.memory.intern_string(value).map_err(mem_err)?;
+                return Ok(SlotValue::Scalar(Value::Ptr(addr)));
+            }
+            "sys.argc" => {
+                if !args.is_empty() {
+                    return Err(Err::Unsupported(
+                        "sys.argc не принимает аргументов".to_string(),
+                    ));
+                }
+                return Ok(SlotValue::Scalar(Value::I64(1 + self.args.len() as i64)));
+            }
+            "sys.argv" => {
+                let idx = self.eval_i64_arg(op, args, 0, frame)?;
+                let argc = 1 + self.args.len() as i64;
+                if idx < 0 || idx >= argc {
+                    return Err(Err::Undefined(
+                        "sys.argv вне диапазона 0..argc (натив: PANIC 101)".to_string(),
+                    ));
+                }
+                let text = if idx == 0 {
+                    "prog".to_string()
+                } else {
+                    self.args[(idx - 1) as usize].clone()
+                };
+                let addr = self.memory.intern_string(&text).map_err(mem_err)?;
+                return Ok(SlotValue::Scalar(Value::Ptr(addr)));
+            }
+            "alloc_aligned" => {
+                let size = self.eval_i64_arg(op, args, 0, frame)?;
+                let align = self.eval_i64_arg(op, args, 1, frame)?;
+                if size <= 0 || align <= 0 {
+                    return Err(Err::Undefined(
+                        "alloc_aligned: размер и выравнивание должны быть > 0".to_string(),
+                    ));
+                }
+                let addr = self
+                    .memory
+                    .alloc_aligned(site, size as u64, align as u64)
+                    .map_err(mem_err)?;
+                return Ok(SlotValue::Scalar(Value::Ptr(addr)));
+            }
+            "ptr.add" => {
+                let p = self.eval_ptr_arg(op, args, 0, frame)?;
+                let n = self.eval_i64_arg(op, args, 1, frame)?;
+                return Ok(SlotValue::Scalar(Value::Ptr(p.wrapping_add(n as u64))));
+            }
+            // ---- скалярная память (L3) ----
+            "load.i64" | "load.u8" | "load.u16" | "load.u32" | "load.ptr" | "load.f32"
+            | "load.f64" => {
+                let base = self.eval_ptr_arg(op, args, 0, frame)?;
+                let off = self.eval_i64_arg(op, args, 1, frame)?;
+                let addr = base.wrapping_add(off as u64);
+                let val = match op {
+                    "load.i64" => {
+                        let b = self.memory.read(addr, 8).map_err(mem_err)?;
+                        Value::I64(i64::from_le_bytes(b.try_into().unwrap()))
+                    }
+                    "load.u8" => Value::I64(self.memory.read(addr, 1).map_err(mem_err)?[0] as i64),
+                    "load.u16" => {
+                        let b = self.memory.read(addr, 2).map_err(mem_err)?;
+                        Value::I64(u16::from_le_bytes([b[0], b[1]]) as i64)
+                    }
+                    "load.u32" => {
+                        let b = self.memory.read(addr, 4).map_err(mem_err)?;
+                        Value::I64(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as i64)
+                    }
+                    "load.ptr" => {
+                        let b = self.memory.read(addr, 8).map_err(mem_err)?;
+                        Value::Ptr(u64::from_le_bytes(b.try_into().unwrap()))
+                    }
+                    "load.f32" => {
+                        let b = self.memory.read(addr, 4).map_err(mem_err)?;
+                        Value::F32(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    }
+                    _ => {
+                        let b = self.memory.read(addr, 8).map_err(mem_err)?;
+                        Value::F64(f64::from_le_bytes(b.try_into().unwrap()))
+                    }
+                };
+                return Ok(SlotValue::Scalar(val));
+            }
+            "store.i64" | "store.u8" | "store.u16" | "store.u32" | "store.ptr" | "store.f32"
+            | "store.f64" => {
+                let base = self.eval_ptr_arg(op, args, 0, frame)?;
+                let off = self.eval_i64_arg(op, args, 1, frame)?;
+                let addr = base.wrapping_add(off as u64);
+                let bytes: Vec<u8> = match op {
+                    "store.i64" => self
+                        .eval_i64_arg(op, args, 2, frame)?
+                        .to_le_bytes()
+                        .to_vec(),
+                    "store.u8" => vec![self.eval_i64_arg(op, args, 2, frame)? as u8],
+                    "store.u16" => (self.eval_i64_arg(op, args, 2, frame)? as u16)
+                        .to_le_bytes()
+                        .to_vec(),
+                    "store.u32" => (self.eval_i64_arg(op, args, 2, frame)? as u32)
+                        .to_le_bytes()
+                        .to_vec(),
+                    "store.ptr" => match self.eval_raw(op, args, 2, frame)? {
+                        Value::Ptr(p) => p.to_le_bytes().to_vec(),
+                        Value::I64(x) => (x as u64).to_le_bytes().to_vec(),
+                        other => {
+                            return Err(Err::Unsupported(format!(
+                                "store.ptr ожидает ptr, получено {other:?}"
+                            )));
+                        }
+                    },
+                    "store.f32" => match self.eval_raw(op, args, 2, frame)? {
+                        Value::F32(x) => x.to_le_bytes().to_vec(),
+                        other => {
+                            return Err(Err::Unsupported(format!(
+                                "store.f32 ожидает f32, получено {other:?}"
+                            )));
+                        }
+                    },
+                    _ => match self.eval_raw(op, args, 2, frame)? {
+                        Value::F64(x) => x.to_le_bytes().to_vec(),
+                        other => {
+                            return Err(Err::Unsupported(format!(
+                                "store.f64 ожидает f64, получено {other:?}"
+                            )));
+                        }
+                    },
+                };
+                self.memory.write(addr, &bytes).map_err(mem_err)?;
+                return Ok(SlotValue::Void);
+            }
+            // ---- векторная память (L4) ----
+            "sse.load_ps" | "sse.load_epi32" | "avx.load_ps" | "avx.load_pd" => {
+                let base = self.eval_ptr_arg(op, args, 0, frame)?;
+                let off = self.eval_i64_arg(op, args, 1, frame)?;
+                let addr = base.wrapping_add(off as u64);
+                let val = match op {
+                    "sse.load_ps" => {
+                        let b = self.memory.read(addr, 16).map_err(mem_err)?;
+                        Value::Vec4f(bytes_to_f32x4(&b))
+                    }
+                    "sse.load_epi32" => {
+                        let b = self.memory.read(addr, 16).map_err(mem_err)?;
+                        Value::Vec4i(bytes_to_i32x4(&b))
+                    }
+                    "avx.load_ps" => {
+                        let b = self.memory.read(addr, 32).map_err(mem_err)?;
+                        Value::Vec8f(bytes_to_f32x8(&b))
+                    }
+                    _ => {
+                        let b = self.memory.read(addr, 32).map_err(mem_err)?;
+                        Value::Vec4d(bytes_to_f64x4(&b))
+                    }
+                };
+                return Ok(SlotValue::Scalar(val));
+            }
+            "sse.store_ps" | "sse.store_epi32" | "avx.store_ps" | "avx.store_pd" => {
+                let base = self.eval_ptr_arg(op, args, 0, frame)?;
+                let off = self.eval_i64_arg(op, args, 1, frame)?;
+                let addr = base.wrapping_add(off as u64);
+                let bytes: Vec<u8> = match (op, self.eval_raw(op, args, 2, frame)?) {
+                    ("sse.store_ps", Value::Vec4f(v)) => f32x4_to_bytes(v).to_vec(),
+                    ("sse.store_epi32", Value::Vec4i(v)) => i32x4_to_bytes(v).to_vec(),
+                    ("avx.store_ps", Value::Vec8f(v)) => f32x8_to_bytes(v).to_vec(),
+                    ("avx.store_pd", Value::Vec4d(v)) => f64x4_to_bytes(v).to_vec(),
+                    (op, other) => {
+                        return Err(Err::Unsupported(format!(
+                            "{op}: несовпадение типов аргумента ({other:?})"
+                        )));
+                    }
+                };
+                self.memory.write(addr, &bytes).map_err(mem_err)?;
+                return Ok(SlotValue::Void);
+            }
+            // ---- атомики (L5, один поток) ----
+            "atomic.load_i64" | "atomic.store_i64" | "atomic.add_i64" => {
+                let base = self.eval_ptr_arg(op, args, 0, frame)?;
+                let off = self.eval_i64_arg(op, args, 1, frame)?;
+                let addr = base.wrapping_add(off as u64);
+                if addr & 7 != 0 {
+                    return Err(Err::Undefined(
+                        "невыровненный atomic.* (натив: PANIC 101)".to_string(),
+                    ));
+                }
+                match op {
+                    "atomic.load_i64" => {
+                        let b = self.memory.read(addr, 8).map_err(mem_err)?;
+                        return Ok(SlotValue::Scalar(Value::I64(i64::from_le_bytes(
+                            b.try_into().unwrap(),
+                        ))));
+                    }
+                    "atomic.store_i64" => {
+                        let v = self.eval_i64_arg(op, args, 2, frame)?;
+                        self.memory.write(addr, &v.to_le_bytes()).map_err(mem_err)?;
+                        return Ok(SlotValue::Void);
+                    }
+                    _ => {
+                        let v = self.eval_i64_arg(op, args, 2, frame)?;
+                        let b = self.memory.read(addr, 8).map_err(mem_err)?;
+                        let old = i64::from_le_bytes(b.try_into().unwrap());
+                        let new = old.wrapping_add(v);
+                        self.memory
+                            .write(addr, &new.to_le_bytes())
+                            .map_err(mem_err)?;
+                        return Ok(SlotValue::Scalar(Value::I64(old)));
+                    }
+                }
             }
             _ => {}
         }
 
-        // Скалярные операции уровня L1: все аргументы обязаны быть скалярами.
+        // Остальные операции: SIMD-пространство или скалярный L1.
         let mut values = Vec::with_capacity(args.len());
         for a in args {
             match self.eval(a, frame)? {
                 SlotValue::Scalar(v) => values.push(v),
-                SlotValue::Str(_) => {
-                    return Err(Err::Unsupported(format!(
-                        "операция `{op}` со строковым/ptr-аргументом вне модели L1–L2"
-                    )));
-                }
                 SlotValue::Void => {
                     return Err(Err::Unsupported(format!(
-                        "операция `{op}` с void-аргументом вне модели L1–L2"
+                        "операция `{op}` с void-аргументом"
                     )));
                 }
             }
+        }
+        let simd_space = op.starts_with("sse.")
+            || op.starts_with("avx.")
+            || op.starts_with("aes.")
+            || op.starts_with("sse4.");
+        if simd_space {
+            return match simd::eval(op, &values) {
+                Ok(v) => Ok(SlotValue::Scalar(v)),
+                Err(SimdError::Unsupported(m)) => Err(Err::Unsupported(m)),
+                Err(SimdError::TypeError) => Err(Err::Undefined(format!(
+                    "несовпадение типов SIMD-операции `{op}`"
+                ))),
+            };
         }
         match eval(op, &values) {
             Ok(v) => Ok(SlotValue::Scalar(v)),
@@ -613,6 +878,42 @@ impl<'a> Interp<'a> {
             Err(ModelError::Unsupported(m)) => Err(Err::Unsupported(m)),
             Err(ModelError::TypeError(m)) => Err(Err::Undefined(format!(
                 "несовпадение типов во время исполнения: {m}"
+            ))),
+        }
+    }
+
+    /// Значение аргумента как `Value` (обязан быть скаляром/вектором).
+    fn eval_raw(
+        &mut self,
+        op: &str,
+        args: &[Expr],
+        idx: usize,
+        frame: &BTreeMap<String, SlotValue>,
+    ) -> Result<Value, Err> {
+        let Some(arg) = args.get(idx) else {
+            return Err(Err::Undefined(format!(
+                "операция `{op}`: нет аргумента {idx}"
+            )));
+        };
+        match self.eval(arg, frame)? {
+            SlotValue::Scalar(v) => Ok(v),
+            SlotValue::Void => Err(Err::Unsupported(format!("операция `{op}`: void-аргумент"))),
+        }
+    }
+
+    /// Адрес-аргумент (ptr или неотрицательный i64, как допускает sema).
+    fn eval_ptr_arg(
+        &mut self,
+        op: &str,
+        args: &[Expr],
+        idx: usize,
+        frame: &BTreeMap<String, SlotValue>,
+    ) -> Result<u64, Err> {
+        match self.eval_raw(op, args, idx, frame)? {
+            Value::Ptr(p) => Ok(p),
+            Value::I64(x) if x >= 0 => Ok(x as u64),
+            other => Err(Err::Unsupported(format!(
+                "операция `{op}` ожидает ptr, получено {other:?}"
             ))),
         }
     }
@@ -774,5 +1075,85 @@ pub fn format_f64(x: f64) -> Vec<u8> {
     out.push(b'.');
     out.extend_from_slice(&frac_digits);
     out.push(b'\n');
+    out
+}
+
+fn mem_err(e: MemError) -> Err {
+    match e {
+        MemError::OutOfBounds => Err::Undefined(
+            "доступ к памяти вне выделенного региона (модель L3 определяет только валидные доступы)".to_string(),
+        ),
+        MemError::ReadOnly => {
+            Err::Undefined("запись в строковый литерал (.rodata read-only)".to_string())
+        }
+        MemError::BadAlloc => {
+            Err::Undefined("alloc_aligned: недопустимый размер/выравнивание".to_string())
+        }
+    }
+}
+
+fn bytes_to_f32x4(b: &[u8]) -> [f32; 4] {
+    let mut out = [0f32; 4];
+    for (i, lane) in out.iter_mut().enumerate() {
+        *lane = f32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+    }
+    out
+}
+
+fn f32x4_to_bytes(v: [f32; 4]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for (i, lane) in v.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&lane.to_le_bytes());
+    }
+    out
+}
+
+fn bytes_to_f32x8(b: &[u8]) -> [f32; 8] {
+    let mut out = [0f32; 8];
+    for (i, lane) in out.iter_mut().enumerate() {
+        *lane = f32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+    }
+    out
+}
+
+fn f32x8_to_bytes(v: [f32; 8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, lane) in v.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&lane.to_le_bytes());
+    }
+    out
+}
+
+fn bytes_to_f64x4(b: &[u8]) -> [f64; 4] {
+    let mut out = [0f64; 4];
+    for (i, lane) in out.iter_mut().enumerate() {
+        let mut x = [0u8; 8];
+        x.copy_from_slice(&b[i * 8..i * 8 + 8]);
+        *lane = f64::from_le_bytes(x);
+    }
+    out
+}
+
+fn f64x4_to_bytes(v: [f64; 4]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, lane) in v.iter().enumerate() {
+        out[i * 8..i * 8 + 8].copy_from_slice(&lane.to_le_bytes());
+    }
+    out
+}
+
+fn bytes_to_i32x4(b: &[u8]) -> [i32; 4] {
+    let mut out = [0i32; 4];
+    for (i, lane) in out.iter_mut().enumerate() {
+        *lane = i32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+    }
+    out
+}
+
+fn i32x4_to_bytes(v: [i32; 4]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for (i, lane) in v.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&lane.to_le_bytes());
+    }
     out
 }

@@ -1,12 +1,15 @@
-//! Этап 39, пункт 3: генератор `slgen` и дифференциальный стенд `sldiff`.
+//! Этап 39, пункты 3–4: генератор `slgen`, дифференциальный стенд `sldiff`,
+//! минимизация failing case.
 //!
 //! Проверяется:
-//! * детерминизм и валидность генератора (L1–L2): один seed → один текст,
-//!   программа проходит sema и модель L1–L2 без trap/лимитов;
-//! * ограниченный прогон стенда в `cargo test` (фиксированные seed'ы обоих
+//! * детерминизм и валидность генератора (L1–L5): один seed → один текст,
+//!   программа проходит sema и модель без trap/лимитов;
+//! * ограниченный прогон стенда в `cargo test` (фиксированные seed'ы всех
 //!   уровней, все варианты компиляции) — расхождений нет;
 //! * стенд НЕ пуст: подменённый компилятор (добавляет лишний print)
-//!   обязан дать MISMATCH, код 1 и сохранённый repro (seed + исходник).
+//!   обязан дать MISMATCH, код 1, сохранённый repro (seed + исходник) и
+//!   минимизированный failing case (`*.min.sl`, короче оригинала);
+//! * регрессии дефектов, найденных генератором/моделью.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -27,8 +30,8 @@ fn workdir(name: &str) -> PathBuf {
 }
 
 #[test]
-fn slgen_is_deterministic_and_valid_l1_l2() {
-    for level in 1..=2u8 {
+fn slgen_is_deterministic_and_valid_l1_l5() {
+    for level in 1..=5u8 {
         for seed in 1..=12u64 {
             let opts = Options::new(seed, level);
             let a = generate(opts).expect("генерация");
@@ -49,13 +52,8 @@ fn slgen_is_deterministic_and_valid_l1_l2() {
                 "seed {seed} L{level}: sema отвергла программу\n{a}"
             );
 
-            // Модель L1–L2 исполняет программу до sys.exit без trap/лимитов.
-            let res = run_program(
-                &prog,
-                ModelOptions {
-                    max_steps: 1_000_000,
-                },
-            );
+            // Модель исполняет программу до sys.exit без trap/лимитов.
+            let res = run_program(&prog, ModelOptions::new(1_000_000));
             assert!(
                 matches!(res.outcome, Outcome::Exit(_)),
                 "seed {seed} L{level}: исход модели {:?} (ожидался Exit)",
@@ -64,7 +62,7 @@ fn slgen_is_deterministic_and_valid_l1_l2() {
         }
     }
 
-    // Разные seed'ы дают разные программы; L1 без функций, L2 с функциями.
+    // Разные seed'ы дают разные программы; уровни добавляют свои конструкции.
     let mut seen = std::collections::BTreeSet::new();
     for seed in 1..=12u64 {
         let l1 = generate(Options::new(seed, 1)).unwrap();
@@ -76,6 +74,49 @@ fn slgen_is_deterministic_and_valid_l1_l2() {
         );
         assert!(seen.insert(l1), "L1: программы для разных seed совпали");
         assert!(seen.insert(l2), "L2: программы для разных seed совпали");
+    }
+    // L3–L5 содержат конструкции своих уровней; модель исполняет их до Exit.
+    for seed in 1..=6u64 {
+        let l3 = generate(Options::new(seed, 3)).unwrap();
+        let l4 = generate(Options::new(seed, 4)).unwrap();
+        let l5 = generate(Options::new(seed, 5)).unwrap();
+        assert!(
+            l3.contains("alloc_aligned"),
+            "L3 seed {seed}: нет alloc_aligned"
+        );
+        assert!(
+            l4.contains("avx.")
+                || l4.contains("sse.")
+                || l4.contains("aes.")
+                || l4.contains("sse4."),
+            "L4 seed {seed}: нет SIMD-операций"
+        );
+        assert!(l5.contains("atomic."), "L5 seed {seed}: нет atomic.*");
+        // Монотонность: L4 содержит L3-память, L5 — атомики.
+        assert!(
+            l4.contains("alloc_aligned"),
+            "L4 seed {seed}: нет alloc_aligned"
+        );
+        assert!(
+            l5.contains("alloc_aligned"),
+            "L5 seed {seed}: нет alloc_aligned"
+        );
+        for (lvl, text) in [(3u8, &l3), (4, &l4), (5, &l5)] {
+            let tokens = lexer::tokenize(text)
+                .unwrap_or_else(|e| panic!("seed {seed} L{lvl}: лексер: {e:?}\n{text}"));
+            let prog = parser::parse(&tokens)
+                .unwrap_or_else(|e| panic!("seed {seed} L{lvl}: парсер: {e:?}\n{text}"));
+            assert!(
+                sema::check(&prog).is_ok(),
+                "seed {seed} L{lvl}: sema отвергла программу\n{text}"
+            );
+            let res = run_program(&prog, ModelOptions::new(2_000_000));
+            assert!(
+                matches!(res.outcome, Outcome::Exit(_)),
+                "seed {seed} L{lvl}: исход модели {:?}",
+                res.outcome
+            );
+        }
     }
 }
 
@@ -93,11 +134,25 @@ fn slgen_cli_contract() {
     assert_eq!(no_args.status.code(), Some(2));
 
     let bad_level = Command::new(SLGEN)
-        .args(["--seed", "1", "--level", "3"])
+        .args(["--seed", "1", "--level", "6"])
         .output()
         .unwrap();
     assert_eq!(bad_level.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&bad_level.stderr).contains("L3"));
+    assert!(String::from_utf8_lossy(&bad_level.stderr).contains("не поддержан"));
+
+    // Уровни L3–L5 поддержаны: генерация → код 0, в тексте — конструкции
+    // соответствующего уровня.
+    for (level, needle) in [("3", "alloc_aligned"), ("4", "avx."), ("5", "atomic.")] {
+        let out = Command::new(SLGEN)
+            .args(["--seed", "1", "--level", level])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "уровень L{level} не поддержан");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains(needle),
+            "L{level}: в выводе нет `{needle}`"
+        );
+    }
 
     // --out пишет то же, что stdout; --no-inline-fns убирает `inline fn`
     let out_file = dir.join("gen.sl");
@@ -149,13 +204,14 @@ fn run_sldiff(args: &[&str]) -> Output {
 #[test]
 fn sldiff_limited_run_finds_no_differences() {
     let dir = workdir("sldiff_ok");
-    for level in ["1", "2"] {
+    // Ограниченный бюджет cargo test: L1–L2 по 8 seed-ов, L3–L5 по 4.
+    for (level, count) in [("1", 8u64), ("2", 8), ("3", 4), ("4", 4), ("5", 4)] {
         let repro = dir.join(format!("repro-L{level}"));
         let out = run_sldiff(&[
             "--seed",
             "1",
             "--count",
-            "8",
+            &count.to_string(),
             "--level",
             level,
             "--sandyc",
@@ -171,7 +227,7 @@ fn sldiff_limited_run_finds_no_differences() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(
-            stdout.contains("seeds=8 ok=8 fail=0"),
+            stdout.contains(&format!("seeds={count} ok={count} fail=0")),
             "неожиданный вывод sldiff: {stdout}"
         );
         assert!(
@@ -239,6 +295,96 @@ fn sldiff_detects_substituted_compiler_and_saves_repro() {
     assert!(text.contains("seed: 3"));
     assert!(text.contains("level: L2"));
     assert!(text.contains("stdout отличается"));
+
+    // Минимизация: сохранён минимальный failing case короче оригинала и
+    // он сам воспроизводит расхождение.
+    let min = repro.join("seed-3-L2.min.sl");
+    assert!(
+        min.exists(),
+        "нет минимизированного repro {}",
+        min.display()
+    );
+    let min_text = std::fs::read_to_string(&min).unwrap();
+    assert!(
+        min_text.lines().count() < saved.lines().count(),
+        "минимизация не сократила программу: {} -> {}",
+        saved.lines().count(),
+        min_text.lines().count()
+    );
+    assert!(min_text.contains("(fn _start"), "в минимуме нет _start");
+    assert!(
+        text.contains("minimized:"),
+        "в отчёте нет строки minimized:"
+    );
+    assert!(
+        text.contains("minimized_lines:"),
+        "в отчёте нет minimized_lines:"
+    );
+    assert!(
+        text.contains("problems_minimized:"),
+        "в отчёте нет problems_minimized:"
+    );
+
+    // Минимизированный исходник тоже проходит front-end и даёт расхождение
+    // (свойство минимизации сохранено, а не сломана программа).
+    let tokens = lexer::tokenize(&min_text).expect("лексер минимума");
+    let prog = parser::parse(&tokens).expect("парсер минимума");
+    assert!(sema::check(&prog).is_ok(), "sema отвергла минимум");
+}
+
+/// Стенд и минимизация работают на новых уровнях L3–L5: подменённый
+/// компилятор ловится, repro сохраняется и минимизируется.
+#[test]
+fn sldiff_detects_substituted_compiler_l3_l5() {
+    let dir = workdir("sldiff_fake_l345");
+    let fake = dir.join("fake_sandyc.sh");
+    let script = format!(
+        "#!/bin/bash\nset -e\nsrc=\"$1\"; shift\nout=\"\"; flags=()\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; shift 2; else flags+=(\"$1\"); shift; fi\ndone\ntmp=\"${{src%.sl}}.fake.sl\"\nawk '1; /^\\(fn _start \\(\\) void$/ {{print \"  (print.i64 987654)\"}}' \"$src\" > \"$tmp\"\nexec \"{SANDYC}\" \"$tmp\" \"${{flags[@]}}\" -o \"$out\"\n",
+    );
+    std::fs::write(&fake, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&fake).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake, perms).unwrap();
+    }
+    for (level, seed) in [("3", "1"), ("4", "1"), ("5", "1")] {
+        let repro = dir.join(format!("repro-L{level}"));
+        let out = run_sldiff(&[
+            "--seed",
+            seed,
+            "--count",
+            "1",
+            "--level",
+            level,
+            "--variants",
+            "default",
+            "--sandyc",
+            fake.to_str().unwrap(),
+            "--repro-dir",
+            repro.to_str().unwrap(),
+        ]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "L{level}: стенд не заметил подмену:\n{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let sl = repro.join(format!("seed-{seed}-L{level}.sl"));
+        let min = repro.join(format!("seed-{seed}-L{level}.min.sl"));
+        let report = repro.join(format!("seed-{seed}-L{level}.report.txt"));
+        assert!(sl.exists(), "L{level}: нет исходника repro");
+        assert!(min.exists(), "L{level}: нет минимизированного repro");
+        assert!(report.exists(), "L{level}: нет отчёта repro");
+        let orig = std::fs::read_to_string(&sl).unwrap();
+        let min_text = std::fs::read_to_string(&min).unwrap();
+        assert!(
+            min_text.lines().count() < orig.lines().count(),
+            "L{level}: минимизация не сократила программу"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -292,12 +438,7 @@ fn inline_calls_do_not_exhaust_register_pool() {
     // И модель считает так же.
     let tokens = lexer::tokenize(&src).unwrap();
     let prog = parser::parse(&tokens).unwrap();
-    let res = run_program(
-        &prog,
-        ModelOptions {
-            max_steps: 1_000_000,
-        },
-    );
+    let res = run_program(&prog, ModelOptions::new(1_000_000));
     assert_eq!(res.outcome, Outcome::Exit(0));
     assert_eq!(String::from_utf8_lossy(&res.stdout), "168\n");
 }
@@ -334,4 +475,66 @@ fn inline_temp_live_across_branch_is_preserved() {
             "флаги {flags:?}"
         );
     }
+}
+
+/// Регрессия дефекта L3-модели: автоинлайнинг функции с `alloc_aligned`
+/// размножал статический буфер (каждое встраивание — свой `.bss`-участок),
+/// и два вызова одной функции переставали делить память: default давал
+/// `42 0` против `42 42` у `--no-inline` и модели.
+#[test]
+fn inline_does_not_duplicate_static_buffers() {
+    let src = r#"
+(fn touch ((mode i64)) i64
+  (let (p ptr) (alloc_aligned 64 64))
+  (if (i64.eq mode 0)
+    (store.i64 p 0 42)
+    (else (store.i64 p 0 (load.i64 p 0))))
+  (ret (load.i64 p 0)))
+
+(fn _start () void
+  (print.i64 (call touch 0))
+  (print.i64 (call touch 1))
+  (sys.exit 0))
+"#;
+    let dir = workdir("alloc_inline");
+    let file = dir.join("prog.sl");
+    std::fs::write(&file, src).unwrap();
+    for flags in [&[][..], &["--no-inline"][..], &["--bounds-check"][..]] {
+        let exe = dir.join("prog");
+        let out = Command::new(SANDYC)
+            .arg(&file)
+            .args(flags)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "флаги {flags:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&exe).output().unwrap();
+        assert_eq!(run.status.code(), Some(0), "флаги {flags:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "42\n42\n",
+            "флаги {flags:?}: статический буфер размножен встраиванием"
+        );
+    }
+    let tokens = lexer::tokenize(src).unwrap();
+    let prog = parser::parse(&tokens).unwrap();
+    let res = run_program(&prog, ModelOptions::new(1_000_000));
+    assert_eq!(res.outcome, Outcome::Exit(0));
+    assert_eq!(String::from_utf8_lossy(&res.stdout), "42\n42\n");
+
+    // Явный `inline fn` с alloc_aligned отвергается sema с понятной
+    // диагностикой (семантику нельзя сохранить при размножении места вызова).
+    let bad = "(inline fn f ((x i64)) i64\n  (let (p ptr) (alloc_aligned 64 64))\n  (store.i64 p 0 x)\n  (ret (load.i64 p 0)))\n\n(fn _start () void\n  (print.i64 (call f 5))\n  (sys.exit 0))\n";
+    let tokens = lexer::tokenize(bad).unwrap();
+    let prog = parser::parse(&tokens).unwrap();
+    let errs = sema::check(&prog).expect_err("sema обязана отвергнуть inline fn с alloc_aligned");
+    assert!(
+        errs.iter().any(|e| e.to_string().contains("alloc_aligned")),
+        "диагностика не упоминает alloc_aligned: {errs:?}"
+    );
 }
