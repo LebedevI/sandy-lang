@@ -372,3 +372,35 @@
   `--bounds-check`).
 * `cargo test`: **321 passed**, 0 failed, 48 suites (2 unit + 319
   интеграционных); `cargo fmt --check` пройден.
+
+## Этап 39 — 20.12.2026 (закрытие этапа: приёмочный прогон)
+
+* `cargo fmt --check` — пройден; `cargo build --release` — пройдена;
+  `cargo test` — **321 passed**, 0 failed, 48 suites (2 unit + 319
+  интеграционных), ~16.5 с.
+* Ограниченный differential-прогон в `cargo test`:
+  `tests/e2e_stage39.rs::sldiff_limited_run_finds_no_differences` — L1–L2 по
+  8 seed-ов, L3–L5 по 4 seed-а, все 5 вариантов компиляции; весь набор
+  `e2e_stage39` (8 тестов) — ~1.9 с.
+* Расширенный прогон `scripts/diff-fuzz.sh`: `5 5 1` → `sldiff: seeds=5 ok=5
+  fail=0 (level L5)`; полный прогон 150 seed-ов × 5 уровней × 5 вариантов
+  (3750 сборок/запусков) — L1–L5 по 150/150, fail=0 (см. пункт 4).
+* Независимость модели от кодогена: grep по `src/interp.rs`, `src/memory.rs`,
+  `src/simd.rs` — обращений к `codegen`/`vectorize`/`inline` нет (модель
+  использует только `ast`, `memory`, `simd`; front-end — в бинарях).
+* Приёмка этапа: 40/40 сборок (14 программ `projects/` + 6 примеров в двух
+  режимах — `default` и `--bounds-check`); `.asm` `examples/03_vec8f.sl`
+  побайтово совпал с `1de57cd`; `--dump-spec` md5
+  `5513233ceef03ce3048e3af86c261167` совпал.
+* Закрыт A36-06 (аудит этапа 36): модель L1–L5, `slref`, `slgen` L1–L5,
+  `sldiff` с минимизацией, ограниченный/расширенный прогоны; два реальных
+  дефекта инлайнинга найдены и исправлены с регрессиями (пул скретч-регистров
+  — `inline_calls_do_not_exhaust_register_pool`,
+  `inline_temp_live_across_branch_is_preserved`; размножение статического
+  буфера `alloc_aligned` — `inline_does_not_duplicate_static_buffers`).
+  Вне модели сознательно: потоки/гонки/`futex`/время/сеть и `avx.rsqrt_ps`
+  (`SPEC.md` §13.1–13.2.3).
+* Документы: `docs/plans/ROADMAP.md` (этап 39 — итог, следующий — 40),
+  `docs/plans/README.md` (39 — завершён), `docs/plans/stage-39.md` (статус,
+  п.5), `docs/audit-stage-36.md` (A36-06 закрыт), `README.md` (абзац о
+  закрытии), `docs/repro/stage39/README.md` (каталог репро).

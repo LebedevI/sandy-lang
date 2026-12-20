@@ -1,9 +1,9 @@
 # Этап 39. Эталонная модель и differential testing
 
-Статус: **в работе** (20.12.2026; закрыты пункты 1–4 порядка выполнения —
-семантика модели, lib-таргет, модель L1, интерпретатор `slref` L1–L5,
-генератор `slgen` L1–L5, стенд `sldiff`, фикс дефекта инлайнинга, модель
-L3–L5, минимизация и каталог репро).  
+Статус: **завершён** (20.12.2026; пункты 1–5 порядка выполнения закрыты:
+семантика модели, lib-таргет, модель L1–L5, интерпретатор `slref` L1–L5,
+генератор `slgen` L1–L5, стенд `sldiff` с минимизацией и каталогом репро,
+фиксы двух дефектов инлайнинга, приёмочный прогон).  
 Основание: [`ROADMAP.md`](ROADMAP.md), этап 39; реестр —
 [`docs/audit-stage-36.md`](../audit-stage-36.md) (A36-06).
 
@@ -274,8 +274,23 @@ SandyLang, не повторяющую кодогенератор, генера�
    `inline_does_not_duplicate_static_buffers`; `.asm` examples/03_vec8f.sl и
    `--dump-spec` идентичны 1de57cd; 40/40 сборок; всего 321 тест, 48 suites.
    Цифры — в [`docs/results.md`](../results.md).
-5. Встроить ограниченный прогон в `cargo test`, расширенный — в скрипт;
+5. ✅ Встроить ограниченный прогон в `cargo test`, расширенный — в скрипт;
    обновить SPEC/README/results.md/ROADMAP; коммит «Этап 39: ...».
+   **Выполнено (20.12.2026):** ограниченный прогон —
+   `tests/e2e_stage39.rs::sldiff_limited_run_finds_no_differences` (L1–L2 по
+   8 seed-ов, L3–L5 по 4 seed-а, все 5 вариантов компиляции; набор
+   `e2e_stage39` — 8 тестов за ~1.9 с, весь `cargo test` — 321 тест за
+   ~16.5 с); расширенный — `scripts/diff-fuzz.sh <level> <count> <seed0>`
+   (`5 5 1` → `seeds=5 ok=5 fail=0`, прогон 150×5×5 — в `docs/results.md`);
+   обновлены `SPEC.md` §13, `README.md`, `docs/results.md`,
+   `docs/plans/ROADMAP.md`, `docs/plans/README.md`,
+   `docs/audit-stage-36.md` (A36-06 закрыт), добавлен каталог
+   `docs/repro/stage39/`. Приёмка: `cargo fmt --check` чист, `cargo test` —
+   321 passed / 0 failed / 48 suites, 40/40 сборок, `.asm`
+   `examples/03_vec8f.sl` и `--dump-spec` (md5
+   `5513233ceef03ce3048e3af86c261167`) совпали с `1de57cd`; модель не
+   обращается к `codegen`/`vectorize`/`inline` (проверено grep по
+   `interp.rs`/`memory.rs`/`simd.rs`). Итог — в [`docs/results.md`](../results.md).
 
 ## Границы
 
