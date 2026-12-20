@@ -90,11 +90,12 @@ const VEC_POOL: usize = 16;
 /// Рантайм проверки границ (`--bounds-check`): `__rt_check_bounds` получает
 /// эффективный адрес в `rdi` и размер доступа в `rsi` и ищет диапазон
 /// `[addr, addr+bytes)` в двух таблицах: статической `__rt_bufs` (пары
-/// «адрес, размер» из `alloc_aligned`, строковых литералов и окна argv) и
-/// динамической `__rt_mmap_tbl`, которую заполняет `sys.mmap` и чистит
-/// `sys.munmap`. Разделение принципиально: слот «на вызов в исходнике»
-/// терял первое отображение при повторном `mmap` в цикле (ложный PANIC) и
-/// продолжал считать снятое отображение валидным (пропущенный use-after-unmap).
+/// «адрес, размер» из `alloc_aligned`, строковых литералов и двух слотов argv:
+/// таблицы указателей и диапазона строк) и динамической `__rt_mmap_tbl`,
+/// которую заполняет `sys.mmap` и чистит `sys.munmap`. Разделение
+/// принципиально: слот «на вызов в исходнике» терял первое отображение при
+/// повторном `mmap` в цикле (ложный PANIC) и продолжал считать снятое
+/// отображение валидным (пропущенный use-after-unmap).
 /// Нарушение — `[sandyc] PANIC: memory out-of-bounds access` в stderr и exit 101.
 ///
 /// Хелпер сохраняет ВСЕ регистры, которые трогает (rdi/rsi — аргументы, rax,
@@ -175,6 +176,54 @@ __rt_check_bounds:
     pop rax
     pop rsi
     pop rdi
+    ret
+
+; ---- рантайм: точная регистрация argv (--bounds-check) ----
+; rdi = исходный rsp ядра: [rdi] = argc, [rdi+8] = argv[0], ...
+; Заполняет два слота в __rt_bufs:
+;   __rt_argv_slot      — таблица указателей [rsp0, rsp0 + 8*(argc+1));
+;   __rt_argv_str_slot  — объединённый диапазон строк argv
+;                         [min(argv[i]), max(argv[i] + strlen(argv[i]) + 1)).
+; Фиксированного окна 128 КБ больше нет (A36-05): большие аргументы — законны,
+; а чтение за концом последней строки — нарушение границ.
+__rt_argv_register:
+    mov rax, [rdi]              ; argc
+    lea rcx, [rax + 1]
+    shl rcx, 3
+    mov [rel __rt_argv_slot], rdi
+    mov [rel __rt_argv_slot + 8], rcx
+    test rax, rax
+    jz .arg_done                 ; argc == 0: строковый слот остаётся 0/0
+    mov r8, -1                   ; минимум начала строк
+    xor r9d, r9d                 ; максимум конца строк (с завершающим \0)
+    lea r10, [rdi + 8]           ; &argv[0]
+    mov rdx, rax                 ; счётчик аргументов
+.arg_next:
+    mov rsi, [r10]               ; argv[i]
+    cmp rsi, r8
+    jae .arg_min_ok
+    mov r8, rsi
+.arg_min_ok:
+    mov rcx, rsi
+.arg_strlen:
+    cmp byte [rcx], 0
+    je .arg_end_str
+    inc rcx
+    jmp .arg_strlen
+.arg_end_str:
+    inc rcx                      ; конец включает завершающий \0
+    cmp rcx, r9
+    jbe .arg_max_ok
+    mov r9, rcx
+.arg_max_ok:
+    add r10, 8
+    dec rdx
+    jnz .arg_next
+    mov rax, r9
+    sub rax, r8                  ; размер = max_end - min_start
+    mov [rel __rt_argv_str_slot], r8
+    mov [rel __rt_argv_str_slot + 8], rax
+.arg_done:
     ret
 "#;
 
@@ -1217,10 +1266,11 @@ impl Codegen {
         let mut msgs: Vec<(&str, &[u8])> = Vec::new();
         if self.need_bounds_check {
             // Таблица дескрипторов «адрес, размер» в .data: адреса буферов и
-            // строк известны линкеру, окно argv заполняется в `_start`, а
-            // отображения mmap живут в отдельной динамической таблице.
+            // строк известны линкеру, два слота argv заполняет
+            // __rt_argv_register в `_start`, а отображения mmap живут в
+            // отдельной динамической таблице.
             let _ = writeln!(self.out, "\nsection .data");
-            let n_total = bufs.len() + strings.len() + 1;
+            let n_total = bufs.len() + strings.len() + 2;
             let _ = writeln!(self.out, "__rt_nbufs equ {n_total}");
             let _ = writeln!(self.out, "__rt_mmap_cap equ {MMAP_CAP}");
             self.out.push_str("alignb 16\n__rt_bufs:\n");
@@ -1234,7 +1284,9 @@ impl Codegen {
                 // ложным PANIC на последнем байте.
                 let _ = writeln!(self.out, "    dq {label}\n    dq {}", bytes.len() + 1);
             }
-            self.out.push_str("__rt_argv_slot:\n    dq 0\n    dq 0\n");
+            self.out.push_str(
+                "__rt_argv_slot:\n    dq 0\n    dq 0\n__rt_argv_str_slot:\n    dq 0\n    dq 0\n",
+            );
             msgs.push((
                 "__rt_oob_msg",
                 b"[sandyc] PANIC: memory out-of-bounds access\n",
@@ -1619,19 +1671,13 @@ impl Codegen {
             self.ins("lea rax, [rbp + 8]");
             self.ins("mov [rel __rt_initial_rsp], rax");
             if self.bounds_check {
-                // argv — легальная память: регистрируем диапазон в таблице.
+                // argv — легальная память: регистрируем точные диапазоны.
+                // Строки argv имеют длину, неизвестную на этапе компиляции,
+                // поэтому __rt_argv_register сканирует их и заполняет два
+                // слота: таблицу указателей и диапазон строк (A36-05).
                 self.need_bounds_check = true;
-                // Диапазон: argc/argv/env-указатели + сами строки, которые
-                // ядро кладёт выше rsp0. Их суммарную длину на этапе
-                // компиляции не узнать, поэтому окно фиксированное (128 КБ) —
-                // для проверки границ этого достаточно, а ложных PANIC на
-                // реальных аргументах не возникает.
-                self.ins("mov rcx, [rax]");
-                self.ins("add rcx, 1");
-                self.ins("shl rcx, 3");
-                self.ins("add rcx, 131072");
-                self.ins("mov [rel __rt_argv_slot], rax");
-                self.ins("mov [rel __rt_argv_slot + 8], rcx");
+                self.ins("mov rdi, rax");
+                self.ins("call __rt_argv_register");
             }
         }
 
