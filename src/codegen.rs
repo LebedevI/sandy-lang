@@ -136,27 +136,48 @@ __rt_check_bounds:
     add rcx, 16
     jmp .next
 .dyn:
+    mov r11, [rel __rt_mmap_seq]
+.dretry:
+    test r11, 1
+    jz .dstart
+    pause                       ; писатель обновляет таблицу — ждём чётный seq
+    mov r11, [rel __rt_mmap_seq]
+    jmp .dretry
+.dstart:
     mov rdx, [rel __rt_nmmap]   ; сколько отображений зарегистрировано
     test rdx, rdx
-    jz .oob
+    jz .dmiss
+    lea r9, [rel __rt_mmap_tbl]
     xor ecx, ecx
 .dnext:
     cmp rcx, rdx
-    jae .oob
+    jae .dmiss
     mov rax, rcx
     shl rax, 4
-    lea r9, [rel __rt_mmap_tbl]
-    add r9, rax
-    mov rax, [r9]               ; base
-    mov r10, [r9 + 8]           ; size
+    lea r10, [r9 + rax]
+    mov rax, [r10]              ; base
+    mov r10, [r10 + 8]          ; size
     cmp rdi, rax
     jb .dadvance
     add rax, r10
     cmp r8, rax
-    jbe .ok
+    jbe .dfound
 .dadvance:
     inc rcx
     jmp .dnext
+.dfound:
+    cmp r11, [rel __rt_mmap_seq] ; совпадение валидно, только если seq не менялся
+    jne .dreload
+    test r11, 1
+    jnz .dreload
+    jmp .ok
+.dmiss:
+    cmp r11, [rel __rt_mmap_seq]
+    jne .dreload
+    jmp .oob
+.dreload:
+    mov r11, [rel __rt_mmap_seq]
+    jmp .dretry
 .oob:
     mov eax, 1
     mov edi, 2
@@ -234,21 +255,69 @@ __rt_argv_register:
 /// а не тихая потеря регистрации.
 const RT_MMAP_TABLE: &str = r#"
 ; ---- рантайм: таблица отображений (sys.mmap / sys.munmap) ----
+; Записи плотные (0..__rt_nmmap-1), удаление — обмен с последней.
+; Каждому успешному sys.mmap выдаётся уникальный id (__rt_mmap_next_id),
+; хранимый в параллельной таблице __rt_mmap_ids: sys.munmap запоминает id
+; перед syscall (__rt_unmap_prepare) и после успеха удаляет именно свою
+; запись (__rt_unmap_commit). Это закрывает ABA, когда ядро успевает выдать
+; освобождённый адрес другому потоку до того, как первый уберёт запись.
+; Писатели сериализованы спинлоком; seqlock-счётчик __rt_mmap_seq нечётный
+; во время изменения и чётный в покое; читатель (__rt_check_bounds) сверяет
+; seq до и после скана.
+__rt_mmap_lock_acquire:
+    mov rax, 1
+.lk_spin:
+    xchg [rel __rt_mmap_lock], rax
+    test rax, rax
+    jz .lk_got
+    pause
+    jmp .lk_spin
+.lk_got:
+    ret
+
+__rt_mmap_lock_release:
+    mov qword [rel __rt_mmap_lock], 0
+    ret
+
 ; rdi = base, rsi = длина только что созданного отображения
 __rt_mmap_track:
+    push rdi
+    push rsi
     push rax
+    push rcx
+    push rdx
+    push r8
     push r9
+    push r10
+    push r11
+    call __rt_mmap_lock_acquire
+    inc qword [rel __rt_mmap_seq]
     mov rax, [rel __rt_nmmap]
     cmp rax, __rt_mmap_cap
     jae .full
+    mov rcx, rax                ; индекс живой записи
     shl rax, 4
     lea r9, [rel __rt_mmap_tbl]
     add r9, rax
+    lea r10, [rel __rt_mmap_ids]
+    lea r10, [r10 + rcx*8]
+    inc qword [rel __rt_mmap_next_id]
+    mov rax, [rel __rt_mmap_next_id]
     mov [r9], rdi
     mov [r9 + 8], rsi
+    mov [r10], rax
     inc qword [rel __rt_nmmap]
+    inc qword [rel __rt_mmap_seq]
+    call __rt_mmap_lock_release
+    pop r11
+    pop r10
     pop r9
+    pop r8
+    pop rdx
+    pop rcx
     pop rax
+    pop rsi
+    pop rdi
     ret
 .full:
     mov eax, 1
@@ -260,8 +329,74 @@ __rt_mmap_track:
     mov edi, 101
     syscall
 
-; rdi = адрес, rsi = длина снятого отображения
-__rt_unmap:
+; rdi = адрес, rsi = длина -> rax = id живой записи.
+; Под --bounds-check снимать можно только диапазон, целиком лежащий в
+; одном живом отображении; иначе PANIC 101. Сохраняет rdi/rsi и остальные
+; регистры (кроме rax — возвращаемого id), чтобы аргументы syscall остались
+; на месте.
+__rt_unmap_prepare:
+    push rdi
+    push rsi
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    call __rt_mmap_lock_acquire
+    mov r8, rdi
+    add r8, rsi
+    jc .full_oob
+    cmp r8, rdi
+    jb .full_oob
+    xor ecx, ecx
+.scan:
+    mov rdx, [rel __rt_nmmap]
+    cmp rcx, rdx
+    jae .full_oob
+    mov rax, rcx
+    shl rax, 4
+    lea r9, [rel __rt_mmap_tbl]
+    add r9, rax
+    mov r10, [r9]               ; base
+    mov r11, [r9 + 8]           ; size
+    cmp rdi, r10
+    jb .next
+    lea r11, [r10 + r11]
+    cmp r8, r11
+    jbe .found
+.next:
+    inc rcx
+    jmp .scan
+.found:
+    mov rax, rcx
+    shl rax, 3
+    lea r9, [rel __rt_mmap_ids]
+    add r9, rax
+    mov rax, [r9]
+    call __rt_mmap_lock_release
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rsi
+    pop rdi
+    ret
+.full_oob:
+    ; процесс завершается, блокировку снимать не нужно
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_msg]
+    mov edx, __rt_oob_msg_len
+    syscall
+    mov eax, 231
+    mov edi, 101
+    syscall
+
+; rdi = id записи, снятой успешным sys.munmap
+__rt_unmap_commit:
     push rdi
     push rsi
     push rax
@@ -271,41 +406,51 @@ __rt_unmap:
     push r9
     push r10
     push r11
-    test rsi, rsi
-    jz .done
-    lea r10, [rdi + rsi]        ; конец снятого диапазона
-.restart:
+    call __rt_mmap_lock_acquire
+    inc qword [rel __rt_mmap_seq]
     xor ecx, ecx
 .scan:
     mov rdx, [rel __rt_nmmap]
     cmp rcx, rdx
-    jae .done
+    jae .done_locked
     mov rax, rcx
-    shl rax, 4
-    lea r9, [rel __rt_mmap_tbl]
+    shl rax, 3
+    lea r9, [rel __rt_mmap_ids]
     add r9, rax
-    mov rax, [r9]               ; base
-    mov r8, [r9 + 8]            ; size
-    lea r11, [rax + r8]         ; конец записи
-    cmp rax, r10
-    jae .next                   ; запись целиком ниже снятого диапазона
-    cmp rdi, r11
-    jae .next                   ; запись целиком выше снятого диапазона
-    dec rdx                     ; пересеклись: на место i — последняя
-    mov [rel __rt_nmmap], rdx
-    mov rax, rdx
-    shl rax, 4
-    lea r11, [rel __rt_mmap_tbl]
-    add r11, rax
-    mov rax, [r11]
-    mov r8, [r11 + 8]
-    mov [r9], rax
-    mov [r9 + 8], r8
-    jmp .restart
-.next:
+    cmp [r9], rdi
+    je .found
     inc rcx
     jmp .scan
-.done:
+.found:
+    dec rdx
+    mov [rel __rt_nmmap], rdx
+    ; база/размер: последняя запись на место найденной
+    mov r8, rdx
+    shl r8, 4
+    lea r9, [rel __rt_mmap_tbl]
+    add r9, r8
+    mov rax, [r9]
+    mov r10, [r9 + 8]
+    mov r8, rcx
+    shl r8, 4
+    lea r11, [rel __rt_mmap_tbl]
+    add r11, r8
+    mov [r11], rax
+    mov [r11 + 8], r10
+    ; id: последняя на место найденной
+    mov r8, rdx
+    shl r8, 3
+    lea r9, [rel __rt_mmap_ids]
+    add r9, r8
+    mov rax, [r9]
+    mov r8, rcx
+    shl r8, 3
+    lea r11, [rel __rt_mmap_ids]
+    add r11, r8
+    mov [r11], rax
+.done_locked:
+    inc qword [rel __rt_mmap_seq]
+    call __rt_mmap_lock_release
     pop r11
     pop r10
     pop r9
@@ -1325,7 +1470,11 @@ impl Codegen {
         self.out.push_str("alignb 8\n__rt_initial_rsp: resq 1");
         if self.need_bounds_check {
             let _ = writeln!(self.out, "\n__rt_nmmap: resq 1");
+            let _ = writeln!(self.out, "__rt_mmap_lock: resq 1");
+            let _ = writeln!(self.out, "__rt_mmap_seq: resq 1");
+            let _ = writeln!(self.out, "__rt_mmap_next_id: resq 1");
             let _ = writeln!(self.out, "alignb 16\n__rt_mmap_tbl: resq {}", MMAP_CAP * 2);
+            let _ = writeln!(self.out, "__rt_mmap_ids: resq {}", MMAP_CAP);
         }
         if !bufs.is_empty() {
             self.out.push('\n');
@@ -3690,6 +3839,15 @@ impl Codegen {
         self.spill_reg(Ty::I64, t0);
         self.spill_reg(Ty::Ptr, t1);
         self.spill_reg(Ty::I64, t2);
+        if self.bounds_check {
+            // Проверяем [buf, buf+len) до syscall: ядро копирует туда/оттуда
+            // память, и без guard обращение мимо буфера проходило бы мимо
+            // модели --bounds-check. [rsp] = len, [rsp+8] = buf.
+            self.need_bounds_check = true;
+            self.ins("mov rdi, [rsp + 8]");
+            self.ins("mov rsi, [rsp]");
+            self.ins("call __rt_check_bounds");
+        }
         self.restore_named(Ty::I64, "rdx");
         self.restore_named(Ty::Ptr, "rsi");
         self.restore_named(Ty::I64, "rdi");
@@ -3895,6 +4053,16 @@ impl Codegen {
         let saved = self.save_live_for_call(&args, dst, Ty::I64);
         self.spill_reg(Ty::Ptr, t0);
         self.spill_reg(Ty::I64, t1);
+        if self.bounds_check {
+            // futex-слово — 4 байта; [rsp] = val, [rsp+8] = addr.
+            // Выравнивание по 4 проверяет само ядро (невыровненный futex
+            // возвращает -EINVAL, а не портит память), bounds-check ловит
+            // адрес вне зарегистрированных буферов.
+            self.need_bounds_check = true;
+            self.ins("mov rdi, [rsp + 8]");
+            self.ins("mov esi, 4");
+            self.ins("call __rt_check_bounds");
+        }
         self.restore_named(Ty::I64, "rdx");
         self.restore_named(Ty::Ptr, "rdi");
         let code = if op == "sys.futex_wait" { 128 } else { 129 };
@@ -3947,6 +4115,19 @@ impl Codegen {
         self.spill_reg(Ty::Ptr, top);
         self.ins("mov rsi, [rsp]");
         self.ins("and rsi, -16");
+        if self.bounds_check {
+            // Заголовок стека потока [top-16, top) пишется в память
+            // пользовательского stack_top; невалидная вершина должна давать
+            // PANIC 101, а не тихую порчу .bss/стека или SIGSEGV.
+            self.need_bounds_check = true;
+            self.ins("mov rdi, [rsp]");
+            self.ins("and rdi, -16");
+            self.ins("sub rdi, 16");
+            self.ins("mov esi, 16");
+            self.ins("call __rt_check_bounds");
+            self.ins("mov rsi, [rsp]");
+            self.ins("and rsi, -16");
+        }
         self.ins(&format!("lea rax, [rel {fname}]"));
         self.ins("mov [rsi-16], rax");
         self.ins("mov rax, [rsp+8]");
@@ -4602,14 +4783,42 @@ impl Codegen {
         for i in (0..tys.len()).rev() {
             self.restore_named(tys[i], ABI[i]);
         }
+        if self.bounds_check {
+            // Снимать под --bounds-check можно только диапазон, целиком
+            // лежащий в одном живом mmap-отображении; __rt_unmap_prepare
+            // возвращает id этого отображения (иначе PANIC 101). Невыровненный
+            // адрес или нулевая длина заведомо отвергаются ядром (EINVAL) без
+            // снятия страниц — оставляем id=0 и прежний контракт.
+            self.ins("push 0");
+            self.depth += 8;
+            let no_prep = self.new_label("munmap_noprep");
+            self.ins("test rdi, 4095");
+            self.ins(&format!("jnz {no_prep}"));
+            self.ins("test rsi, rsi");
+            self.ins(&format!("jz {no_prep}"));
+            self.ins("call __rt_unmap_prepare");
+            self.ins("mov [rsp], rax");
+            self.label(&no_prep);
+        }
         self.ins("mov eax, 11");
         self.ins("syscall");
         let skip = self.new_label("munmap_err");
         self.ins("test rax, rax");
         self.ins(&format!("jnz {skip}"));
-        // На успехе rdi/rsi всё ещё адрес и длина: syscall их не меняет.
-        self.ins("call __rt_unmap");
-        self.label(&skip);
+        if self.bounds_check {
+            // Успех: удаляем именно свою запись по запомненному id (ABA при
+            // переиспользовании адреса ядром больше не стирает чужую запись).
+            self.ins("pop rdi");
+            self.ins("call __rt_unmap_commit");
+            let after = self.new_label("munmap_done");
+            self.ins(&format!("jmp {after}"));
+            self.label(&skip);
+            self.ins("add rsp, 8");
+            self.label(&after);
+            self.depth -= 8;
+        } else {
+            self.label(&skip);
+        }
         if dst != 0 {
             let d = self.rn(Ty::I64, dst);
             self.ins(&format!("mov {d}, rax"));
@@ -4650,6 +4859,63 @@ impl Codegen {
         Ok(())
     }
 
+    /// Проверка указателей-аргументов системного вызова под `--bounds-check`.
+    /// Вызывается, когда аргументы уже лежат на стеке (`[rsp]` — последний,
+    /// каждый по 8 байт), но ещё не разобраны в ABI-регистры. Для пар
+    /// «буфер+длина» передаёт длину в rsi (динамическую), для структур —
+    /// фиксированный размер; `sys.accept` дополнительно проверяет буфер
+    /// адреса клиента по значению `*addrlen`.
+    fn syscall_bounds_guard(&mut self, nr: i64, n: usize) {
+        if !self.bounds_check {
+            return;
+        }
+        let off = |i: usize| 8 * (n - 1 - i);
+        match nr {
+            0 | 42 | 49 | 217 if n >= 3 => {
+                // sys.read: fd, buf, len; sys.connect/bind: fd, sockaddr*, len;
+                // sys.getdents64: fd, buf, len.
+                self.need_bounds_check = true;
+                self.ins(&format!("mov rdi, [rsp + {}]", off(1)));
+                self.ins(&format!("mov rsi, [rsp + {}]", off(2)));
+                self.ins("call __rt_check_bounds");
+            }
+            5 if n >= 2 => {
+                // sys.fstat: fd, st (struct stat = 144 байта).
+                self.need_bounds_check = true;
+                self.ins(&format!("mov rdi, [rsp + {}]", off(1)));
+                self.ins("mov esi, 144");
+                self.ins("call __rt_check_bounds");
+            }
+            54 if n >= 5 => {
+                // sys.setsockopt: fd, level, optname, optval, optlen.
+                self.need_bounds_check = true;
+                self.ins(&format!("mov rdi, [rsp + {}]", off(3)));
+                self.ins(&format!("mov rsi, [rsp + {}]", off(4)));
+                self.ins("call __rt_check_bounds");
+            }
+            43 if n >= 3 => {
+                // sys.accept: fd, addr, addrlen*. Сначала addrlen (4 байта),
+                // затем addr по значению *addrlen; NULL/0 пропускаются
+                // (ядро само отвергнет или проигнорирует их).
+                self.need_bounds_check = true;
+                self.ins(&format!("mov rdi, [rsp + {}]", off(2)));
+                self.ins("mov esi, 4");
+                self.ins("call __rt_check_bounds");
+                let skip = self.new_label("accept_bounds");
+                self.ins(&format!("mov rdi, [rsp + {}]", off(2)));
+                self.ins("mov esi, dword [rdi]");
+                self.ins(&format!("mov rdi, [rsp + {}]", off(1)));
+                self.ins("test rdi, rdi");
+                self.ins(&format!("jz {skip}"));
+                self.ins("test esi, esi");
+                self.ins(&format!("jz {skip}"));
+                self.ins("call __rt_check_bounds");
+                self.label(&skip);
+            }
+            _ => {}
+        }
+    }
+
     /// Системный вызов ядра с 1–5 целочисленными аргументами.
     fn sys_n(
         &mut self,
@@ -4674,6 +4940,7 @@ impl Codegen {
             tys.push(t);
             regs.push((t, 0));
         }
+        self.syscall_bounds_guard(nr, args.len());
         const ABI: [&str; 6] = ["rdi", "rsi", "rdx", "r10", "r8", "r9"];
         for i in (0..regs.len()).rev() {
             self.restore_named(tys[i], ABI[i]);

@@ -209,3 +209,46 @@ fn spawn_passes_distinct_args() {
     // (1<<3) + (1<<5) + (1<<9) + (1<<4) = 8 + 32 + 512 + 16 = 568 -> 56
     assert_eq!(run_guarded(&d, 20), 56, "аргументы воркеров перепутались");
 }
+
+/// Гонка таблицы `__rt_mmap_tbl` под `--bounds-check`: 4 потока параллельно
+/// делают mmap → запись/чтение → munmap. До этапа 38 таблица обновлялась без
+/// синхронизации (и без id записей: ABA при переиспользовании адреса ядром),
+/// и параллельный прогон падал с ложным PANIC 101 в 9 из 20 запусков.
+/// Теперь писатели сериализованы спинлоком + seqlock, а munmap удаляет
+/// запись по id, запомненному до syscall; 10 повторов обязаны пройти чисто.
+#[test]
+fn concurrent_mmap_store_munmap_under_bounds_check() {
+    let src = r#"
+(fn worker ((arg ptr)) void
+  (let (i i64) 0)
+  (while (i64.lt i 200)
+    (let (p ptr) (sys.mmap 0 4096 3 34 -1 0))
+    (store.i64 p 0 i)
+    (let (x i64) (load.i64 p 0))
+    (let (r i64) (sys.munmap p 4096))
+    (set i (i64.add i 1)))
+  (atomic.add_i64 arg 0 1)
+  (ret))
+
+(fn _start () void
+  (let (b ptr) (alloc_aligned 262208 64))
+  (store.i64 b 0 0)
+  (thread.spawn worker (ptr.add b 65600) b)
+  (thread.spawn worker (ptr.add b 131136) b)
+  (thread.spawn worker (ptr.add b 196672) b)
+  (thread.spawn worker (ptr.add b 262208) b)
+  (let (done i64) 0)
+  (while (i64.lt done 4)
+    (set done (atomic.load_i64 b 0))
+    (cpu.pause))
+  (sys.exit 0))
+"#;
+    let d = compile("mmap_race", src, &["--bounds-check"]);
+    for run in 1..=10 {
+        let code = run_guarded(&d, 20);
+        assert_eq!(
+            code, 0,
+            "прогон {run}: ложный PANIC/ошибка таблицы mmap при параллельных mmap/munmap"
+        );
+    }
+}
