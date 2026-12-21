@@ -68,6 +68,116 @@ fn is_const_zero(e: &Expr) -> bool {
     }
 }
 
+/// Нулевой broadcast векторного типа (этап 42, O4): `(let acc vec8f
+/// (avx.broadcast_ss 0.0))` и аналоги.
+fn is_vec_zero_init(ty: Ty, e: &Expr) -> bool {
+    if cls_of(ty) != Cls::Vec {
+        return false;
+    }
+    matches!(
+        e,
+        Expr::Call { op, args, .. }
+            if args.len() == 1
+                && matches!(
+                    op.as_str(),
+                    "avx.broadcast_ss" | "avx.broadcast_sd" | "sse.broadcast_ss"
+                )
+                && is_const_zero(&args[0])
+    )
+}
+
+/// Операция сложения с нулевым элементом: `vaddps`/`vaddpd` (и `sse.*`
+/// через тот же `vec_mnemonic`). Ноль на Sandy Bridge — `+0.0`; `vaddps
+/// dst, zero_reg, X` побитово совпадает с `acc=+0; acc = acc + X`, в отличие
+/// от замены на `X` (ломает знак нуля).
+fn is_zero_add_op(op: &str) -> bool {
+    matches!(op.split('.').nth(1).unwrap_or(""), "add_ps" | "add_pd")
+}
+
+/// Упоминает ли оператор имя переменной (для проверки первого использования
+/// отложенного нулевого аккумулятора).
+fn stmt_mentions_name(st: &Stmt, name: &str) -> bool {
+    match st {
+        Stmt::Let { value, .. } => expr_mentions(value, name),
+        Stmt::Set { name: n, value, .. } => n == name || expr_mentions(value, name),
+        Stmt::Ret { value, .. } => value.as_ref().is_some_and(|v| expr_mentions(v, name)),
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_mentions(cond, name)
+                || then_body.iter().any(|s| stmt_mentions_name(s, name))
+                || else_body
+                    .as_ref()
+                    .is_some_and(|b| b.iter().any(|s| stmt_mentions_name(s, name)))
+        }
+        Stmt::While { cond, body, .. } => {
+            expr_mentions(cond, name) || body.iter().any(|s| stmt_mentions_name(s, name))
+        }
+        Stmt::Expr(e) => expr_mentions(e, name),
+    }
+}
+
+/// План O4 для тела `while`: переменные-векторы, объявленные нулевым
+/// broadcast'ом (топ-уровень тела), чьё ПЕРВОЕ использование — ровно
+/// `(set v (add v X))` без упоминания v в X. Возвращает тип (один на все) и
+/// имена. Если типы разные — оптимизация не применяется.
+fn zero_add_arms(body: &[Stmt]) -> Option<(Ty, Vec<String>)> {
+    let mut active: Vec<(String, Ty)> = Vec::new();
+    let mut armed: Vec<(String, Ty)> = Vec::new();
+    for st in body {
+        let mut i = 0;
+        while i < active.len() {
+            let (name, ty) = active[i].clone();
+            if stmt_mentions_name(st, &name) {
+                let ok = match st {
+                    Stmt::Set { name: n, value, .. } if n == &name => match value {
+                        Expr::Call { op, args, .. } if args.len() == 2 && is_zero_add_op(op) => {
+                            matches!(&args[0], Expr::Ident { name: an, .. } if an == &name)
+                                && !expr_mentions(&args[1], &name)
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if ok {
+                    armed.push((name, ty));
+                }
+                active.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        if let Stmt::Let {
+            name, ty, value, ..
+        } = st
+        {
+            if is_vec_zero_init(*ty, value) {
+                active.push((name.clone(), *ty));
+            }
+        }
+    }
+    if armed.is_empty() {
+        return None;
+    }
+    let ty = armed[0].1;
+    if armed.iter().any(|(_, t)| *t != ty) {
+        return None;
+    }
+    Some((ty, armed.into_iter().map(|(n, _)| n).collect()))
+}
+
+/// Состояние O4 на время генерации тела `while` (этап 42).
+struct ZeroLoopState {
+    reg: usize,
+    ty: Ty,
+    armed: std::collections::BTreeSet<String>,
+    /// Имя -> (регистр, тип) для уже пропущенных `let ... = broadcast 0`.
+    pending: BTreeMap<String, (usize, Ty)>,
+}
+
 /// Целочисленные регистры аргументов (System V AMD64 ABI).
 const ARG_REGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 /// Векторные/плавающие регистры аргументов.
@@ -666,6 +776,9 @@ pub struct Codegen {
     promoted: BTreeMap<String, (usize, Ty)>,
     /// Локальные переменные, значение которых лежит в регистре, а не в слоте.
     pinned: BTreeMap<i32, (usize, Ty)>,
+    /// O4 (этап 42): нулевой вектор на время while-цикла и отложенные
+    /// инициализации аккумуляторов.
+    zero_loop: Option<ZeroLoopState>,
 }
 
 /// Настройки кодогенератора (флаг CLI `--bounds-check`).
@@ -719,6 +832,7 @@ pub fn generate_with(prog: &Program, cfg: CodegenConfig) -> Result<String, Vec<C
         vec_ty: [Ty::Void; VEC_POOL],
         promoted: BTreeMap::new(),
         pinned: BTreeMap::new(),
+        zero_loop: None,
     };
     let mut errs = Vec::new();
 
@@ -1972,6 +2086,95 @@ impl Codegen {
         }
     }
 
+    /// O4: если `name` — отложенный нулевой аккумулятор и `value` ровно
+    /// `(add name X)` (X без `name`), вернуть операцию и X, сняв ожидание.
+    /// При несовпадении (не должно случаться после `zero_add_arms`) вернуть
+    /// ноль в регистр аккумулятора и пропустить оптимизацию.
+    fn take_zero_pending_add(&mut self, name: &str, value: &Expr) -> Option<(String, Expr)> {
+        let has = self
+            .zero_loop
+            .as_ref()
+            .is_some_and(|z| z.pending.contains_key(name));
+        if !has {
+            return None;
+        }
+        let parsed = match value {
+            Expr::Call { op, args, .. }
+                if args.len() == 2
+                    && is_zero_add_op(op)
+                    && matches!(&args[0], Expr::Ident { name: an, .. } if an == name)
+                    && !expr_mentions(&args[1], name) =>
+            {
+                Some((op.clone(), args[1].clone()))
+            }
+            _ => None,
+        };
+        let zreg = {
+            let zl = self.zero_loop.as_mut().unwrap();
+            zl.pending.remove(name);
+            zl.reg
+        };
+        if parsed.is_none() {
+            let (off, ty) = self.slots[name];
+            if let Some((idx, _)) = self.pinned.get(&off).copied() {
+                let rd = self.rn(ty, idx);
+                let rz = self.rn(ty, zreg);
+                if rd != rz {
+                    self.ins(&format!("vmovaps {rd}, {rz}"));
+                }
+            }
+            return None;
+        }
+        parsed
+    }
+
+    /// O4: эмитит `vaddps/pd acc, zero_reg, X` для отложенного аккумулятора.
+    fn emit_zero_pending_add(
+        &mut self,
+        name: &str,
+        op: &str,
+        rhs: &Expr,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        let (off, ty) = self.slots[name];
+        let promoted_hit = self.promoted.contains_key(name);
+        let idx = if let Some((pidx, _)) = self.promoted.get(name).copied() {
+            pidx
+        } else if let Some((i, _)) = self.pinned.get(&off).copied() {
+            i
+        } else {
+            self.stmt_alloc(ty, span)?
+        };
+        let mnem = vec_mnemonic(op, ty).unwrap_or("vaddps");
+        let rd = self.rn(ty, idx);
+        let zreg = self
+            .zero_loop
+            .as_ref()
+            .map(|z| z.reg)
+            .expect("zero_loop исчез во время эмиссии");
+        let rz = self.rn(ty, zreg);
+        let rhs_ident_reg = match rhs {
+            Expr::Ident { name: rname, .. } => self.reg_of_var(rname, ty),
+            _ => None,
+        };
+        if let Some(i) = rhs_ident_reg {
+            let rs = self.rn(ty, i);
+            self.ins(&format!("{mnem} {rd}, {rz}, {rs}"));
+        } else if let Some(m) = self.mem_of(rhs) {
+            self.ins(&format!("{mnem} {rd}, {rz}, {m}"));
+        } else {
+            let t = self.alloc_or(ty, rhs.span())?;
+            self.eval(rhs, t, ty)?;
+            let rt = self.rn(ty, t);
+            self.ins(&format!("{mnem} {rd}, {rz}, {rt}"));
+            self.free(ty, t);
+        }
+        if !promoted_hit {
+            self.pinned.insert(off, (idx, ty));
+        }
+        Ok(())
+    }
+
     fn gen_stmt(&mut self, s: &Stmt) -> Result<bool, CodegenError> {
         match s {
             Stmt::Let { name, value, .. } => {
@@ -1984,12 +2187,31 @@ impl Codegen {
                     Some((i, _)) => i,
                     None => self.stmt_alloc(ty, s.span())?,
                 };
-                self.eval(value, idx, ty)?;
+                // O4: нулевой аккумулятор цикла не инициализируем `vxorps`'ом
+                // на каждой итерации — первый `(set v (add v X))` возьмёт
+                // нулевой регистр цикла как левый операнд (см. zero_add_arms).
+                let deferred_zero = self
+                    .zero_loop
+                    .as_ref()
+                    .is_some_and(|z| z.armed.contains(name));
+                if deferred_zero {
+                    if let Some(z) = self.zero_loop.as_mut() {
+                        z.pending.insert(name.clone(), (idx, ty));
+                    }
+                } else {
+                    self.eval(value, idx, ty)?;
+                }
                 self.pinned.insert(off, (idx, ty));
                 Ok(false)
             }
             Stmt::Set { name, value, .. } => {
                 self.comment(&format!("(set {name} ...)"));
+                // O4: (set acc (add acc X)) для отложенного нулевого
+                // аккумулятора — одна инструкция `vaddps acc, zero, X`.
+                if let Some((op_str, rhs)) = self.take_zero_pending_add(name, value) {
+                    self.emit_zero_pending_add(name, &op_str, &rhs, s.span())?;
+                    return Ok(false);
+                }
                 // Если выражение читает саму переменную, вычислять в её же
                 // регистр нельзя: первый операнд затрёт старое значение,
                 // которое понадобится правому. Считаем в темп и переносим.
@@ -2140,7 +2362,30 @@ impl Codegen {
                 let cond_lbl = self.new_label("while_cond");
                 let end_lbl = self.new_label("while_end");
                 self.comment("(while ...)");
+                let zero_plan = zero_add_arms(body);
                 let promoted = self.begin_loop_promotion(body);
+                // O4: один нулевой вектор на цикл, если в теле есть
+                // объявленные нулевым broadcast'ом аккумуляторы, чья первая
+                // операция — `(set acc (add acc X))`. Регистр берём только
+                // при запасе пула, чтобы не спровоцировать спиллы.
+                let mut zero_state: Option<ZeroLoopState> = None;
+                if let Some((zty, armed)) = zero_plan {
+                    if self.vec_next + 3 < VEC_POOL {
+                        if let Some(z) = self.alloc(zty) {
+                            let zr = self.rn(zty, z);
+                            let mnem = if zty == Ty::Vec4d { "vxorpd" } else { "vxorps" };
+                            self.comment("(нулевой вектор цикла — один vxor на цикл)");
+                            self.ins(&format!("{mnem} {zr}, {zr}, {zr}"));
+                            zero_state = Some(ZeroLoopState {
+                                reg: z,
+                                ty: zty,
+                                armed: armed.into_iter().collect(),
+                                pending: BTreeMap::new(),
+                            });
+                        }
+                    }
+                }
+                let saved_zero = std::mem::replace(&mut self.zero_loop, zero_state);
                 // Вращение цикла: условие проверяется внизу, тело
                 // выполняется без лишнего безусловного перехода.
                 let body_lbl = self.new_label("while_body");
@@ -2159,6 +2404,17 @@ impl Codegen {
                 self.label(&cond_lbl);
                 self.gen_cond(cond, &body_lbl, true)?;
                 self.label(&end_lbl);
+                // Регистр нулевого вектора освобождаем до выхода из промоции
+                // (он выделен после промотированных регистров — вершина пула).
+                let cur_zero = self.zero_loop.take();
+                debug_assert!(
+                    cur_zero.as_ref().is_none_or(|z| z.pending.is_empty()),
+                    "отложенная нулевая инициализация не была использована"
+                );
+                if let Some(zs) = cur_zero {
+                    self.free(zs.ty, zs.reg);
+                }
+                self.zero_loop = saved_zero;
                 self.end_loop_promotion(promoted);
                 Ok(matches!(cond, Expr::Int { value, .. } if *value != 0))
             }
@@ -2766,9 +3022,29 @@ impl Codegen {
             }
             "f32.to_f64" => {
                 self.comment("(f32.to_f64)");
+                let rd = self.rn(Ty::F64, dst);
+                // `(f32.to_f64 (sse.extract_f32_0 v))`: младший f32 уже лежит
+                // в xmm-регистре v, отдельная копия не нужна — конвертируем
+                // прямо из него (как делает gcc).
+                if let Expr::Call {
+                    op: inner_op,
+                    args: inner_args,
+                    ..
+                } = &args[0]
+                {
+                    if inner_op == "sse.extract_f32_0" && inner_args.len() == 1 {
+                        if let Expr::Ident { name, .. } = &inner_args[0] {
+                            if let Some(idx) = self.reg_of_var(name, Ty::Vec4f) {
+                                let rs = self.rn(Ty::Vec4f, idx);
+                                self.ins(&format!("vcvtss2sd {rd}, {rd}, {rs}"));
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
                 let t = self.alloc_or(Ty::F32, span)?;
                 self.eval(&args[0], t, Ty::F32)?;
-                let (rs, rd) = (self.rn(Ty::F32, t), self.rn(Ty::F64, dst));
+                let rs = self.rn(Ty::F32, t);
                 self.ins(&format!("vcvtss2sd {rd}, {rd}, {rs}"));
                 self.free(Ty::F32, t);
                 Ok(())
@@ -2961,6 +3237,17 @@ impl Codegen {
             // Старшая половина ymm -> xmm: vextractf128 (AVX 1.0).
             "avx.extract_f128_hi" => {
                 self.comment("(avx.extract_f128_hi)");
+                // Переменная уже в регистре — извлекаем напрямую, без
+                // 256-битной копии `vmovaps ymm_tmp, ymm_src` перед
+                // vextractf128 (она шла через один порт и не устранялась).
+                if let Expr::Ident { name, .. } = &args[0] {
+                    if let Some(idx) = self.reg_of_var(name, Ty::Vec8f) {
+                        let rs = self.rn(Ty::Vec8f, idx);
+                        let rd = self.rn(ty, dst);
+                        self.ins(&format!("vextractf128 {rd}, {rs}, 1"));
+                        return Ok(());
+                    }
+                }
                 let s = self.alloc_or(Ty::Vec8f, span)?;
                 self.eval(&args[0], s, Ty::Vec8f)?;
                 let (rs, rd) = (format!("ymm{s}"), self.rn(ty, dst));
@@ -2969,11 +3256,20 @@ impl Codegen {
                 Ok(())
             }
             // Младшая половина ymm — тот же физический регистр: копия нужна,
-            // только если регистр результата другой.
+            // только если регистр результата другой, и достаточно 128-битной
+            // (256-битный vmovaps на Sandy Bridge дорог и не устраняется).
             "avx.cast_f128_lo" => {
-                // Младшая половина ymmN — это тот же регистр xmmN: считается
-                // прямо в приёмник, без перемещений.
                 self.comment("(avx.cast_f128_lo)");
+                if let Expr::Ident { name, .. } = &args[0] {
+                    if let Some(idx) = self.reg_of_var(name, Ty::Vec8f) {
+                        let rs = self.rn(Ty::Vec4f, idx);
+                        let rd = self.rn(ty, dst);
+                        if rd != rs {
+                            self.ins(&format!("vmovaps {rd}, {rs}"));
+                        }
+                        return Ok(());
+                    }
+                }
                 self.eval(&args[0], dst, Ty::Vec8f)?;
                 Ok(())
             }
@@ -3667,9 +3963,33 @@ impl Codegen {
             Expr::Ident { name, .. } => self.reg_of_var(name, ty),
             _ => None,
         };
+
+        // Память разрешена только последним операндом VEX. Для коммутативной
+        // операции, если слева загрузка, а справа регистр/выражение, меняем
+        // порядок: rhs -> src1, lhs -> [mem]. Иначе `vmovups temp,[...]`
+        // + `vmulps dst, src1, temp` превращается в одну инструкцию.
+        if lhs_promoted.is_none() && vec_commutative(op) {
+            if let Some(m) = self.mem_of(lhs) {
+                let rd = self.rn(ty, dst);
+                if let Expr::Ident { name, .. } = rhs {
+                    if let Some(i) = self.reg_of_var(name, ty) {
+                        let rs = self.rn(ty, i);
+                        self.ins(&format!("{mnem} {rd}, {rs}, {m}{imm}"));
+                        return Ok(());
+                    }
+                }
+                self.eval(rhs, dst, ty)?;
+                self.ins(&format!("{mnem} {rd}, {rd}, {m}{imm}"));
+                return Ok(());
+            }
+        }
+
         let rd = self.rn(ty, dst);
         let s1 = match lhs_promoted {
-            Some(i) => self.rn(ty, i),
+            Some(i) => {
+                let r = self.rn(ty, i);
+                r
+            }
             None => {
                 self.eval(lhs, dst, ty)?;
                 rd.clone()
@@ -4320,21 +4640,11 @@ impl Codegen {
         if cls_of(pty) != Cls::Int {
             return None;
         }
-        let suffix = match &args[1] {
-            Expr::Int { value: 0, .. } => String::new(),
-            Expr::Int { value, .. } => {
-                if *value < 0 {
-                    format!("{value}")
-                } else {
-                    format!("+{value}")
-                }
-            }
-            Expr::Ident { name, .. } => match self.promoted.get(name).copied() {
-                Some((iidx, ity)) if cls_of(ity) == Cls::Int => format!("+{}", INT_POOL[iidx]),
-                _ => return None,
-            },
-            _ => return None,
-        };
+        // Смещение сворачивается в base+index*scale+disp тем же `simple_off`,
+        // что и при обычной загрузке: в векторных циклах это
+        // `(i64.mul __vec_iv_i K)` — без этого загрузка в vmul/vadd не
+        // складывалась и эмитился отдельный vmovups.
+        let suffix = self.simple_off(&args[1])?;
         Some(format!("[{}{suffix}]", INT_POOL[pidx]))
     }
 

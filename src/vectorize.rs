@@ -637,6 +637,15 @@ impl VecFn {
             ),
             span,
         });
+        // При константном N границу `N - step` считаем на компиляции:
+        // иначе codegen эмитит `mov r10, N; sub r10, step` на каждой итерации
+        // (4 инструкции в условии вместо cmp/jcc). Для переменного N и при
+        // переполнении (N < i64::MIN + step — внешний guard тогда ложен)
+        // остаётся прежнее выражение.
+        let bound = match int_const(n_expr).and_then(|n| n.checked_sub(step)) {
+            Some(b) => int_lit(b, span),
+            None => call("i64.sub", vec![n_expr.clone(), int_lit(step, span)], span),
+        };
         stmts.push(Stmt::If {
             cond: call(
                 "i64.ge",
@@ -651,14 +660,7 @@ impl VecFn {
                     span,
                 },
                 Stmt::While {
-                    cond: call(
-                        "i64.ge",
-                        vec![
-                            call("i64.sub", vec![n_expr.clone(), int_lit(step, span)], span),
-                            ident(&vid, span),
-                        ],
-                        span,
-                    ),
+                    cond: call("i64.le", vec![ident(&vid, span), bound], span),
                     body: vec_body,
                     span,
                 },
