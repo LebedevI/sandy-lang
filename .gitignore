@@ -36,3 +36,6 @@
 /bench/vs_c/b1_order
 /bench/vs_c/results.json
 /bench/vs_c/bench_log.txt
+/bench/vs_c/*_c_O2_sb
+/bench/vs_c/REPORT.md
+__pycache__/

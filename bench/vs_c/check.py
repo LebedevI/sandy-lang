@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Регрессионный гейт стенда vs_c: кодоген не должен стать хуже.
+"""Регрессионный гейт стенда vs_c: кодоген не должен стать хуже (этап 41).
 
-Сравнивает инструкции и такты с эталоном baseline.json:
+Сравнивает инструкции и такты всех 7 бенчмарков с эталоном baseline.json:
   * инструкции выросли больше чем на 3 %  -> провал;
   * такты выросли больше чем на 5 %       -> провал.
 
@@ -13,58 +13,98 @@
 нескольких событий сразу счётчики мультиплексируются (406 млн вместо 1.2 млрд
 инструкций на том же бинарнике).
 
-    python3 check.py                 # проверить против baseline.json
+    python3 check.py                   # проверить против baseline.json
     python3 check.py --write-baseline  # зафиксировать текущие цифры как эталон
+
+Без доступного perf гейт не может работать: код 2 с понятным сообщением
+(в run_all.py гейт тогда пропускается с предупреждением).
 """
+from __future__ import annotations
+
+import argparse
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-CORE = "2"
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import spec  # noqa: E402
+
 REPEAT = 5
 MAX_INSTR_GROWTH = 1.03
 MAX_CYCLES_GROWTH = 1.05
-BENCH = ["b1_int", "b2_dot", "b3_collatz"]
 
 
-def perf(exe: str, event: str) -> int:
-    cmd = ["perf", "stat", "-e", event, "taskset", "-c", CORE, "./" + exe]
+def perf(exe: str, event: str, core: str) -> int:
+    cmd = ["perf", "stat", "-e", event, "taskset", "-c", core, "./" + exe]
     vals = []
     for _ in range(REPEAT):
         p = subprocess.run(cmd, capture_output=True, text=True, cwd=HERE)
-        m = re.search(r"([\d\u202f\u00a0 ]+)\s+" + event, p.stderr)
+        if p.returncode != 0:
+            sys.exit(f"check: perf {event} для {exe} завершился с кодом {p.returncode}:\n{p.stderr}")
+        m = re.search(r"([\d\u202f\u00a0 ]+)\s+" + re.escape(event), p.stderr)
         if not m:
-            sys.exit(f"perf не вернул {event} для {exe}:\n{p.stderr}")
-        vals.append(int(m.group(1).replace("\u202f", "").replace("\u00a0", "").replace(" ", "")))
+            sys.exit(f"check: perf не вернул {event} для {exe}:\n{p.stderr}")
+        vals.append(
+            int(m.group(1).replace("\u202f", "").replace("\u00a0", "").replace(" ", ""))
+        )
     return min(vals)
 
 
-def measure() -> dict:
+def perf_works(core: str) -> bool:
+    try:
+        p = subprocess.run(
+            ["perf", "stat", "-e", "instructions", "taskset", "-c", core, "/bin/true"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return p.returncode == 0 and "instructions" in p.stderr
+
+
+def measure(core: str) -> dict:
     out = {}
-    for b in BENCH:
-        exe = b + "_sandy"
-        if not os.path.exists(os.path.join(HERE, exe)):
-            sys.exit(f"нет {exe}: сначала ./build.sh")
-        out[b] = {"instr": perf(exe, "instructions"), "cycles": perf(exe, "cycles")}
+    for b in spec.BENCHES:
+        exe = spec.exe_name(b, "sandy")
+        if not (HERE / exe).exists():
+            sys.exit(f"check: нет {exe}: сначала ./build.sh")
+        out[b] = {"instr": perf(exe, "instructions", core), "cycles": perf(exe, "cycles", core)}
         print(f"{b:12s} инструкции {out[b]['instr']:>13,} такты {out[b]['cycles']:>13,}")
     return out
 
 
-def main() -> int:
-    cur = measure()
-    base_path = os.path.join(HERE, "baseline.json")
-    if "--write-baseline" in sys.argv:
-        with open(base_path, "w") as f:
-            json.dump(cur, f, indent=1)
+def main(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(description="Регрессионный гейт bench/vs_c")
+    p.add_argument("--core", default="2", help="ядро для taskset (по умолчанию 2)")
+    p.add_argument("--write-baseline", action="store_true", help="записать baseline.json")
+    args = p.parse_args(argv)
+
+    if not perf_works(args.core):
+        print(
+            "check: perf stat недоступен (или taskset не работает) — гейт по "
+            "инструкциям/тактам невозможен; используйте run_bench.py --no-perf",
+            file=sys.stderr,
+        )
+        return 2
+
+    cur = measure(args.core)
+    base_path = HERE / "baseline.json"
+    if args.write_baseline:
+        base_path.write_text(json.dumps(cur, indent=1) + "\n", encoding="utf-8")
         print(f"эталон записан: {base_path}")
         return 0
-    with open(base_path) as f:
-        base = json.load(f)
+
+    base = json.loads(base_path.read_text(encoding="utf-8"))
     bad = []
-    for b in BENCH:
+    for b in spec.BENCHES:
+        if b not in base:
+            print(f"check: в baseline.json нет {b}; перезапишите --write-baseline")
+            return 2
         for key, limit in (("instr", MAX_INSTR_GROWTH), ("cycles", MAX_CYCLES_GROWTH)):
             was, now = base[b][key], cur[b][key]
             rel = now / was
@@ -82,4 +122,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
