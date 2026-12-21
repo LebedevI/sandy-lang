@@ -1,4 +1,4 @@
-# Аудит этапа 43, пункты 1–2: зависимость, alias analysis и доказательства безопасности автовекторизации
+# Аудит этапа 43 (пункты 1–4): зависимость, alias analysis, семантика, differential testing и диагностика автовекторизации
 
 Дата: 21.12.2026. Объект: `src/vectorize.rs` (1846 строк после правки;
 база — `1949ccb`). Окружение: Intel Xeon E3-1270 (Sandy Bridge, AVX 1.0),
@@ -256,3 +256,22 @@ b5 0.668×, b6 0.601×, b7 0.846× к baseline этапа 42), выводы со
 * Проверка: `cargo test --test e2e_stage43_diag` — 2 passed; на worktree
   `3f0f163` — 2 failed; SPEC §9.1/§9.3/§10.1; примеры
   `docs/repro/stage43/diag_*.sl`.
+
+## 8. Пункт 5 и закрытие этапа
+
+* Ограничение «новые преобразования только после закрытия ошибок» соблюдено:
+  реестр `OptimizationReason::ALL` содержит 12 причин, из них применённых
+  ровно 3 (`applied_elementwise`, `applied_masked`, `applied_reduction` для
+  `f64`/`f32`); новые причины этапа 43 — только отказы
+  (`conditional_load`, `not_implemented_integer_elementwise`,
+  `not_implemented_float_to_int`). Инвариант закреплён тестом
+  `tests/e2e_stage43_diag.rs::point5_no_new_vectorization_kinds`.
+* Новых типов/операций/кодогена в этапе 43 нет: `.asm` всех `examples/`,
+  `projects/` и `bench/vs_c/b1–b7` на `d9810b1` побайтово совпал с `3f0f163`;
+  целочисленные циклы и float→int остаются скалярными и диагностируются как
+  `not_implemented_*`.
+* Закрытие (HEAD `8e7f8a5`): `scripts/ci.sh` — `CI OK` (354 теста, 55 suites,
+  40/40 сборок, ELF/ISA 0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`);
+  `audit_concurrency` 130/130; `run_all.py` 226.1 с, `check.py` — 7/7
+  бенчмарков в допуске, инструкции 1.000×, такты 1.004–1.024× к baseline;
+  GitHub Actions run 50866231635 — success.
