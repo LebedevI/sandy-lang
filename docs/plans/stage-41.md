@@ -1,6 +1,8 @@
 # Этап 41. Единая benchmark-инфраструктура
 
-Статус: **запланирован** (21.12.2026).  
+Статус: **завершён** (21.12.2026; пункты 1–4 порядка выполнения закрыты:
+переносимый `bench/vs_c` с 7 × 6 вариантами и метриками, `run_all.py`, новый
+`baseline.json`, `REPORT.md`, тесты, приёмка и документы). Закрыт A36-10.  
 Основание: [`ROADMAP.md`](ROADMAP.md), этап 41; реестр —
 [`docs/audit-stage-36.md`](../audit-stage-36.md) (A36-10).
 
@@ -20,8 +22,8 @@ SandyLang и gcc (`-O2 -march=sandybridge` и `-O3 -march=sandybridge` при
 
 * HEAD — `b4d48db` (отправлен в origin/master), дерево чисто.
 * `bench/vs_c/` (5 320 байт без артефактов; 232 строки Python + bash):
-  - `build.sh` (19 строк): **жёстко зашит `/home/felixtt/sandy-lang/...`**
-    (A36-10), собирает 7 бенчмарков × 5 вариантов: `sandy` (для `b6_dot_f64`
+  - `build.sh` (19 строк): **жёстко зашит абсолютный путь к домашнему каталогу
+    автора** (A36-10), собирает 7 бенчмарков × 5 вариантов: `sandy` (для `b6_dot_f64`
     с `--vec-reduce`), `sandy_novec` (`--no-vec`), `c_O2` (`gcc -O2`, для
     `b2_dot` с `-mavx`), `c_O3` (`gcc -O3 -march=sandybridge`), `c_novec`
     (`gcc -O2 [-mavx] -fno-tree-vectorize`). Варианта
@@ -155,14 +157,38 @@ SandyLang и gcc (`-O2 -march=sandybridge` и `-O3 -march=sandybridge` при
 
 ## Порядок выполнения
 
-1. `spec.py`, `build.py`/`build.sh`, `run_bench.py`, `check.py`, `run_all.py`,
+1. ✅ `spec.py`, `build.py`/`build.sh`, `run_bench.py`, `check.py`, `run_all.py`,
    пересъём `baseline.json`; прогнать `run_all.py` на этой машине.
-2. `RESULTS.md` (таблица фактического прогона), README/`docs/ci.md`,
-   `docs/audit-stage-36.md` (A36-10).
-3. `tests/e2e_stage41.rs`; `cargo fmt && cargo test`.
-4. Приёмка: повторный `run_all.py` (стабильность вывода, гейт), проверка
+   **Выполнено (21.12.2026):** `spec.py` — 7 бенчмарков × 6 вариантов
+   (`c_O2_sb` = `gcc -O2 -march=sandybridge`, b6 `--vec-reduce`, b2 `-mavx`);
+   `build.sh` → `build.py` (относительные пути, `$SANDYC`, подмножества);
+   `run_bench.py` — медиана/min/max/разброс по времени компиляции, времени
+   исполнения, размеру ELF, инструкциям, тактам, IPC и RSS (`VmHWM` после
+   `exec`), условия запуска (CPU, ядро, версии, sha256 `sandyc`, git),
+   проверка вывода всех вариантов, `results.json` + `REPORT.md`; `check.py`
+   по всем 7 бенчмаркам; `baseline.json` переснят по 7; `run_all.py`.
+2. ✅ `RESULTS.md` (таблица фактического прогона), README/`docs/ci.md`,
+   `docs/audit-stage-36.md` (A36-10). **Выполнено (21.12.2026):** полный
+   отчёт с условиями и таблицами добавлен в `docs/results.md`, методика и
+   сводка — в `bench/vs_c/RESULTS.md`, README и `docs/ci.md` обновлены,
+   A36-10 закрыт.
+3. ✅ `tests/e2e_stage41.rs`; `cargo fmt && cargo test`. **Выполнено
+   (21.12.2026):** 3 теста — контракт `spec.py` без абсолютных путей,
+   `baseline.json` (7) и `outputs_match`/отказ `check.py` с кодом 2 без perf,
+   сборка и замер `b1_int` на копии `bench/vs_c` во временном каталоге
+   (`sandy`, `c_O2`, `c_O2_sb`, `--no-perf`) с проверкой JSON и `REPORT.md`;
+   всего 329 тестов, 50 suites.
+4. ✅ Приёмка: повторный `run_all.py` (стабильность вывода, гейт), проверка
    переносимости на чистом клоне, обновить `docs/results.md`, ROADMAP,
    `docs/plans/README.md`, статус `stage-41.md`, коммит «Этап 41: ...».
+   **Выполнено (21.12.2026):** прогон с чистого дерева (`35095cd`) —
+   `run_all.py` **208.7 с**, все 7 × 6 бинарников дали одинаковый вывод
+   (b6 — в допуске 1e-12), `check.py` — все 7 бенчмарков в пределах допуска
+   (+3 %/+5 %); `baseline.json`: b1 1 200 273 269 / 400 757 049, b2
+   319 807 413 / 397 702 961, b3 799 861 796 / 711 753 540, b4
+   492 181 091 / 388 029 420, b5 443 523 797 / 340 547 112, b6
+   307 641 397 / 328 722 640, b7 640 152 821 / 395 786 510 (instr / cycles);
+   переносимый стенд проверен копией в `tests/e2e_stage41.rs`.
 
 ## Границы
 
