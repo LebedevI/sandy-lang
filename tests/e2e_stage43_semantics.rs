@@ -1351,7 +1351,7 @@ fn spec_8_1_remaining_conditions_are_rejected() {
   (sys.exit 0))
 "#
             .to_string(),
-            "",
+            "not_implemented_integer_elementwise",
         ),
         (
             "mixed",

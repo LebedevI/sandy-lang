@@ -2,8 +2,9 @@
 
 Статус: **в работе** (21.12.2026: пункты 1 «Проверка dependency/alias analysis
 и доказательств безопасности», 2 «Граничные итерации, хвосты, alignment,
-reductions, семантика» и 3 «Differential testing векторизованных и
-невекторизованных вариантов» закрыты; пункты 4–5 запланированы).  
+reductions, семантика», 3 «Differential testing векторизованных и
+невекторизованных вариантов» и 4 «Диагностика: небезопасно / не поддерживается
+/ не реализовано» закрыты; пункт 5 — ограничение этапа).  
 Основание: [`ROADMAP.md`](ROADMAP.md), этап 43; результаты — в
 [`docs/audit-stage-43.md`](../audit-stage-43.md) и
 [`docs/results.md`](../results.md); стенд — `bench/vs_c`.
@@ -179,12 +180,46 @@ guard `N >= i64::MIN + step` и хвост сохраняют число ите�
 
 ## Пункт 4. Диагностика: небезопасно / не поддерживается / не реализовано
 
-Запланирован: развести причины отказа по смыслу (небезопасное преобразование —
-`possible_alias`, `conditional_store`, `conditional_load`;
-неподдерживаемая форма/выражение — `unsupported_*`; ещё не реализованное —
-`apply`/новые коды) и добавить точный `span` операции/выражения внутри цикла
-(не только `span` самого `while`), не ломая стабильные коды и
-`--dump-spec`/схему v1 (или согласованно поднять версию схемы в SPEC).
+Закрыт 21.12.2026.
+
+* **Категории причин** (`OptimizationCategory` в `src/vectorize.rs`): в
+  JSON-записи `optimizations` добавлено поле `category` со стабильными
+  значениями `applied` / `unsafe` / `unsupported` / `not_implemented`.
+  Отображение: `applied_*` → `applied`; `possible_alias`, `conditional_store`,
+  `conditional_load`, `external_accumulator`, `float_reassociation_disabled` →
+  `unsafe`; `unsupported_loop_form`, `unsupported_expression` → `unsupported`;
+  `not_implemented_*` → `not_implemented`. Старые 10 кодов `reason` не
+  менялись.
+* **Новые коды «не реализовано»**:
+  * `not_implemented_integer_elementwise` — распознан целочисленный
+    элемент-wise цикл по массивам (`load.i64`/`store.i64` со стандартным
+    каркасом `i64.lt`/`i64.add i 1`), векторизация `i64` пока не реализована;
+    `span` — первая операция доступа к памяти;
+  * `not_implemented_float_to_int` — в float-цикле есть
+    `f64.to_i64`/`f32.to_i64`; `span` — сама конверсия.
+* **Точный `span`**: поле `span` заметки теперь указывает на конкретную
+  операцию/выражение внутри цикла (для `applied_*` — первая операция тела; для
+  отказа — виновный узел: store при `possible_alias`, store в ветви при
+  `conditional_store`, load в ветви при `conditional_load`, `set` внешней
+  переменной/редукции, условие/инициализация/инкремент при
+  `unsupported_loop_form`, выражение/оператор при `unsupported_expression`).
+  Позиция самого `while` сохранена в новом поле `loop_span`.
+* **Совместимость**: схема JSON-отчёта и `--dump-spec` остались версии 1
+  (`schema_version`/`spec_version` = 1): существующие поля и коды не менялись,
+  `span`/`loop_span`/`category` и `optimization_categories` добавлены
+  совместимо; в `--dump-spec` теперь 4 категории и 12 причин. Порядок ключей
+  заметки зафиксирован: `function`, `span`, `loop_span`, `pass`, `status`,
+  `reason`, `category`.
+* **Тесты** `tests/e2e_stage43_diag.rs` (2 теста, 577 строк): отображение всех
+  12 причин на категории и точные `span`/`loop_span` для 12 случаев (3
+  `applied_*`, 5 `unsafe`, 2 `unsupported`, 2 `not_implemented`), сырой JSON и
+  `--dump-spec` v1; на коммите `3f0f163` оба теста падают. Обновлены
+  `tests/e2e_stage35.rs` (`optimization_categories` = 4, причин 12) и
+  `tests/e2e_stage43_semantics.rs` (целочисленный цикл теперь даёт
+  `not_implemented_integer_elementwise`, а не пустой список).
+* SPEC §9.1/§9.3/§10.1; примеры — `docs/repro/stage43/diag_*.sl` и
+  `docs/repro/stage43/README.md`. Новых видов векторизации и изменений
+  кодогена/производительности нет (`check.py` в допуске).
 
 ## Пункт 5. Новые преобразования только после закрытия ошибок
 
@@ -208,5 +243,6 @@ guard `N >= i64::MIN + step` и хвост сохраняют число ите�
 редукции `0..step-1`, аддитивная единица `-0.0`, невыровненные базы,
 не-trap конверсии); новых видов векторизации и изменений производительности
 нет (`check.py` в допуске). Пункт 3 расширил `slgen` уровнем L6 и добавил в
-`sldiff` вариант `no-vec-reduce`, не меняя компилятор/кодоген; пункты 4–5 не
-входят.
+`sldiff` вариант `no-vec-reduce`, не меняя компилятор/кодоген. Пункт 4 меняет
+только диагностику (`OptimizationNote`, JSON-рендер, `--dump-spec`), не AST и
+не кодоген; пункт 5 не входит.

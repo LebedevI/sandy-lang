@@ -53,3 +53,27 @@ differential-стенда `sldiff` уровня L6 (пункт 3). Обычны�
 (`sldiff --seed 1 --count 30 --level 6` — `ok=30 fail=0`); проверка ловли
 подменённого компилятора и минимизации — тест
 `tests/e2e_stage43_diff.rs::sldiff_l6_detects_variant_mismatch_and_minimizes`.
+
+## Диагностика пункта 4 (точный span и категории)
+
+Заметка `optimizations` в `--diagnostics=json` теперь содержит `category`
+(`applied`/`unsafe`/`unsupported`/`not_implemented`), точный `span` операции
+внутри цикла и `loop_span` самого `while`. Стабильные коды `reason` не
+менялись, добавлены `not_implemented_integer_elementwise` и
+`not_implemented_float_to_int`; схема отчёта и `--dump-spec` остались версии 1
+(добавлены `loop_span`, `category`, `optimization_categories`).
+
+```bash
+cargo run -q --bin sandyc -- docs/repro/stage43/diag_alias_span.sl -S --diagnostics=json
+# reason=possible_alias, category=unsafe, span={line:5,column:5}, loop_span={line:4,column:3}
+
+cargo run -q --bin sandyc -- docs/repro/stage43/diag_integer_loop.sl -S --diagnostics=json
+# reason=not_implemented_integer_elementwise, category=not_implemented, span={line:6,column:5}
+
+cargo run -q --bin sandyc -- docs/repro/stage43/diag_float_to_int.sl -S --diagnostics=json
+# reason=not_implemented_float_to_int, category=not_implemented, span={line:7,column:19}
+```
+
+Проверка: `tests/e2e_stage43_diag.rs` (2 теста; на коммите `3f0f163` оба
+падают — нет `loop_span`/`category`/новых кодов); отображение всех 12 причин
+на 4 категории и точные позиции для 12 случаев — в нём же.

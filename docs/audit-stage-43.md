@@ -169,24 +169,24 @@ Linux 7.3.6-arch1-1, rustc/cargo 1.100.1, NASM 2.16.03, gcc 16.2.1;
   `checked_add/sub/mul`, `access_range` считает в `i128` и требует
   `0 <= start` и `end <= size`; иначе консервативный отказ.
 
-## 4. Остаточные риски (вне пунктов 1–2, для пунктов 3–4)
+## 4. Остаточные риски (вне пунктов 1–4)
 
 * `--vec-reduce` осознанно реассоциирует сложение: округление ненулевых сумм,
   а для смеси `+inf`/`-inf` или sNaN порядок может менять NaN/округление
   (в пределах IEEE-754); знак нуля, активный NaN и выбор маски теперь
   сохранены и покрыты тестами пункта 2. Точная битовая сверка редукции с
   эталоном возможна только без реассоциации.
-* Причины отказа пока не различают «небезопасно / не поддерживается / не
-  реализовано» и указывают `span` всего `while`, а не операции (пункт 4).
 * Differential `sldiff` L1–L6 (пункт 3) сравнивает шесть вариантов
   (`default`, `no-vec`, `no-inline`, `vec-reduce`, `no-vec-reduce`,
   `bounds-check`) на L6-программах с масками, редукциями, хвостами, алиасами
   и границами N; слагаемые редукций L6 выбираются точно представимыми,
   поэтому сравнение побитовое. Для произвольных float-сумм с реассоциацией
   общее правило допуска §13.3 семантическое — отдельного tolerance-компаратора
-  в `sldiff` нет. Причины отказа всё ещё не разделены на «небезопасно /
-  не поддерживается / не реализовано», и `span` указывает на весь `while`
-  (пункт 4).
+  в `sldiff` нет.
+* Целочисленная векторизация и векторные конверсии float→int не реализованы
+  намеренно (пункт 5 этапа 43); распознанные циклы получают коды
+  `not_implemented_integer_elementwise` / `not_implemented_float_to_int`
+  (пункт 4), а не тихо оптимизируются.
 
 ## 5. Проверка регрессий на старом и новом компиляторе
 
@@ -201,8 +201,10 @@ cargo test --test e2e_stage43        # 5 passed
 cargo test --test e2e_stage43_semantics
 # 4 failed: reduction_signed_zero, trapping_conversion, invariant_load,
 #           integer_conversions_and_affine_offsets; 5 passed
+# пункт 4: на 3f0f163 оба теста падают (нет loop_span/category/новых кодов)
+cargo test --test e2e_stage43_diag   # 2 failed на 3f0f163; 2 passed сейчас
 # новый компилятор
-cargo test (без DISPLAY, как в CI)   # 348 passed, 0 failed, 53 suites
+cargo test (без DISPLAY, как в CI)   # 352 passed + 1 skip = 353 теста, 55 suites
 python3 bench/vs_c/check.py --core 2 # все 7 бенчмарков в допуске, вывод совпал
 ```
 
@@ -226,3 +228,31 @@ b5 0.668×, b6 0.601×, b7 0.846× к baseline этапа 42), выводы со
 | Guard `N ≥ MIN + step`, хвост `0..lanes-1` / `0..step-1`, итоговое `i` | `e2e_stage31` (tails_and_edge_lengths, extreme_loop_bounds), `e2e_stage43_semantics` (granularity_tails…, extreme_bounds…) |
 | Редукции: знак нуля `INIT_ACC=±0.0`, NaN/±inf/±0, `reduce_add_*` | `e2e_stage43_semantics` (reduction_signed_zero…, special_values…), `e2e_stage32` (sum/dot, tails) |
 | Запрет под `--no-vec`/`--bounds-check`; зарезервированный `__vec_` | `e2e_stage31` (bounds_check_disables_vectorization, reserved_vec_prefix_rejected), `e2e_stage32` (reduce_requires_flag…), `e2e_stage35` |
+
+## 7. Пункт 4 — диагностика: категории, точный span, «не реализовано»
+
+* `OptimizationCategory` (`src/vectorize.rs`): `applied`, `unsafe`,
+  `unsupported`, `not_implemented`. Поле `category` добавлено в каждую JSON-
+  заметку; старые 10 кодов `reason` сохранены, добавлены
+  `not_implemented_integer_elementwise` и `not_implemented_float_to_int`.
+* `OptimizationNote` теперь хранит `span` (точная позиция операции/выражения
+  внутри цикла) и `loop_span` (позиция `while`); классификация отказа строится
+  на `Reject { reason, span }`, который возвращают проверки каркаса,
+  `validate_value`/`validate_mask`/`parse_ops` и алиас-анализ. Точные позиции
+  проверены для всех 12 причин в `tests/e2e_stage43_diag.rs` (2 теста; на
+  `3f0f163` падают оба).
+* `--dump-spec`: `spec_version` 1, добавленное поле
+  `optimization_categories` (4 значения) и 12 `optimization_reasons`;
+  JSON-отчёт `schema_version` 1 с additive полями `loop_span`/`category`.
+  Порядок ключей заметки: `function`, `span`, `loop_span`, `pass`, `status`,
+  `reason`, `category` (старые подстроки `"status":"...","reason":"..."` не
+  сломаны).
+* `--vec-reduce`-редирекция `float_reassociation_disabled` отнесена к
+  `unsafe` (меняет округление IEEE без явного флага); `external_accumulator`
+  тоже `unsafe`. Float→int конверсия (`f64.to_i64`/`f32.to_i64`) даёт
+  `not_implemented_float_to_int` со span самой конверсии; целочисленный
+  элемент-wise цикл — `not_implemented_integer_elementwise` со span первого
+  `load.i64`/`store.i64`.
+* Проверка: `cargo test --test e2e_stage43_diag` — 2 passed; на worktree
+  `3f0f163` — 2 failed; SPEC §9.1/§9.3/§10.1; примеры
+  `docs/repro/stage43/diag_*.sl`.

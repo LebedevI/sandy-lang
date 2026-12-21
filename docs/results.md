@@ -786,3 +786,35 @@
   `ROADMAP.md`, `README.md`; тесты `e2e_stage39` обновлены на L1–L6/CLI.
   Полный `cargo test` (без локального X11-теста, см. пункт 2) — 350 passed + 1
   skipped (351 тест), 0 failed, 54 suites.
+
+## Этап 43, пункт 4 — 21.12.2026 (диагностика: небезопасно / не поддерживается / не реализовано)
+
+* **Категории причин**: `OptimizationCategory::{Applied, Unsafe, Unsupported,
+  NotImplemented}` и поле `category` в каждой заметке `optimizations`:
+  `applied` (3 `applied_*`), `unsafe` (`possible_alias`, `conditional_store`,
+  `conditional_load`, `external_accumulator`, `float_reassociation_disabled`),
+  `unsupported` (`unsupported_loop_form`, `unsupported_expression`),
+  `not_implemented` (2 новых кода). Стабильные 10 кодов `reason` не менялись;
+  в `--dump-spec` добавлено `optimization_categories` (4) и два новых кода
+  (всего `optimization_reasons` = 12), `spec_version`/`schema_version` = 1.
+* **Точный span**: `OptimizationNote.span` теперь указывает на операцию или
+  выражение внутри цикла (первая операция тела для `applied_*`; виновный
+  store/load/`set`/условие/выражение/конверсия для отказа), позиция самого
+  `while` сохранена в `loop_span`. Проверены точные line/column для всех 12
+  причин (`tests/e2e_stage43_diag.rs`, 2 теста, 577 строк; на `3f0f163` оба
+  падают).
+* **Новые коды «не реализовано»**: `not_implemented_integer_elementwise`
+  (распознан целочисленный элемент-wise цикл `load.i64`/`store.i64`, векторная
+  `i64`-векторизация не реализована — раньше такой цикл молча оставался
+  скалярным) и `not_implemented_float_to_int` (`f64.to_i64`/`f32.to_i64` в
+  float-цикле). `tests/e2e_stage43_semantics.rs`: `nonfloat` теперь ожидает
+  `not_implemented_integer_elementwise`; `tests/e2e_stage35.rs`: dump-spec —
+  4 категории/12 причин.
+* **Совместимость**: порядок ключей заметки `function`, `span`, `loop_span`,
+  `pass`, `status`, `reason`, `category`; старые подстроки `status`→`reason`
+  сохранены, `--check`/`--no-vec`/`--bounds-check` по-прежнему дают пустой
+  массив. Примеры и команды — `docs/repro/stage43/diag_{alias_span,
+  integer_loop,float_to_int}.sl`, `docs/repro/stage43/README.md`.
+* **Проверки**: полный `cargo test` (без локального X11-теста) — 352 passed +
+  1 skipped = 353 теста, 0 failed, 55 suites; `scripts/ci.sh`/CI; `check.py` —
+  без регрессий; AST/кодоген не менялись.

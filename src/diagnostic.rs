@@ -220,12 +220,14 @@ pub fn render_report(
         .iter()
         .map(|note| {
             format!(
-                "{{\"function\":\"{}\",\"span\":{},\"pass\":\"{}\",\"status\":\"{}\",\"reason\":\"{}\"}}",
+                "{{\"function\":\"{}\",\"span\":{},\"loop_span\":{},\"pass\":\"{}\",\"status\":\"{}\",\"reason\":\"{}\",\"category\":\"{}\"}}",
                 escape_json(&note.function),
                 render_span(Some(note.span)),
+                render_span(Some(note.loop_span)),
                 note.pass,
                 note.status.as_str(),
-                note.reason.as_str()
+                note.reason.as_str(),
+                note.category().as_str()
             )
         })
         .collect::<Vec<_>>()

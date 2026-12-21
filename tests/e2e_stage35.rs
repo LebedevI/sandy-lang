@@ -484,7 +484,8 @@ fn dump_spec_is_complete_sorted_and_deterministic() {
         "sandybridge"
     );
     assert_eq!(json.get("diagnostic_codes").array().len(), 23);
-    assert_eq!(json.get("optimization_reasons").array().len(), 10);
+    assert_eq!(json.get("optimization_categories").array().len(), 4);
+    assert_eq!(json.get("optimization_reasons").array().len(), 12);
     assert_eq!(json.get("types").array().len(), 11);
 
     let operations = json.get("operations").array();

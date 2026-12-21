@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use crate::ast::Ty;
 use crate::diagnostic::{DiagnosticCode, escape_json};
 use crate::sema::BUILTIN_OPS;
-use crate::vectorize::OptimizationReason;
+use crate::vectorize::{OptimizationCategory, OptimizationReason};
 
 const TYPES: &[Ty] = &[
     Ty::Void,
@@ -68,6 +68,13 @@ pub fn dump() -> String {
             out.push(',');
         }
         write!(out, "\"{}\"", code.as_str()).expect("запись в String");
+    }
+    out.push_str("],\"optimization_categories\":[");
+    for (index, category) in OptimizationCategory::ALL.iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        write!(out, "\"{}\"", category.as_str()).expect("запись в String");
     }
     out.push_str("],\"optimization_reasons\":[");
     for (index, reason) in OptimizationReason::ALL.iter().enumerate() {

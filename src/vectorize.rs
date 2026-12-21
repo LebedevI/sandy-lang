@@ -139,6 +139,18 @@ enum BodyOp {
     },
 }
 
+impl BodyOp {
+    fn span(&self) -> Span {
+        match self {
+            BodyOp::LetTemp { span, .. }
+            | BodyOp::SetTemp { span, .. }
+            | BodyOp::Store { span, .. }
+            | BodyOp::Reduce { span, .. }
+            | BodyOp::IfMask { span, .. } => *span,
+        }
+    }
+}
+
 /// Конверсия в скалярный float-тип: имя операции -> тип результата.
 fn conv_result_ty(op: &str) -> Option<Ty> {
     Some(match op {
@@ -212,6 +224,35 @@ impl OptimizationStatus {
     }
 }
 
+/// Смысловая группа причины оптимизации (этап 43, пункт 4). Стабильные
+/// строковые коды причин не меняются; категория делает отчёт машинно
+/// читаемым без разбора `reason` по префиксам.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OptimizationCategory {
+    Applied,
+    Unsafe,
+    Unsupported,
+    NotImplemented,
+}
+
+impl OptimizationCategory {
+    pub const ALL: &'static [OptimizationCategory] = &[
+        OptimizationCategory::Applied,
+        OptimizationCategory::Unsafe,
+        OptimizationCategory::Unsupported,
+        OptimizationCategory::NotImplemented,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OptimizationCategory::Applied => "applied",
+            OptimizationCategory::Unsafe => "unsafe",
+            OptimizationCategory::Unsupported => "unsupported",
+            OptimizationCategory::NotImplemented => "not_implemented",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptimizationReason {
     AppliedElementwise,
@@ -224,6 +265,8 @@ pub enum OptimizationReason {
     ConditionalLoad,
     ExternalAccumulator,
     FloatReassociationDisabled,
+    NotImplementedIntegerElementwise,
+    NotImplementedFloatToInt,
 }
 
 impl OptimizationReason {
@@ -238,6 +281,8 @@ impl OptimizationReason {
         OptimizationReason::ConditionalLoad,
         OptimizationReason::ExternalAccumulator,
         OptimizationReason::FloatReassociationDisabled,
+        OptimizationReason::NotImplementedIntegerElementwise,
+        OptimizationReason::NotImplementedFloatToInt,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -252,17 +297,61 @@ impl OptimizationReason {
             OptimizationReason::ConditionalLoad => "conditional_load",
             OptimizationReason::ExternalAccumulator => "external_accumulator",
             OptimizationReason::FloatReassociationDisabled => "float_reassociation_disabled",
+            OptimizationReason::NotImplementedIntegerElementwise => {
+                "not_implemented_integer_elementwise"
+            }
+            OptimizationReason::NotImplementedFloatToInt => "not_implemented_float_to_int",
         }
+    }
+
+    pub fn category(self) -> OptimizationCategory {
+        match self {
+            OptimizationReason::AppliedElementwise
+            | OptimizationReason::AppliedMasked
+            | OptimizationReason::AppliedReduction => OptimizationCategory::Applied,
+            OptimizationReason::PossibleAlias
+            | OptimizationReason::ConditionalStore
+            | OptimizationReason::ConditionalLoad
+            | OptimizationReason::ExternalAccumulator
+            | OptimizationReason::FloatReassociationDisabled => OptimizationCategory::Unsafe,
+            OptimizationReason::UnsupportedLoopForm | OptimizationReason::UnsupportedExpression => {
+                OptimizationCategory::Unsupported
+            }
+            OptimizationReason::NotImplementedIntegerElementwise
+            | OptimizationReason::NotImplementedFloatToInt => OptimizationCategory::NotImplemented,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Reject {
+    reason: OptimizationReason,
+    span: Span,
+}
+
+impl Reject {
+    fn new(reason: OptimizationReason, span: Span) -> Self {
+        Self { reason, span }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct OptimizationNote {
     pub function: String,
+    /// Точная позиция операции/выражения внутри цикла (для применённого
+    /// преобразования — первая операция тела; для отказа — виновный узел).
     pub span: Span,
+    /// Позиция самого `while` (сохранена для совместимости и контекста).
+    pub loop_span: Span,
     pub pass: &'static str,
     pub status: OptimizationStatus,
     pub reason: OptimizationReason,
+}
+
+impl OptimizationNote {
+    pub fn category(&self) -> OptimizationCategory {
+        self.reason.category()
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -346,27 +435,29 @@ impl VecFn {
                     unreachable!()
                 };
                 match self.try_vectorize(&ind, &init, &cond, wbody, &scope, span) {
-                    Ok((stmts, names, reason)) => {
+                    Ok((stmts, names, reason, op_span)) => {
                         for n in names {
                             scope.insert(n, Ty::I64);
                         }
                         self.notes.push(OptimizationNote {
                             function: self.function.clone(),
-                            span,
+                            span: op_span,
+                            loop_span: span,
                             pass: "vectorize",
                             status: OptimizationStatus::Applied,
                             reason,
                         });
                         out.extend(stmts);
                     }
-                    Err((cond, wbody, reason)) => {
-                        if let Some(reason) = reason {
+                    Err((cond, wbody, reject)) => {
+                        if let Some(reject) = reject {
                             self.notes.push(OptimizationNote {
                                 function: self.function.clone(),
-                                span,
+                                span: reject.span,
+                                loop_span: span,
                                 pass: "vectorize",
                                 status: OptimizationStatus::Rejected,
-                                reason,
+                                reason: reject.reason,
                             });
                         }
                         let ext = extended_scope(&scope, &wbody);
@@ -426,7 +517,8 @@ impl VecFn {
     }
 
     /// Попытка векторизации одного while. В случае отказа возвращает
-    /// исходные cond/body для обычной рекурсии во вложенные тела.
+    /// исходные cond/body для обычной рекурсии во вложенные тела и точную
+    /// позицию виновного узла (причина + span).
     fn try_vectorize(
         &mut self,
         ind: &str,
@@ -435,14 +527,30 @@ impl VecFn {
         body: Vec<Stmt>,
         scope: &BTreeMap<String, Ty>,
         span: Span,
-    ) -> Result<
-        (Vec<Stmt>, Vec<String>, OptimizationReason),
-        (Expr, Vec<Stmt>, Option<OptimizationReason>),
-    > {
+    ) -> Result<(Vec<Stmt>, Vec<String>, OptimizationReason, Span), (Expr, Vec<Stmt>, Option<Reject>)>
+    {
         let mut mid = body;
         let orig_body = mid.clone();
         let candidate = first_mem_op(&mid).is_some() || has_float_reduction(&mid, scope);
-        let fail = |reason| (cond.clone(), orig_body.clone(), candidate.then_some(reason));
+        if !candidate {
+            if let Some(sp) = detect_int_elementwise_span(ind, init, cond, &mid, scope) {
+                return Err((
+                    cond.clone(),
+                    orig_body.clone(),
+                    Some(Reject::new(
+                        OptimizationReason::NotImplementedIntegerElementwise,
+                        sp,
+                    )),
+                ));
+            }
+        }
+        let fail = |reason, span| {
+            (
+                cond.clone(),
+                orig_body.clone(),
+                candidate.then_some(Reject::new(reason, span)),
+            )
+        };
         self.bcasts.clear();
 
         // (while (i64.lt i N) ...)
@@ -452,30 +560,39 @@ impl VecFn {
             ..
         } = cond
         else {
-            return Err(fail(OptimizationReason::UnsupportedLoopForm));
+            return Err(fail(OptimizationReason::UnsupportedLoopForm, cond.span()));
         };
         if c_op != "i64.lt" || c_args.len() != 2 {
-            return Err(fail(OptimizationReason::UnsupportedLoopForm));
+            return Err(fail(OptimizationReason::UnsupportedLoopForm, cond.span()));
         }
         let n_expr = match &c_args[0] {
             Expr::Ident { name, .. } if name == ind => &c_args[1],
-            _ => return Err(fail(OptimizationReason::UnsupportedLoopForm)),
+            _ => {
+                return Err(fail(
+                    OptimizationReason::UnsupportedLoopForm,
+                    c_args[0].span(),
+                ));
+            }
         };
-        if !is_i64_expr(n_expr, scope, ind) || !is_i64_expr(init, scope, ind) {
-            return Err(fail(OptimizationReason::UnsupportedLoopForm));
+        if !is_i64_expr(n_expr, scope, ind) {
+            return Err(fail(OptimizationReason::UnsupportedLoopForm, n_expr.span()));
+        }
+        if !is_i64_expr(init, scope, ind) {
+            return Err(fail(OptimizationReason::UnsupportedLoopForm, init.span()));
         }
 
         // Последний оператор — (set i (i64.add i 1)) (допускается `1 i`).
+        let last_span = mid.last().map(Stmt::span).unwrap_or(span);
         let Some(Stmt::Set {
             name: s_name,
             value: s_val,
-            ..
+            span: set_span,
         }) = mid.pop()
         else {
-            return Err(fail(OptimizationReason::UnsupportedLoopForm));
+            return Err(fail(OptimizationReason::UnsupportedLoopForm, last_span));
         };
         if s_name != ind {
-            return Err(fail(OptimizationReason::UnsupportedLoopForm));
+            return Err(fail(OptimizationReason::UnsupportedLoopForm, set_span));
         }
         let Expr::Call {
             op: i_op,
@@ -483,7 +600,7 @@ impl VecFn {
             ..
         } = &s_val
         else {
-            return Err(fail(OptimizationReason::UnsupportedLoopForm));
+            return Err(fail(OptimizationReason::UnsupportedLoopForm, s_val.span()));
         };
         let inc_ok = i_op == "i64.add"
             && i_args.len() == 2
@@ -493,84 +610,88 @@ impl VecFn {
                 _ => false,
             };
         if !inc_ok {
-            return Err(fail(OptimizationReason::UnsupportedLoopForm));
+            return Err(fail(OptimizationReason::UnsupportedLoopForm, s_val.span()));
         }
 
         // Тип элемента — по первой памятной операции в теле (любой глубины).
         let Some(elem) = first_mem_op(&mid) else {
-            return Err(fail(OptimizationReason::UnsupportedExpression));
+            let sp = float_reduction_span(&mid, scope)
+                .or_else(|| mid.first().map(Stmt::span))
+                .unwrap_or(span);
+            return Err(fail(OptimizationReason::UnsupportedExpression, sp));
         };
 
         let external_accs = find_acc_sets(&mid, scope, &elem, ind);
         if !self.opts.vec_reduce && !external_accs.is_empty() {
-            let reason = if has_float_reduction(&mid, scope) {
-                OptimizationReason::FloatReassociationDisabled
+            let (reason, sp) = if let Some(rsp) = float_reduction_span(&mid, scope) {
+                (OptimizationReason::FloatReassociationDisabled, rsp)
             } else {
-                OptimizationReason::ExternalAccumulator
+                (OptimizationReason::ExternalAccumulator, external_accs[0].1)
             };
-            return Err(fail(reason));
+            return Err(fail(reason, sp));
         }
-        if has_conditional_store(&mid) {
-            return Err(fail(OptimizationReason::ConditionalStore));
+        if let Some(sp) = has_conditional_store(&mid) {
+            return Err(fail(OptimizationReason::ConditionalStore, sp));
         }
         // Ветка `if` исполняется спекулятивно для всех ланок векторного шага:
         // загрузка внутри неё прочитала бы адреса ланок, для которых скалярный
         // код её не выполнял (возможен выход за границу буфера). Загрузки в
         // условии верхнего уровня `if` исполняются и скаляром, поэтому
         // допустимы; вложенные условия и тела ветвей — нет.
-        if has_conditional_load(&mid) {
-            return Err(fail(OptimizationReason::ConditionalLoad));
+        if let Some(sp) = has_conditional_load(&mid) {
+            return Err(fail(OptimizationReason::ConditionalLoad, sp));
         }
 
         // Редукция возможна только по внешнему f64/f32 аккумулятору и только
         // под --vec-reduce (перестановка сумм меняет округление float).
         let acc_candidate = if self.opts.vec_reduce {
-            external_accs.into_iter().next()
+            external_accs.into_iter().next().map(|(name, _)| name)
         } else {
             None
         };
 
         let mut parser = LoopParser::new(&elem, ind, scope, acc_candidate.as_deref());
-        let Some(ops) = parser.parse_ops(&mid, BranchPos::Top) else {
-            return Err(fail(OptimizationReason::UnsupportedExpression));
+        let ops = match parser.parse_ops(&mid, BranchPos::Top) {
+            Ok(ops) => ops,
+            Err(reject) => return Err(fail(reject.reason, reject.span)),
         };
 
         // Разные имена указателей недостаточны для доказательства независимости:
         // они могут содержать один адрес. Допустимы обращения к разным
         // allocation, к одному адресу с идентичным смещением и к доказуемо
         // непересекающимся диапазонам одного allocation.
-        for (base, coef, res) in &parser.loads {
-            for (store, (sc, sr)) in &parser.store_offsets {
+        for load in &parser.loads {
+            for store in parser.store_offsets.values() {
                 if !self.independent_access(
-                    base,
-                    *coef,
-                    res.as_ref(),
-                    store,
-                    *sc,
-                    sr.as_ref(),
+                    &load.base,
+                    load.coef,
+                    load.res.as_ref(),
+                    &store.base,
+                    store.coef,
+                    store.res.as_ref(),
                     init,
                     n_expr,
                     &elem,
                 ) {
-                    return Err(fail(OptimizationReason::PossibleAlias));
+                    return Err(fail(OptimizationReason::PossibleAlias, store.span));
                 }
             }
         }
-        let stores: Vec<_> = parser.store_offsets.iter().collect();
-        for (i, (a, (ac, ar))) in stores.iter().enumerate() {
-            for (b, (bc, br)) in stores.iter().skip(i + 1) {
+        let stores: Vec<_> = parser.store_offsets.values().collect();
+        for (i, a) in stores.iter().enumerate() {
+            for b in stores.iter().skip(i + 1) {
                 if !self.independent_access(
-                    a,
-                    *ac,
-                    ar.as_ref(),
-                    b,
-                    *bc,
-                    br.as_ref(),
+                    &a.base,
+                    a.coef,
+                    a.res.as_ref(),
+                    &b.base,
+                    b.coef,
+                    b.res.as_ref(),
                     init,
                     n_expr,
                     &elem,
                 ) {
-                    return Err(fail(OptimizationReason::PossibleAlias));
+                    return Err(fail(OptimizationReason::PossibleAlias, b.span));
                 }
             }
         }
@@ -578,7 +699,8 @@ impl VecFn {
         let has_store = ops.iter().any(|o| matches!(o, BodyOp::Store { .. }));
         let reduce_acc = parser.found_reduce.clone();
         if !has_store && reduce_acc.is_none() {
-            return Err(fail(OptimizationReason::UnsupportedExpression));
+            let sp = ops.first().map(BodyOp::span).unwrap_or(span);
+            return Err(fail(OptimizationReason::UnsupportedExpression, sp));
         }
         let applied_reason = if reduce_acc.is_some() {
             OptimizationReason::AppliedReduction
@@ -587,6 +709,7 @@ impl VecFn {
         } else {
             OptimizationReason::AppliedElementwise
         };
+        let applied_span = ops.first().map(BodyOp::span).unwrap_or(span);
 
         let n_accs = if reduce_acc.is_some() { REDUCE_ACCS } else { 1 };
         let step = elem.lanes * n_accs;
@@ -736,7 +859,7 @@ impl VecFn {
             body: orig_body,
             span,
         });
-        Ok((stmts, Vec::new(), applied_reason))
+        Ok((stmts, Vec::new(), applied_reason, applied_span))
     }
 
     fn independent_access(
@@ -1147,6 +1270,16 @@ enum BranchPos {
     Branch { depth: usize },
 }
 
+/// Описание обращения к памяти для алиас-проверки (с точной позицией
+/// операции загрузки/записи).
+#[derive(Clone)]
+struct Access {
+    base: String,
+    coef: i64,
+    res: Option<Expr>,
+    span: Span,
+}
+
 /// Парсер и валидатор тела одного цикла: собирает `BodyOp`, таблицу
 /// аффинных смещений, load/store для алиас-проверки и имя аккумулятора.
 struct LoopParser<'a> {
@@ -1156,8 +1289,8 @@ struct LoopParser<'a> {
     acc: Option<&'a str>,
     temps: BTreeSet<String>,
     aff: BTreeMap<String, (i64, Option<Expr>)>,
-    loads: Vec<(String, i64, Option<Expr>)>,
-    store_offsets: BTreeMap<String, (i64, Option<Expr>)>,
+    loads: Vec<Access>,
+    store_offsets: BTreeMap<String, Access>,
     found_reduce: Option<String>,
 }
 
@@ -1181,7 +1314,7 @@ impl<'a> LoopParser<'a> {
         }
     }
 
-    fn parse_ops(&mut self, stmts: &[Stmt], pos: BranchPos) -> Option<Vec<BodyOp>> {
+    fn parse_ops(&mut self, stmts: &[Stmt], pos: BranchPos) -> Result<Vec<BodyOp>, Reject> {
         let mut out = Vec::with_capacity(stmts.len());
         let mut modified: BTreeSet<String> = BTreeSet::new();
         for s in stmts {
@@ -1192,12 +1325,19 @@ impl<'a> LoopParser<'a> {
                     value,
                     span,
                 } if *ty == self.elem.scalar => {
-                    if Some(name.as_str()) == self.acc || !self.validate_value(value) {
-                        return None;
+                    if Some(name.as_str()) == self.acc {
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            *span,
+                        ));
                     }
+                    self.validate_value(value)?;
                     self.temps.insert(name.clone());
                     if pos != BranchPos::Top && !modified.insert(name.clone()) {
-                        return None;
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            *span,
+                        ));
                     }
                     out.push(BodyOp::LetTemp {
                         name: name.clone(),
@@ -1211,16 +1351,22 @@ impl<'a> LoopParser<'a> {
                     value,
                     ..
                 } if pos == BranchPos::Top => {
-                    let a = self.affine(value, &self.aff)?;
+                    let Some(a) = self.affine(value, &self.aff) else {
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            value.span(),
+                        ));
+                    };
                     self.aff.insert(name.clone(), a);
                 }
                 Stmt::Set { name, value, span } if self.temps.contains(name) => {
                     if pos != BranchPos::Top && !modified.insert(name.clone()) {
-                        return None;
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            *span,
+                        ));
                     }
-                    if !self.validate_value(value) {
-                        return None;
-                    }
+                    self.validate_value(value)?;
                     out.push(BodyOp::SetTemp {
                         name: name.clone(),
                         value: value.clone(),
@@ -1231,24 +1377,37 @@ impl<'a> LoopParser<'a> {
                     if self.found_reduce.is_some()
                         || matches!(pos, BranchPos::Branch { depth } if depth > 1)
                     {
-                        return None;
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            *span,
+                        ));
                     }
                     let Expr::Call { op, args, .. } = value else {
-                        return None;
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            value.span(),
+                        ));
                     };
                     let prefix = if self.elem.scalar == Ty::F64 {
                         "f64.add"
                     } else {
                         "f32.add"
                     };
-                    if *op != prefix
-                        || args.len() != 2
-                        || !matches!(&args[0], Expr::Ident { name: n, .. } if n == name)
-                        || expr_mentions(&args[1], name)
-                        || !self.validate_value(&args[1])
-                    {
-                        return None;
+                    if *op != prefix || args.len() != 2 {
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            value.span(),
+                        ));
                     }
+                    if !matches!(&args[0], Expr::Ident { name: n, .. } if n == name)
+                        || expr_mentions(&args[1], name)
+                    {
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            *span,
+                        ));
+                    }
+                    self.validate_value(&args[1])?;
                     self.found_reduce = Some(name.clone());
                     out.push(BodyOp::Reduce {
                         acc: name.clone(),
@@ -1259,7 +1418,12 @@ impl<'a> LoopParser<'a> {
                 Stmt::Set { name, value, .. }
                     if pos == BranchPos::Top && self.aff.contains_key(name) =>
                 {
-                    let a = self.affine(value, &self.aff)?;
+                    let Some(a) = self.affine(value, &self.aff) else {
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            value.span(),
+                        ));
+                    };
                     self.aff.insert(name.clone(), a);
                 }
                 Stmt::Expr(Expr::Call { op, args, span })
@@ -1268,22 +1432,44 @@ impl<'a> LoopParser<'a> {
                         && elem_for_mem_op(op).map(|x| x.scalar) == Some(self.elem.scalar) =>
                 {
                     if args.len() != 3 {
-                        return None;
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            *span,
+                        ));
                     }
                     let base = match &args[0] {
                         Expr::Ident { name, .. } if self.scope.get(name) == Some(&Ty::Ptr) => {
                             name.clone()
                         }
-                        _ => return None,
+                        _ => {
+                            return Err(Reject::new(
+                                OptimizationReason::UnsupportedExpression,
+                                args[0].span(),
+                            ));
+                        }
                     };
-                    let (coef, res) = self.affine(&args[1], &self.aff)?;
+                    let Some((coef, res)) = self.affine(&args[1], &self.aff) else {
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            args[1].span(),
+                        ));
+                    };
                     if coef != self.elem.size || self.store_offsets.contains_key(&base) {
-                        return None;
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            *span,
+                        ));
                     }
-                    if !self.validate_value(&args[2]) {
-                        return None;
-                    }
-                    self.store_offsets.insert(base, (coef, res.clone()));
+                    self.validate_value(&args[2])?;
+                    self.store_offsets.insert(
+                        base.clone(),
+                        Access {
+                            base,
+                            coef,
+                            res: res.clone(),
+                            span: *span,
+                        },
+                    );
                     out.push(BodyOp::Store {
                         base: args[0].clone(),
                         res,
@@ -1297,9 +1483,7 @@ impl<'a> LoopParser<'a> {
                     else_body,
                     span,
                 } => {
-                    if !self.validate_mask(cond) {
-                        return None;
-                    }
+                    self.validate_mask(cond)?;
                     let depth = match pos {
                         BranchPos::Top => 1,
                         BranchPos::Branch { depth } => depth + 1,
@@ -1316,10 +1500,20 @@ impl<'a> LoopParser<'a> {
                         .iter()
                         .filter(|o| matches!(o, BodyOp::Reduce { .. }))
                         .count();
-                    if else_ops.iter().any(|o| matches!(o, BodyOp::Reduce { .. }))
-                        || then_reduces > 1
-                    {
-                        return None;
+                    if let Some(op) = else_ops.iter().find(|o| matches!(o, BodyOp::Reduce { .. })) {
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            op.span(),
+                        ));
+                    }
+                    if then_reduces > 1 {
+                        let op = then_ops
+                            .iter()
+                            .filter(|o| matches!(o, BodyOp::Reduce { .. }))
+                            .nth(1)
+                            .map(BodyOp::span)
+                            .unwrap_or(*span);
+                        return Err(Reject::new(OptimizationReason::UnsupportedExpression, op));
                     }
                     // Условная редукция реализована только для ровно одного
                     // `Reduce` в then-ветви верхнего уровня `if` (маскированное
@@ -1332,7 +1526,20 @@ impl<'a> LoopParser<'a> {
                             || depth != 1
                             || !matches!(then_ops[0], BodyOp::Reduce { .. }))
                     {
-                        return None;
+                        let sp = if t_len != 1 {
+                            then_body.get(1).map(Stmt::span).unwrap_or(*span)
+                        } else if e_len != 0 {
+                            else_body
+                                .as_deref()
+                                .and_then(|b| b.first())
+                                .map(Stmt::span)
+                                .unwrap_or(*span)
+                        } else if depth != 1 {
+                            *span
+                        } else {
+                            then_ops.first().map(BodyOp::span).unwrap_or(*span)
+                        };
+                        return Err(Reject::new(OptimizationReason::UnsupportedExpression, sp));
                     }
                     out.push(BodyOp::IfMask {
                         cond: cond.clone(),
@@ -1341,41 +1548,74 @@ impl<'a> LoopParser<'a> {
                         span: *span,
                     });
                 }
-                _ => return None,
+                _ => {
+                    return Err(Reject::new(
+                        OptimizationReason::UnsupportedExpression,
+                        s.span(),
+                    ));
+                }
             }
         }
-        Some(out)
+        Ok(out)
     }
 
-    fn validate_value(&mut self, e: &Expr) -> bool {
+    fn validate_value(&mut self, e: &Expr) -> Result<(), Reject> {
+        let scalar = self.elem.scalar;
         match e {
-            Expr::Float { .. } => self.elem.scalar == Ty::F64,
-            Expr::Ident { name, .. } => {
-                Some(name.as_str()) != self.acc
-                    && (self.temps.contains(name)
-                        || self.scope.get(name) == Some(&self.elem.scalar))
-            }
-            Expr::Call { op, args, .. } => {
-                if vec_arith_op(op).is_some() {
-                    return args.len() == 2
-                        && self.validate_value(&args[0])
-                        && self.validate_value(&args[1]);
+            Expr::Float { .. } => {
+                if scalar == Ty::F64 {
+                    Ok(())
+                } else {
+                    Err(expr_fail(e, scalar))
                 }
-                if conv_result_ty(op) == Some(self.elem.scalar) {
-                    return args.len() == 1 && conv_arg_ok(op, &args[0], self.scope, self.ind);
+            }
+            Expr::Ident { name, .. } => {
+                if Some(name.as_str()) != self.acc
+                    && (self.temps.contains(name) || self.scope.get(name) == Some(&scalar))
+                {
+                    Ok(())
+                } else {
+                    Err(expr_fail(e, scalar))
+                }
+            }
+            Expr::Call { op, args, span } => {
+                if vec_arith_op(op).is_some() {
+                    if args.len() != 2 {
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            *span,
+                        ));
+                    }
+                    self.validate_value(&args[0])?;
+                    self.validate_value(&args[1])?;
+                    return Ok(());
+                }
+                if conv_result_ty(op) == Some(scalar) {
+                    if args.len() != 1 || !conv_arg_ok(op, &args[0], self.scope, self.ind) {
+                        return Err(expr_fail(e, scalar));
+                    }
+                    return Ok(());
                 }
                 if op.starts_with("load.")
-                    && elem_for_mem_op(op).map(|x| x.scalar) == Some(self.elem.scalar)
+                    && elem_for_mem_op(op).map(|x| x.scalar) == Some(scalar)
                     && args.len() == 2
                 {
                     let base = match &args[0] {
                         Expr::Ident { name, .. } if self.scope.get(name) == Some(&Ty::Ptr) => {
                             name.clone()
                         }
-                        _ => return false,
+                        _ => {
+                            return Err(Reject::new(
+                                OptimizationReason::UnsupportedExpression,
+                                args[0].span(),
+                            ));
+                        }
                     };
                     let Some((coef, res)) = self.affine(&args[1], &self.aff) else {
-                        return false;
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            args[1].span(),
+                        ));
                     };
                     let off_ok = match coef {
                         0 => res.is_some(),
@@ -1383,28 +1623,55 @@ impl<'a> LoopParser<'a> {
                         _ => false,
                     };
                     if !off_ok {
-                        return false;
+                        return Err(Reject::new(
+                            OptimizationReason::UnsupportedExpression,
+                            *span,
+                        ));
                     }
-                    self.loads.push((base, coef, res));
-                    return true;
+                    self.loads.push(Access {
+                        base,
+                        coef,
+                        res,
+                        span: *span,
+                    });
+                    return Ok(());
                 }
-                false
+                Err(expr_fail(e, scalar))
             }
-            _ => false,
+            _ => Err(expr_fail(e, scalar)),
         }
     }
 
-    fn validate_mask(&mut self, e: &Expr) -> bool {
-        let Expr::Call { op, args, .. } = e else {
-            return false;
+    fn validate_mask(&mut self, e: &Expr) -> Result<(), Reject> {
+        let Expr::Call { op, args, span } = e else {
+            return Err(Reject::new(
+                OptimizationReason::UnsupportedExpression,
+                e.span(),
+            ));
         };
-        if float_cmp_pred(op).is_some() && args.len() == 2 {
+        if float_cmp_pred(op).is_some() {
+            if args.len() != 2 {
+                return Err(Reject::new(
+                    OptimizationReason::UnsupportedExpression,
+                    *span,
+                ));
+            }
             let ty_ok = (op.starts_with("f64.") && self.elem.scalar == Ty::F64)
                 || (op.starts_with("f32.") && self.elem.scalar == Ty::F32);
-            return ty_ok && self.validate_value(&args[0]) && self.validate_value(&args[1]);
+            if !ty_ok {
+                return Err(Reject::new(
+                    OptimizationReason::UnsupportedExpression,
+                    *span,
+                ));
+            }
+            self.validate_value(&args[0])?;
+            self.validate_value(&args[1])?;
+            return Ok(());
         }
         if (op == "i64.and" || op == "i64.or") && args.len() == 2 {
-            return self.validate_mask(&args[0]) && self.validate_mask(&args[1]);
+            self.validate_mask(&args[0])?;
+            self.validate_mask(&args[1])?;
+            return Ok(());
         }
         if op == "i64.eq" && args.len() == 2 {
             if matches!(&args[1], Expr::Int { value: 0, .. }) {
@@ -1414,7 +1681,10 @@ impl<'a> LoopParser<'a> {
                 return self.validate_mask(&args[1]);
             }
         }
-        false
+        Err(Reject::new(
+            OptimizationReason::UnsupportedExpression,
+            *span,
+        ))
     }
 
     fn affine(
@@ -1426,124 +1696,216 @@ impl<'a> LoopParser<'a> {
     }
 }
 
-fn has_float_reduction(body: &[Stmt], scope: &BTreeMap<String, Ty>) -> bool {
-    body.iter().any(|stmt| match stmt {
-        Stmt::Set { name, value, .. } => {
-            let Some(ty) = scope.get(name) else {
-                return false;
-            };
-            let expected = match ty {
-                Ty::F64 => "f64.add",
-                Ty::F32 => "f32.add",
-                _ => return false,
-            };
-            matches!(
-                value,
-                Expr::Call { op, args, .. }
-                    if op == expected
-                        && args.len() == 2
-                        && matches!(&args[0], Expr::Ident { name: acc, .. } if acc == name)
-            )
-        }
-        Stmt::If {
-            then_body,
-            else_body,
-            ..
-        } => {
-            has_float_reduction(then_body, scope)
-                || else_body
-                    .as_deref()
-                    .is_some_and(|body| has_float_reduction(body, scope))
-        }
-        _ => false,
-    })
+/// Отказ валидации значения: если внутри есть известная операция языка,
+/// которую векторизатор ещё не реализует (пока только float -> i64), это
+/// `not_implemented_float_to_int` с точной позицией конверсии; иначе
+/// `unsupported_expression` с позицией выражения.
+fn expr_fail(e: &Expr, scalar: Ty) -> Reject {
+    if let Some(span) = float_to_int_span(e, scalar) {
+        Reject::new(OptimizationReason::NotImplementedFloatToInt, span)
+    } else {
+        Reject::new(OptimizationReason::UnsupportedExpression, e.span())
+    }
 }
 
-fn has_conditional_store(body: &[Stmt]) -> bool {
-    fn scan(body: &[Stmt], conditional: bool) -> bool {
-        body.iter().any(|stmt| match stmt {
-            Stmt::Expr(Expr::Call { op, .. }) => conditional && op.starts_with("store."),
+fn float_to_int_span(e: &Expr, scalar: Ty) -> Option<Span> {
+    let want = match scalar {
+        Ty::F64 => "f64.to_i64",
+        Ty::F32 => "f32.to_i64",
+        _ => return None,
+    };
+    fn scan(e: &Expr, want: &str) -> Option<Span> {
+        match e {
+            Expr::Call { op, args, span } => {
+                if op == want {
+                    return Some(*span);
+                }
+                args.iter().find_map(|a| scan(a, want))
+            }
+            _ => None,
+        }
+    }
+    scan(e, want)
+}
+
+fn float_reduction_span(body: &[Stmt], scope: &BTreeMap<String, Ty>) -> Option<Span> {
+    for stmt in body {
+        match stmt {
+            Stmt::Set { name, value, span } => {
+                let Some(ty) = scope.get(name) else {
+                    continue;
+                };
+                let expected = match ty {
+                    Ty::F64 => "f64.add",
+                    Ty::F32 => "f32.add",
+                    _ => continue,
+                };
+                if matches!(
+                    value,
+                    Expr::Call { op, args, .. }
+                        if op == expected
+                            && args.len() == 2
+                            && matches!(&args[0], Expr::Ident { name: acc, .. } if acc == name)
+                ) {
+                    return Some(*span);
+                }
+            }
             Stmt::If {
                 then_body,
                 else_body,
                 ..
-            } => scan(then_body, true) || else_body.as_deref().is_some_and(|body| scan(body, true)),
-            Stmt::While { body, .. } => scan(body, true),
-            _ => false,
-        })
+            } => {
+                if let Some(span) = float_reduction_span(then_body, scope).or_else(|| {
+                    else_body
+                        .as_deref()
+                        .and_then(|body| float_reduction_span(body, scope))
+                }) {
+                    return Some(span);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn has_float_reduction(body: &[Stmt], scope: &BTreeMap<String, Ty>) -> bool {
+    float_reduction_span(body, scope).is_some()
+}
+
+/// Первая условная запись (в then/else любого `if` или вложенном `while`)
+/// с точной позицией `store.*`.
+fn has_conditional_store(body: &[Stmt]) -> Option<Span> {
+    fn scan(body: &[Stmt], conditional: bool) -> Option<Span> {
+        for stmt in body {
+            let hit = match stmt {
+                Stmt::Expr(Expr::Call { op, span, .. })
+                    if conditional && op.starts_with("store.") =>
+                {
+                    Some(*span)
+                }
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => scan(then_body, true)
+                    .or_else(|| else_body.as_deref().and_then(|body| scan(body, true))),
+                Stmt::While { body, .. } => scan(body, true),
+                _ => None,
+            };
+            if hit.is_some() {
+                return hit;
+            }
+        }
+        None
     }
     scan(body, false)
+}
+
+fn first_load_span(e: &Expr) -> Option<Span> {
+    match e {
+        Expr::Call { op, args, span } => {
+            if op.starts_with("load.") {
+                Some(*span)
+            } else {
+                args.iter().find_map(first_load_span)
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Загрузка памяти в условно исполняемой ветви (then/else любого `if`
 /// или условие вложенного `if`). Векторная маска исполняет ветвь для всех
 /// ланок, поэтому такую загрузку нельзя спекулировать; условие верхнего
 /// уровня `if` исполняется скаляром на каждой итерации и безопасно.
-fn has_conditional_load(body: &[Stmt]) -> bool {
-    fn expr_has_load(e: &Expr) -> bool {
-        match e {
-            Expr::Call { op, args, .. } => {
-                op.starts_with("load.") || args.iter().any(expr_has_load)
+/// Возвращает точную позицию первой такой загрузки.
+fn has_conditional_load(body: &[Stmt]) -> Option<Span> {
+    fn scan(body: &[Stmt], conditional: bool) -> Option<Span> {
+        for stmt in body {
+            let hit = match stmt {
+                Stmt::Let { value, .. } | Stmt::Set { value, .. } => {
+                    if conditional {
+                        first_load_span(value)
+                    } else {
+                        None
+                    }
+                }
+                Stmt::Expr(e) => {
+                    if conditional {
+                        first_load_span(e)
+                    } else {
+                        None
+                    }
+                }
+                Stmt::Ret { value, .. } => {
+                    if conditional {
+                        value.as_ref().and_then(first_load_span)
+                    } else {
+                        None
+                    }
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => if conditional {
+                    first_load_span(cond)
+                } else {
+                    None
+                }
+                .or_else(|| scan(then_body, true))
+                .or_else(|| else_body.as_deref().and_then(|b| scan(b, true))),
+                Stmt::While { cond, body, .. } => {
+                    if conditional {
+                        first_load_span(cond).or_else(|| scan(body, true))
+                    } else {
+                        None
+                    }
+                }
+            };
+            if hit.is_some() {
+                return hit;
             }
-            _ => false,
         }
-    }
-    fn scan(body: &[Stmt], conditional: bool) -> bool {
-        body.iter().any(|stmt| match stmt {
-            Stmt::Let { value, .. } | Stmt::Set { value, .. } => {
-                conditional && expr_has_load(value)
-            }
-            Stmt::Expr(e) => conditional && expr_has_load(e),
-            Stmt::Ret { value, .. } => conditional && value.as_ref().is_some_and(expr_has_load),
-            Stmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } => {
-                (conditional && expr_has_load(cond))
-                    || scan(then_body, true)
-                    || else_body.as_deref().is_some_and(|b| scan(b, true))
-            }
-            Stmt::While { cond, body, .. } => {
-                conditional && (expr_has_load(cond) || scan(body, true))
-            }
-        })
+        None
     }
     scan(body, false)
 }
 
-/// Внешние float-переменные, которым присваивают в теле цикла.
+/// Внешние float-переменные, которым присваивают в теле цикла, вместе с
+/// позицией первого `set` (для точного span отказа).
 fn find_acc_sets(
     body: &[Stmt],
     scope: &BTreeMap<String, Ty>,
     elem: &Elem,
     ind: &str,
-) -> Vec<String> {
+) -> Vec<(String, Span)> {
+    fn push(out: &mut Vec<(String, Span)>, name: &str, span: Span) {
+        if !out.iter().any(|(n, _)| n == name) {
+            out.push((name.to_string(), span));
+        }
+    }
     let mut out = Vec::new();
     for s in body {
         match s {
-            Stmt::Set { name, .. }
-                if name != ind && scope.get(name) == Some(&elem.scalar) && !out.contains(name) =>
+            Stmt::Set { name, span, .. }
+                if name != ind && scope.get(name) == Some(&elem.scalar) =>
             {
-                out.push(name.clone());
+                push(&mut out, name, *span);
             }
             Stmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                for n in find_acc_sets(then_body, scope, elem, ind)
-                    .into_iter()
-                    .chain(
-                        else_body
-                            .as_deref()
-                            .into_iter()
-                            .flat_map(|b| find_acc_sets(b, scope, elem, ind)),
-                    )
-                {
-                    if !out.contains(&n) {
-                        out.push(n);
+                for (n, sp) in find_acc_sets(then_body, scope, elem, ind) {
+                    push(&mut out, &n, sp);
+                }
+                if let Some(eb) = else_body {
+                    for (n, sp) in find_acc_sets(eb, scope, elem, ind) {
+                        push(&mut out, &n, sp);
                     }
                 }
             }
@@ -1551,6 +1913,100 @@ fn find_acc_sets(
         }
     }
     out
+}
+
+fn first_int_mem_span(e: &Expr) -> Option<Span> {
+    match e {
+        Expr::Call { op, args, span } => {
+            if matches!(op.as_str(), "load.i64" | "store.i64") {
+                Some(*span)
+            } else {
+                args.iter().find_map(first_int_mem_span)
+            }
+        }
+        _ => None,
+    }
+}
+
+fn first_int_mem_stmt_span(body: &[Stmt]) -> Option<Span> {
+    for s in body {
+        let hit = match s {
+            Stmt::Let { value, .. } | Stmt::Set { value, .. } => first_int_mem_span(value),
+            Stmt::Expr(e) => first_int_mem_span(e),
+            Stmt::Ret { value, .. } => value.as_ref().and_then(first_int_mem_span),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => first_int_mem_span(cond)
+                .or_else(|| first_int_mem_stmt_span(then_body))
+                .or_else(|| else_body.as_deref().and_then(first_int_mem_stmt_span)),
+            Stmt::While { cond, body, .. } => {
+                first_int_mem_span(cond).or_else(|| first_int_mem_stmt_span(body))
+            }
+        };
+        if hit.is_some() {
+            return hit;
+        }
+    }
+    None
+}
+
+/// Узнаваемый целочисленный элемент-wise цикл по массивам (`load.i64`/
+/// `store.i64`): векторизация i64 ещё не реализована (этап 43, пункт 4).
+/// Возвращает позицию первой операции доступа к памяти — для отказа
+/// `not_implemented_integer_elementwise`.
+fn detect_int_elementwise_span(
+    ind: &str,
+    init: &Expr,
+    cond: &Expr,
+    body: &[Stmt],
+    scope: &BTreeMap<String, Ty>,
+) -> Option<Span> {
+    let Expr::Call {
+        op: c_op,
+        args: c_args,
+        ..
+    } = cond
+    else {
+        return None;
+    };
+    if c_op != "i64.lt" || c_args.len() != 2 {
+        return None;
+    }
+    let n_expr = match &c_args[0] {
+        Expr::Ident { name, .. } if name == ind => &c_args[1],
+        _ => return None,
+    };
+    if !is_i64_expr(n_expr, scope, ind) || !is_i64_expr(init, scope, ind) {
+        return None;
+    }
+    let Stmt::Set { name, value, .. } = body.last()? else {
+        return None;
+    };
+    if name != ind {
+        return None;
+    }
+    let Expr::Call {
+        op: i_op,
+        args: i_args,
+        ..
+    } = value
+    else {
+        return None;
+    };
+    let inc_ok = i_op == "i64.add"
+        && i_args.len() == 2
+        && match (&i_args[0], &i_args[1]) {
+            (Expr::Ident { name, .. }, Expr::Int { value: 1, .. })
+            | (Expr::Int { value: 1, .. }, Expr::Ident { name, .. }) => name == ind,
+            _ => false,
+        };
+    if !inc_ok {
+        return None;
+    }
+    first_int_mem_stmt_span(body)
 }
 
 fn ops_have_if(ops: &[BodyOp]) -> bool {

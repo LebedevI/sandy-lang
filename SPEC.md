@@ -1213,7 +1213,10 @@ stderr пуст, verbose-строки и текстовая сводка под�
   builtin `details` содержит `operation`, 1-based `argument`, `expected`, `actual`;
   если структурированных данных нет, объект пуст. Ключи детерминированы.
 * `optimizations` содержит записи `vectorize` в порядке функций и AST. При
-  `--check`, `--no-vec`, `--bounds-check` массив пуст.
+  `--check`, `--no-vec`, `--bounds-check` массив пуст. Поля заметки и их
+  порядок — `function`, `span`, `loop_span`, `pass`, `status`, `reason`,
+  `category` (см. §9.3); `span` указывает на операцию внутри цикла,
+  `loop_span` — на `while`, `category` — на смысловую группу причины.
 * JSON escaping покрывает кавычки, обратную косую черту, `\n`, `\r`, `\t` и все
   управляющие символы U+0000–U+001F. Unicode сохраняется как UTF-8.
 
@@ -1250,27 +1253,50 @@ stderr пуст, verbose-строки и текстовая сводка под�
 Запись имеет вид:
 
 ```json
-{"function":"dot","span":{"line":18,"column":3},"pass":"vectorize","status":"rejected","reason":"possible_alias"}
+{"function":"dot","span":{"line":19,"column":5},"loop_span":{"line":18,"column":3},"pass":"vectorize","status":"rejected","reason":"possible_alias","category":"unsafe"}
 ```
 
-`status` — `applied` или `rejected`. Стабильные `reason`:
+Поля заметки детерминированы и идут в этом порядке: `function`, `span`,
+`loop_span`, `pass`, `status`, `reason`, `category`. Схема отчёта остаётся
+версии 1: старые поля и стабильные коды `reason` не менялись, новые поля
+`loop_span` и `category` добавлены совместимо (этап 43, пункт 4).
 
-| Код | Значение |
-|---|---|
-| `applied_elementwise` | применено элемент-wise преобразование |
-| `applied_masked` | применено преобразование с маской |
-| `applied_reduction` | применена редукция |
-| `unsupported_loop_form` | не распознан каркас индукции/условия |
-| `unsupported_expression` | выражение вне поддерживаемого подмножества |
-| `possible_alias` | не доказана независимость load/store |
-| `conditional_store` | условная запись не поддерживается |
-| `conditional_load` | загрузка в условной ветви небезопасна (спекулятивное чтение) |
-| `external_accumulator` | небезопасное обращение к внешнему аккумулятору |
-| `float_reassociation_disabled` | редукция требует `--vec-reduce` |
+* `span` — **точная** позиция операции/выражения внутри цикла: для
+  применённого преобразования — первая операция тела (`store.*`/`load.*`/
+  `let`/`set` аккумулятора), для отказа — виновный узел (запись/загрузка при
+  `possible_alias`, загрузка в ветви при `conditional_load`, `set` внешней
+  переменной/редукции, условие/инициализация/инкремент при
+  `unsupported_loop_form`, выражение/оператор при `unsupported_expression`,
+  конверсия при `not_implemented_float_to_int`, первый доступ к памяти при
+  `not_implemented_integer_elementwise`).
+* `loop_span` — позиция самого `while` (сохранена для контекста и
+  совместимости с прежней семантикой `span`).
+* `status` — `applied` или `rejected`.
+* `category` — смысловая группа причины (стабильные строки):
+  `applied`, `unsafe`, `unsupported`, `not_implemented`.
 
-Отказ отмечается только для float-цикла-кандидата; обычные скалярные циклы не
-создают записей. Один цикл даёт не более одной записи, при нескольких причинах
-выбирается первая по детерминированному порядку проверок.
+Распределение стабильных `reason` по категориям:
+
+| Код | Категория | Значение |
+|---|---|---|
+| `applied_elementwise` | `applied` | применено элемент-wise преобразование |
+| `applied_masked` | `applied` | применено преобразование с маской |
+| `applied_reduction` | `applied` | применена редукция |
+| `unsupported_loop_form` | `unsupported` | не распознан каркас индукции/условия |
+| `unsupported_expression` | `unsupported` | форма/выражение вне поддерживаемого подмножества |
+| `possible_alias` | `unsafe` | не доказана независимость load/store |
+| `conditional_store` | `unsafe` | условная запись небезопасна без маскированного store |
+| `conditional_load` | `unsafe` | загрузка в условной ветви небезопасна (спекулятивное чтение) |
+| `external_accumulator` | `unsafe` | небезопасное обращение к внешнему аккумулятору |
+| `float_reassociation_disabled` | `unsafe` | редукция требует `--vec-reduce` (меняет округление IEEE) |
+| `not_implemented_integer_elementwise` | `not_implemented` | распознан целочисленный элемент-wise цикл по массивам, векторизация `i64` пока не реализована |
+| `not_implemented_float_to_int` | `not_implemented` | в float-цикле есть `f64.to_i64`/`f32.to_i64`, векторная конверсия пока не реализована |
+
+Отказ отмечается для float-цикла-кандидата (первая float-память или float-
+редукция) и для распознанного целочисленного элемент-wise цикла
+(`not_implemented_integer_elementwise`); обычные скалярные циклы без памяти
+записей не создают. Один цикл даёт не более одной записи, при нескольких
+причинах выбирается первая по детерминированному порядку проверок.
 
 ---
 
@@ -1310,16 +1336,19 @@ NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без l
 
 `sandyc --dump-spec` ничего не создаёт, возвращает 0 и детерминированно печатает
 объект с полями `spec_version`, `language`, `compiler_version`, `target`, `types`,
-`operations`, `diagnostic_codes`, `optimization_reasons`. Версия компилятора
-совпадает с `CARGO_PKG_VERSION`.
+`operations`, `diagnostic_codes`, `optimization_categories`,
+`optimization_reasons`. Версия компилятора совпадает с `CARGO_PKG_VERSION`.
 
 `target` описывает Linux x86-64 Sandy Bridge, разрешённые `x86-64-v2`, `AVX`,
 `SSE4.2`, `AES-NI`, `PCLMULQDQ`, `POPCNT` и запрещённые `AVX2`, `FMA`, `BMI1`,
 `BMI2`, `AVX-512`, `VAES`. `types` содержит имя, класс, размер и признак
 внутреннего `void`/`!`. `operations` экспортирует 171 уникальную сигнатуру из
 общей отсортированной таблицы sema (170 исходных builtin и специальную форму
-`thread.spawn`). Списки кодов диагностик и причин оптимизаций берутся из тех же
-перечислений, которые использует компилятор.
+`thread.spawn`). Списки кодов диагностик, категорий и причин оптимизаций
+берутся из тех же перечислений, которые использует компилятор;
+`optimization_categories` — `applied`, `unsafe`, `unsupported`,
+`not_implemented`, `optimization_reasons` — 12 стабильных кодов из §9.3.
+`spec_version` и версия схемы отчёта остаются 1 (добавления совместимы).
 
 Манифест покрывает типы, операции и платформу. Полная формальная грамматика и
 правила областей видимости остаются в текстовой спецификации до отдельного этапа.
