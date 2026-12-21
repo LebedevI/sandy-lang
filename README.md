@@ -301,7 +301,8 @@ CPU + полный прогон), `.github/workflows/ci.yml` (push/PR, арте�
 при падении) и `docs/ci.md`. Чистый клон проходит `scripts/ci.sh`: **326
 passed**, 0 failed, 49 suites; 40/40 сборок, ELF/ISA — нарушений 0,
 детерминизм подтверждён, ограниченный differential L1–L5 — 0 расхождений;
-A36-08 закрыт.
+первый прогон в GitHub Actions — success за 1 мин 09 с (ubuntu-24.04,
+Rust 1.100.1, NASM 2.16.01); A36-08 закрыт.
 
 ## 3. Проекты и инструменты
 

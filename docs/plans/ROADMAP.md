@@ -175,7 +175,8 @@ build, `cargo test`, 40/40 сборок в двух режимах, ELF/ISA, д�
 `scripts/ci.sh` за 39 с: 326 тестов (49 suites), 40/40 сборок, ELF/ISA —
 нарушений 0, детерминизм `.asm`/ELF подтверждён, differential L1–L5 — 0
 расхождений; на Xeon E3-1270 `scripts/check-sandybridge.sh` подтвердил профиль
-CPU и прошёл полностью. Закрыт A36-08. План: [`stage-40.md`](stage-40.md),
+CPU и прошёл полностью; первый прогон GitHub Actions ([run 50822388779](https://github.com/LebedevI/sandy-lang/actions/runs/50822388779)) —
+success за 1 мин 09 с. Закрыт A36-08. План: [`stage-40.md`](stage-40.md),
 числа — в [`docs/results.md`](../results.md).
 
 ### Этап 41. Единая benchmark-инфраструктура

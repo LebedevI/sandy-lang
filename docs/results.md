@@ -439,7 +439,12 @@
   синтетическом cpuinfo с AVX2/FMA — отказ с кодом 1.
 * GitHub Actions: `.github/workflows/ci.yml` (push/pull_request, ubuntu-24.04,
   rustup по `rust-toolchain.toml`, nasm+binutils, `scripts/ci.sh`, артефакт
-  `ci-repro` при падении); первый реальный запуск — на GitHub после push,
-  локально проверен тот же скрипт и контракт файла.
+  `ci-repro` при падении); первый реальный прогон на GitHub —
+  [run 50822388779](https://github.com/LebedevI/sandy-lang/actions/runs/50822388779)
+  (коммит `fe362ca`, **success**, 1 мин 09 с): rustc/cargo **1.100.1**,
+  NASM 2.16.01, GNU ld 2.42, Python 3.12.3; `cargo test: 326 passed, 0 failed,
+  49 suites`; 40 бинарников, `check-elf: 40 файлов, нарушений 0`; детерминизм
+  подтверждён; `sldiff` L1–L5 — `seeds=4 ok=4 fail=0`; `CI OK`; шаг загрузки
+  артефактов пропущен (успешный прогон).
 * Закрыт A36-08 (аудит этапа 36): проверки стали обязательными (CI + один
   локальный скрипт). A36-10 (перенос `bench/vs_c`) остаётся этапу 41.

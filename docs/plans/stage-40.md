@@ -171,9 +171,11 @@ Actions, так и одной локальной командой с закре�
    `ubuntu-24.04`, `timeout-minutes: 30`, установка Rust по каналу из
    `rust-toolchain.toml`, `apt-get install nasm binutils`, вызов
    `scripts/ci.sh`, загрузка `target/ci-repro` и `target/ci-work` артефактом
-   `ci-repro` при `failure()`; `docs/ci.md` с таблицей шагов, командами,
-   версиями, процедурой на Sandy Bridge и известными ограничениями;
-   в README раздел «CI и воспроизводимость» и счётчики.
+   `ci-repro` при `failure()`; первый прогон на GitHub — run 50822388779,
+   **success** за 1 мин 09 с (NASM 2.16.01, GNU ld 2.42, Python 3.12.3,
+   326 тестов, 40/40 сборок, ELF/ISA 0 нарушений); `docs/ci.md` с таблицей
+   шагов, командами, версиями, процедурой на Sandy Bridge и известными
+   ограничениями; в README раздел «CI и воспроизводимость» и счётчики.
 3. ✅ `tests/e2e_stage40.rs`; `cargo fmt && cargo test`. **Выполнено
    (21.12.2026):** 5 тестов — `elf_checker_accepts_compiled_program`,
    `elf_checker_rejects_avx2_instructions` (ELF с `vpmulld ymm` и
