@@ -27,16 +27,17 @@ ELF/ISA — 0 нарушений, детерминизм и `sldiff` L1–L5 п�
 | Сборка примеров | `sandyc` по всем `projects/*/*.sl` и `examples/*.sl` в режимах `default` и `--bounds-check` во временный каталог `target/ci-work` | 20 программ × 2 режима = 40 сборок; исходники не засоряют репозиторий |
 | ELF и ISA | `scripts/check-elf.py` по всем 40 бинарникам | ELF64 x86-64 `EXEC` без `PT_INTERP`/`PT_DYNAMIC`/`DT_NEEDED` (без libc); в дизассемблере нет AVX2/FMA/BMI/AVX-512/VAES/VPCLMULQDQ, 256-битных целочисленных операций на `ymm` и регистровых `vbroadcastss`/`vbroadcastsd` |
 | Детерминизм | `scripts/check-determinism.sh` (`fastgrep`, `mlp_engine`; `default` и `--bounds-check`) | два прогона `sandyc` с разными `-o` дают побайтово одинаковые `.asm` и ELF |
-| Differential | `sldiff --level 1..5 --count 4 --seed 9000` с `timeout 120` на уровень | нативный код совпадает с эталонной моделью L1–L5 и вариантами оптимизаций; при расхождении seed, исходник и отчёт сохраняются в `target/ci-repro` |
+| Differential | `sldiff --level 1..6 --count 4 --seed 9000` с `timeout 120` на уровень | нативный код совпадает с эталонной моделью L1–L5 и вариантами оптимизаций (`default`, `no-vec`, `no-inline`, `vec-reduce`, `no-vec-reduce`, `bounds-check`); L6 покрывает маски, редукции, хвосты, алиасы и границы N; при расхождении seed, исходник и отчёт сохраняются в `target/ci-repro` |
 | Итог | `CI OK` | все шаги выше пройдены |
 
-Цена ограниченного differential-прогона в CI — 20 seed-ов × 5 вариантов
+Цена ограниченного differential-прогона в CI — 24 seed-а × 6 вариантов
 компиляции; расширенный прогон в CI не входит (он идёт минуты) и запускается
 отдельно:
 
 ```bash
 scripts/diff-fuzz.sh 2 100 1     # уровень 2, 100 seed-ов с seed 1
 scripts/diff-fuzz.sh 5 150 1     # L5, 150 seed-ов (как в приёмке этапа 39)
+scripts/diff-fuzz.sh 6 30 1      # L6: векторизуемые циклы, все 6 вариантов
 ```
 
 ## Локальное повторение

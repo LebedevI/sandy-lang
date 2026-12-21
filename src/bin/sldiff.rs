@@ -1,7 +1,8 @@
 //! `sldiff` — дифференциальный стенд SandyLang (этап 39).
 //!
-//! Для каждого seed: генерирует программу (`slgen`), компилирует её
-//! заданными вариантами `sandyc`, запускает каждый ELF с таймаутом и
+//! Для каждого seed: генерирует программу (`slgen` L1–L6), компилирует её
+//! заданными вариантами `sandyc` (включая `no-vec-reduce` — `--no-vec` вместе
+//! с `--vec-reduce`), запускает каждый ELF с таймаутом и
 //! сравнивает с эталонной моделью (`sandyc::interp::run_program`), а также
 //! варианты между собой. При расхождении сохраняет исходник и отчёт в
 //! каталог репро и минимизирует failing case (удаление функций и строк с
@@ -29,22 +30,24 @@ use sandyc::slgen::{Options as GenOptions, generate};
 use sandyc::{lexer, parser, sema};
 
 const USAGE: &str = "\
-sldiff — дифференциальный стенд SandyLang (этап 39): slgen → sandyc × варианты → ELF vs модель
+sldiff — дифференциальный стенд SandyLang (этап 39, L1–L6): slgen → sandyc × варианты → ELF vs модель
 
 Использование:
-  sldiff --seed <S> [--count <N>] [--level <1..5>] [--sandyc <path>]
+  sldiff --seed <S> [--count <N>] [--level <1..6>] [--sandyc <path>]
          [--variants <список>] [--repro-dir <dir>] [--max-steps <N>]
          [--timeout-ms <N>] [--no-inline-fns]
 
 Параметры:
   --seed <S>         первый seed (по умолчанию 1)
   --count <N>        число seed-ов подряд (по умолчанию 1)
-  --level <1..5>     уровень генератора (по умолчанию 2)
+  --level <1..6>     уровень генератора (по умолчанию 2)
   --sandyc <path>    компилятор (по умолчанию $SANDYC или `sandyc` из PATH)
   --variants <list>  варианты компиляции через запятую (по умолчанию
-                     default,no-vec,no-inline,vec-reduce,bounds-check;
-                     допустимы также all и single-режимы)
-  --repro-dir <dir>  куда сохранять failing case (по умолчанию docs/repro/stage39)
+                     default,no-vec,no-inline,vec-reduce,no-vec-reduce,bounds-check;
+                     допустимы также all и single-режимы; no-vec-reduce —
+                     это --no-vec --vec-reduce)
+  --repro-dir <dir>  куда сохранять failing case (по умолчанию docs/repro/stage39
+                     для L1–L5 и docs/repro/stage43 для L6)
   --max-steps <N>    предел шагов модели (по умолчанию 5000000)
   --timeout-ms <N>   таймаут запуска ELF в мс (по умолчанию 5000)
   --no-inline-fns    не генерировать inline fn
@@ -97,6 +100,10 @@ const VARIANTS: &[Variant] = &[
     Variant {
         name: "vec-reduce",
         flags: &["--vec-reduce"],
+    },
+    Variant {
+        name: "no-vec-reduce",
+        flags: &["--no-vec", "--vec-reduce"],
     },
     Variant {
         name: "bounds-check",
@@ -154,6 +161,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         timeout: Duration::from_millis(5000),
         inline_fns: true,
     };
+    let mut repro_dir_opt: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -208,7 +216,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 i += 1;
             }
             "--repro-dir" => {
-                cfg.repro_dir = PathBuf::from(next(i, "--repro-dir")?);
+                repro_dir_opt = Some(PathBuf::from(next(i, "--repro-dir")?));
                 i += 1;
             }
             "--max-steps" => {
@@ -234,6 +242,11 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
             other => return Err(format!("неизвестный аргумент `{other}`")),
         }
         i += 1;
+    }
+    if let Some(dir) = repro_dir_opt {
+        cfg.repro_dir = dir;
+    } else if cfg.level >= 6 {
+        cfg.repro_dir = PathBuf::from("docs/repro/stage43");
     }
     Ok(cfg)
 }

@@ -6,7 +6,7 @@
 #   режимах (default, --bounds-check) во временный каталог; 6) проверка
 #   структуры ELF и ISA Sandy Bridge (scripts/check-elf.py);
 #   7) детерминизм .asm и ELF (scripts/check-determinism.sh);
-#   8) ограниченный differential-прогон sldiff L1–L5 с сохранением repro в
+#   8) ограниченный differential-прогон sldiff L1–L6 с сохранением repro в
 #   target/ci-repro. Расширенный прогон — отдельно: scripts/diff-fuzz.sh.
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
@@ -81,7 +81,7 @@ say "Детерминизм генерации (.asm и ELF)"
 SANDYC="$SANDYC" SANDY_CI_WORK="$WORK" scripts/check-determinism.sh
 
 say "Ограниченный differential-прогон (sldiff, L1–L5)"
-for level in 1 2 3 4 5; do
+for level in 1 2 3 4 5 6; do
   if ! timeout 120 "$ROOT/target/release/sldiff" \
     --sandyc "$SANDYC" \
     --level "$level" --count 4 --seed "${SANDY_CI_SEED:-9000}" \

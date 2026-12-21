@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **348 тестами**: 346 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 2 — unit-теста.
+закреплена **351 тестом**: 349 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 2 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -57,18 +57,18 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/sema.rs` | 1 591 | отсортированная `BUILTIN_OPS`: **171** операция, бинарный поиск в `builtin_sig()` |
 | `src/spec.rs` | 81 | versioned JSON-манифест типов, операций, платформы и кодов |
 | `src/inline.rs` | 747 | явный и автоматический инлайнинг на AST, уникальные имена `__inl_*`; функции с `alloc_aligned` не встраиваются (буфер на место вызова) |
-| `src/vectorize.rs` | 1 787 | автовекторизация и структурированные причины применения/отказа |
-| `src/codegen.rs` | 5 237 | аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия |
+| `src/vectorize.rs` | 1 894 | автовекторизация и структурированные причины применения/отказа |
+| `src/codegen.rs` | 5 548 | аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия |
 | `src/main.rs` | 549 | CLI, единый text/JSON-отчёт, вызов `nasm` и `ld` |
 | `src/lib.rs` | 23 | библиотека компилятора: общие модули для CLI и эталонной модели |
 | `src/interp.rs` | 1 159 | эталонная модель семантики: L1 (`eval`) и интерпретатор AST L2–L5 (`run_program`) |
 | `src/memory.rs` | 165 | модель памяти L3: регионы, `alloc_aligned` по месту вызова, read-only литералы |
 | `src/simd.rs` | 660 | модель SIMD L4: `vec*`, `sse.*`/`avx.*`/`aes.*`/`sse4.crc32_u64` |
 | `src/bin/slref.rs` | 171 | CLI эталонного интерпретатора `slref` (L1–L5, `-- арг…`) |
-| `src/slgen.rs` | 1 060 | генератор типизированных случайных программ (L1–L5) |
-| `src/bin/slgen.rs` | 140 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
-| `src/bin/sldiff.rs` | 737 | differential-стенд `sldiff`: slgen → sandyc × варианты → ELF vs модель, repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–43, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**346** интеграционных + 2 unit-теста) |
+| `src/slgen.rs` | 1 404 | генератор типизированных случайных программ (L1–L6) |
+| `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
+| `src/bin/sldiff.rs` | 750 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель, repro и минимизация (`.min.sl`) |
+| `tests/` | — | e2e по этапам 2–43, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**349** интеграционных + 2 unit-теста) |
 | `SPEC.md` | — | спецификация языка и JSON-контрактов — документация для LLM |
 
 Пайплайн: `.sl` → лексер → парсер (AST) → семантический анализ → **выход для
@@ -330,7 +330,7 @@ b3_collatz без изменений (1.160× — peeling Collatz специфи
 совпали (PPM, WAV, stdout, модель `ml_runtime`); `tests/e2e_stage42.rs` —
 5 тестов, всего 334 теста, 51 suite; `baseline.json` переснят.
 
-Этап 43 (в работе с 21.12.2026; пункты 1–2 закрыты): аудит и укрепление
+Этап 43 (в работе с 21.12.2026; пункты 1–3 закрыты): аудит и укрепление
 автовекторизации. Пункт 1: исправлены спекулятивные загрузки в условных
 ветвях маски (новая причина отказа `conditional_load`, ранее SIGSEGV при
 рабочем `--no-vec`) и условная редукция с лишними операциями в ветви (молча
@@ -344,18 +344,24 @@ b3_collatz без изменений (1.160× — peeling Collatz специфи
 `tests/e2e_stage43_semantics.rs` — 9 тестов (4 из 9 падают на `e1d411a`).
 Добавлены `docs/audit-stage-43.md`, `docs/plans/stage-43.md`, репро в
 `docs/repro/stage43/`; причина `conditional_load` в `--dump-spec`/SPEC §9.3
-(стабильных причин 10). Всего 348 тестов, 53 suite; `check.py` — без
-регрессий инструкций/тактов. Остались пункты 3–5 этапа 43.
+(стабильных причин 10). Пункт 3: `slgen` уровень L6 (маски, редукции, хвосты,
+алиасы, границы N), в `sldiff` вариант `no-vec-reduce` (`--no-vec
+--vec-reduce`) и 6 вариантов по умолчанию; целевые прогоны
+`tests/e2e_stage43_diff.rs` (пять вариантов против модели на масках/редукциях/
+хвостах/алиасах/граничных N), мутационная проверка L6 на `e1d411a` (минимизация
+183→19 строк, `docs/repro/stage43/sldiff-old-e1d411a/`); `sldiff --level 6`
+— 0 расхождений (30 seed-ов × 6 вариантов). Всего 351 тест, 54 suite;
+`check.py` — без регрессий инструкций/тактов. Остались пункты 4–5 этапа 43.
 
 ## 3. Проекты и инструменты
 
 ### Тесты и CLI
 
 ```bash
-cargo test    # 348 тестов: 346 интеграционных (ELF, differential, модель L1–L5, стенд) + 2 unit
+cargo test    # 351 тест: 349 интеграционных (ELF, differential, модель L1–L5, стенд) + 2 unit
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
-cargo run -q --bin slgen -- --seed 1 --level 3 --out prog.sl   # генератор программ (L1–L5)
+cargo run -q --bin slgen -- --seed 1 --level 3 --out prog.sl   # генератор программ (L1–L6)
 scripts/diff-fuzz.sh 2 100 1          # расширенный differential-прогон (вне cargo test)
 
 sandyc prog.sl --check --diagnostics=json
@@ -390,7 +396,7 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 `.github/workflows/ci.yml`):
 
 ```bash
-scripts/ci.sh                  # fmt, build, cargo test, 40/40 сборок, ELF/ISA, детерминизм, diff L1–L5
+scripts/ci.sh                  # fmt, build, cargo test, 40/40 сборок, ELF/ISA, детерминизм, diff L1–L6
 scripts/check-sandybridge.sh   # гейт по флагам CPU Sandy Bridge + scripts/ci.sh
 scripts/check-elf.py target/ci-work/default/*   # статический EXEC + 0 запрещённых инструкций
 scripts/check-determinism.sh   # побайтовое совпадение .asm и ELF двух прогонов
@@ -399,7 +405,7 @@ scripts/check-determinism.sh   # побайтовое совпадение .asm 
 `scripts/ci.sh` собирает все 20 программ (`projects/` и `examples/`) в
 `default` и `--bounds-check` во временный каталог, проверяет структуру ELF и
 отсутствие AVX2/FMA/BMI/AVX-512/VAES, детерминизм на `fastgrep` и `mlp_engine`
-и ограниченный differential-прогон `sldiff` L1–L5 (repro — в `target/ci-repro`,
+и ограниченный differential-прогон `sldiff` L1–L6 (repro — в `target/ci-repro`,
 в Actions при падении уходит артефактом `ci-repro`). Расширенный прогон —
 `scripts/diff-fuzz.sh`, детали и процедура на физическом Sandy Bridge —
 [`docs/ci.md`](docs/ci.md).
@@ -487,7 +493,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 40 этапов: от парсера S-выражений до автоинлайнинга, `cmov`, автовекторизации
 редукций и масок, трассировщика лучей, HTTP-сервера, ML-рантайма с CRC32C и
 аудиосинтезатора — всё на одном языке, одним компилятором без зависимостей,
-с детерминированной сборкой, обязательным CI и 348 тестами, включая 346
+с детерминированной сборкой, обязательным CI и 351 тестом, включая 349
 проверки настоящих ELF-бинарников.
 
 ## Лицензия

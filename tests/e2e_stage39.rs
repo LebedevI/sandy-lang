@@ -30,8 +30,8 @@ fn workdir(name: &str) -> PathBuf {
 }
 
 #[test]
-fn slgen_is_deterministic_and_valid_l1_l5() {
-    for level in 1..=5u8 {
+fn slgen_is_deterministic_and_valid_l1_l6() {
+    for level in 1..=6u8 {
         for seed in 1..=12u64 {
             let opts = Options::new(seed, level);
             let a = generate(opts).expect("генерация");
@@ -75,11 +75,12 @@ fn slgen_is_deterministic_and_valid_l1_l5() {
         assert!(seen.insert(l1), "L1: программы для разных seed совпали");
         assert!(seen.insert(l2), "L2: программы для разных seed совпали");
     }
-    // L3–L5 содержат конструкции своих уровней; модель исполняет их до Exit.
+    // L3–L6 содержат конструкции своих уровней; модель исполняет их до Exit.
     for seed in 1..=6u64 {
         let l3 = generate(Options::new(seed, 3)).unwrap();
         let l4 = generate(Options::new(seed, 4)).unwrap();
         let l5 = generate(Options::new(seed, 5)).unwrap();
+        let l6 = generate(Options::new(seed, 6)).unwrap();
         assert!(
             l3.contains("alloc_aligned"),
             "L3 seed {seed}: нет alloc_aligned"
@@ -92,7 +93,11 @@ fn slgen_is_deterministic_and_valid_l1_l5() {
             "L4 seed {seed}: нет SIMD-операций"
         );
         assert!(l5.contains("atomic."), "L5 seed {seed}: нет atomic.*");
-        // Монотонность: L4 содержит L3-память, L5 — атомики.
+        assert!(
+            l6.contains("ptr.add") && l6.contains("while"),
+            "L6 seed {seed}: нет векторизуемых циклов/ptr.add"
+        );
+        // Монотонность: L4 содержит L3-память, L5 — атомики, L6 — всё это.
         assert!(
             l4.contains("alloc_aligned"),
             "L4 seed {seed}: нет alloc_aligned"
@@ -101,7 +106,11 @@ fn slgen_is_deterministic_and_valid_l1_l5() {
             l5.contains("alloc_aligned"),
             "L5 seed {seed}: нет alloc_aligned"
         );
-        for (lvl, text) in [(3u8, &l3), (4, &l4), (5, &l5)] {
+        assert!(
+            l6.contains("alloc_aligned") && l6.contains("atomic."),
+            "L6 seed {seed}: нет L3–L5 конструкций"
+        );
+        for (lvl, text) in [(3u8, &l3), (4, &l4), (5, &l5), (6, &l6)] {
             let tokens = lexer::tokenize(text)
                 .unwrap_or_else(|e| panic!("seed {seed} L{lvl}: лексер: {e:?}\n{text}"));
             let prog = parser::parse(&tokens)
@@ -134,15 +143,20 @@ fn slgen_cli_contract() {
     assert_eq!(no_args.status.code(), Some(2));
 
     let bad_level = Command::new(SLGEN)
-        .args(["--seed", "1", "--level", "6"])
+        .args(["--seed", "1", "--level", "7"])
         .output()
         .unwrap();
     assert_eq!(bad_level.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&bad_level.stderr).contains("не поддержан"));
 
-    // Уровни L3–L5 поддержаны: генерация → код 0, в тексте — конструкции
+    // Уровни L3–L6 поддержаны: генерация → код 0, в тексте — конструкции
     // соответствующего уровня.
-    for (level, needle) in [("3", "alloc_aligned"), ("4", "avx."), ("5", "atomic.")] {
+    for (level, needle) in [
+        ("3", "alloc_aligned"),
+        ("4", "avx."),
+        ("5", "atomic."),
+        ("6", "ptr.add"),
+    ] {
         let out = Command::new(SLGEN)
             .args(["--seed", "1", "--level", level])
             .output()
@@ -204,8 +218,15 @@ fn run_sldiff(args: &[&str]) -> Output {
 #[test]
 fn sldiff_limited_run_finds_no_differences() {
     let dir = workdir("sldiff_ok");
-    // Ограниченный бюджет cargo test: L1–L2 по 8 seed-ов, L3–L5 по 4.
-    for (level, count) in [("1", 8u64), ("2", 8), ("3", 4), ("4", 4), ("5", 4)] {
+    // Ограниченный бюджет cargo test: L1–L2 по 8 seed-ов, L3–L6 по 4.
+    for (level, count) in [
+        ("1", 8u64),
+        ("2", 8),
+        ("3", 4),
+        ("4", 4),
+        ("5", 4),
+        ("6", 4),
+    ] {
         let repro = dir.join(format!("repro-L{level}"));
         let out = run_sldiff(&[
             "--seed",

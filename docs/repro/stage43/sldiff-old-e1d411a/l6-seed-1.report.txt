@@ -1,0 +1,13 @@
+seed: 1
+level: L6
+inline_fns: true
+sandyc: компилятор e1d411a (до исправлений пункта 2)
+source: docs/repro/stage43/sldiff-old-e1d411a/l6-seed-1.sl
+problems:
+  - вариант vec-reduce vs модель: stdout отличается: модель 220 байт, натив 220 байт (первые различия: "0x000000000000002a\n0x00000000000f426a\n-722\nok\n0x0000000000000000…" vs "0x000000000000002a\n0x00000000000f426a\n-722\nok\n0x0000000000000000…")
+  - вариант vec-reduce vs default: stdout отличается
+minimized: docs/repro/stage43/sldiff-old-e1d411a/l6-seed-1.min.sl
+minimized_lines: original 183 -> 19
+problems_minimized:
+  - вариант vec-reduce vs модель: stdout отличается: модель 19 байт, натив 19 байт (первые различия: "0x0000000080000000\n" vs "0x0000000000000000\n")
+  - вариант vec-reduce vs default: stdout отличается

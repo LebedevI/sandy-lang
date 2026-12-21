@@ -1,6 +1,6 @@
 //! Генератор типизированных случайных программ SandyLang (этап 39).
 //!
-//! По seed детерминированно строит корректную программу уровней L1–L2:
+//! По seed детерминированно строит корректную программу уровней L1–L6:
 //! скалярная арифметика `i64`/`f32`/`f64` и конверсии, `let`/`set`,
 //! `if`/`else`, ограниченные `while`-циклы, функции и `inline fn`,
 //! ограниченная рекурсия, `print.*`, `sys.exit`.
@@ -21,8 +21,8 @@
 
 use std::fmt::Write as _;
 
-/// Максимальный реализованный уровень генератора (L1–L2).
-pub const MAX_LEVEL: u8 = 5;
+/// Максимальный реализованный уровень генератора (L1–L6).
+pub const MAX_LEVEL: u8 = 6;
 
 /// Параметры генерации.
 #[derive(Clone, Copy, Debug)]
@@ -32,7 +32,9 @@ pub struct Options {
     /// циклы, `inline fn`, ограниченная рекурсия; 3 — + память
     /// (`alloc_aligned`, load/store, `ptr.add`, строки); 4 — + SIMD
     /// (`vec*`, `sse.*`/`avx.*`/`aes.*`/`sse4.crc32c`); 5 — + однопоточные
-    /// `atomic.*`.
+    /// `atomic.*`; 6 — + векторизуемые циклы (маски, редукции, хвосты,
+    /// алиасы, границы N) для differential-тестирования вариантов
+    /// `default`/`--no-vec`/`--vec-reduce`/`--no-vec --vec-reduce`/`--bounds-check`.
     pub level: u8,
     /// Разрешать `inline fn` (вызов семантически обычный).
     pub inline_fns: bool,
@@ -108,6 +110,16 @@ enum FnKind {
     Simd,
     /// `() -> i64` с атомиками (L5, один поток).
     Atomic,
+    /// `() -> i64` с векторизуемым циклом-маской (L6).
+    VecMask,
+    /// `() -> i64` с векторизуемой редукцией суммы (L6).
+    VecReduce,
+    /// `() -> i64` с маскированной редукцией и знаком нуля (L6).
+    VecMaskReduce,
+    /// `() -> i64` с алиасами: same-base и перекрытие сдвигом (L6).
+    VecAlias,
+    /// `() -> i64` с непересекающимися диапазонами одной аллокации (L6).
+    VecRange,
 }
 
 struct FnInfo {
@@ -139,6 +151,51 @@ const F64_DIVISORS: &[&str] = &["1.0", "2.0", "-3.0", "0.5", "4.0", "0.0"];
 const SHIFT_COUNTS: &[&str] = &["0", "1", "7", "31", "63", "64", "65", "3"];
 
 const STRINGS: &[&str] = &["ok\n", "gen:x\n", "a b c\n", "hello\tworld\n"];
+
+/// Скалярная константа float нужного типа для генерации L6.
+fn vec_const(ty: &str, lit: &str) -> String {
+    if ty == "f64" {
+        lit.to_string()
+    } else {
+        format!("(f64.to_f32 {lit})")
+    }
+}
+
+/// Нулевой литерал нужного типа (f32 — через конверсию i64.to_f32).
+fn vec_zero(ty: &str) -> String {
+    if ty == "f64" {
+        "0.0".to_string()
+    } else {
+        "(i64.to_f32 0)".to_string()
+    }
+}
+
+/// Отрицательный ноль `-0.0` нужного типа (для проверки знака нуля).
+fn vec_neg_zero(ty: &str) -> String {
+    if ty == "f64" {
+        "(f64.div 0.0 -1.0)".to_string()
+    } else {
+        "(f64.to_f32 (f64.div 0.0 -1.0))".to_string()
+    }
+}
+
+/// Конверсия i64-выражения в скалярный тип цикла.
+fn vec_i64_conv(ty: &str, expr: &str) -> String {
+    if ty == "f64" {
+        format!("(i64.to_f64 {expr})")
+    } else {
+        format!("(i64.to_f32 {expr})")
+    }
+}
+
+/// Загрузка сырых битов float-элемента как i64 (f32 — нуль-расширение u32).
+fn vec_bits_load(ty: &str, base: &str, off: &str) -> String {
+    if ty == "f64" {
+        format!("(load.i64 {base} {off})")
+    } else {
+        format!("(load.u32 {base} {off})")
+    }
+}
 
 impl Gen {
     fn new(opts: Options) -> Self {
@@ -779,6 +836,227 @@ impl Gen {
         format!("(fn {name} () i64\n{body})")
     }
 
+    /// Маска по значению `v` (верхнеуровневое `if` без загрузок в ветвях).
+    fn vec_mask_expr(&mut self, ty: &str, v: &str) -> String {
+        let c = |lit: &str| vec_const(ty, lit);
+        match self.rng.below(6) {
+            0 => format!("({ty}.gt {v} {})", c("0.0")),
+            1 => format!("({ty}.le {v} {})", c("1.5")),
+            2 => format!(
+                "(i64.and ({ty}.gt {v} {}) ({ty}.lt {v} {}))",
+                c("-2.0"),
+                c("3.0")
+            ),
+            3 => format!(
+                "(i64.or ({ty}.lt {v} {}) ({ty}.gt {v} {}))",
+                c("0.0"),
+                c("2.0")
+            ),
+            4 => format!("(i64.eq ({ty}.lt {v} {}) 0)", c("0.0")),
+            _ => format!("(i64.eq ({ty}.eq {v} {}) 0)", c("1.0")),
+        }
+    }
+
+    /// Смещение элемента по индексу `idx`: относительно `init` (для
+    /// отрицательного INIT сохраняет доступ в границах буфера).
+    fn vec_rel(idx: &str, init: i64, sz: i64) -> String {
+        if init == 0 {
+            format!("(i64.mul {idx} {sz})")
+        } else {
+            format!("(i64.mul (i64.sub {idx} {init}) {sz})")
+        }
+    }
+
+    /// L6: векторизуемый цикл с маской, хвостами и граничными N.
+    fn emit_vec_mask_helper(&mut self, name: &str) -> String {
+        let ty = if self.rng.chance(1, 2) { "f64" } else { "f32" };
+        let (sz, lanes) = if ty == "f64" { (8i64, 4i64) } else { (4, 8) };
+        let counts = [
+            0,
+            1,
+            lanes - 1,
+            lanes,
+            lanes + 1,
+            2 * lanes - 1,
+            2 * lanes,
+            2 * lanes + 1,
+            16,
+            32,
+            33,
+        ];
+        let count = *self.rng.pick(&counts);
+        let init = *self.rng.pick(&[0i64, -1, -2]);
+        let n = init + count;
+        let a = self.fresh("a");
+        let b = self.fresh("b");
+        let k = self.fresh("k");
+        let i = self.fresh("i");
+        let s = self.fresh("s");
+        let p = self.fresh("p");
+        let v = self.fresh("v");
+        let r = self.fresh("r");
+        let ma = self.rng.range(1, 3);
+        let aa = self.rng.range(-4, 4);
+        let mb = self.rng.range(1, 3);
+        let ab = self.rng.range(-4, 4);
+        let cond = self.vec_mask_expr(ty, &v);
+        let rel = Self::vec_rel(&i, init, sz);
+        let va = vec_i64_conv(ty, &format!("(i64.add (i64.mul {k} {ma}) {aa})"));
+        let vb = vec_i64_conv(ty, &format!("(i64.add (i64.mul {k} {mb}) {ab})"));
+        let bits = vec_bits_load(ty, &b, &format!("(i64.mul {p} {sz})"));
+        format!(
+            "(fn {name} () i64\n  (let ({a} ptr) (alloc_aligned 1024 64))\n  (let ({b} ptr) (alloc_aligned 1024 64))\n  (let ({k} i64) 0)\n  (while (i64.lt {k} {count})\n    (store.{ty} {a} (i64.mul {k} {sz}) {va})\n    (store.{ty} {b} (i64.mul {k} {sz}) {vb})\n    (set {k} (i64.add {k} 1)))\n  (let ({i} i64) {init})\n  (while (i64.lt {i} {n})\n    (let ({v} {ty}) (load.{ty} {a} {rel}))\n    (let ({r} {ty}) (load.{ty} {b} {rel}))\n    (if {cond}\n        (set {r} ({ty}.add {r} {v}))\n        (else (set {r} ({ty}.sub {r} {v}))))\n    (store.{ty} {b} {rel} {r})\n    (set {i} (i64.add {i} 1)))\n  (let ({s} i64) 0)\n  (let ({p} i64) 0)\n  (while (i64.lt {p} {count})\n    (set {s} (i64.add {s} {bits}))\n    (set {p} (i64.add {p} 1)))\n  (set {s} (i64.add {s} (i64.mul {i} 1009)))\n  (ret {s}))"
+        )
+    }
+
+    /// L6: обычная редукция суммы с точными (целочисленными/половинными)
+    /// слагаемыми — все варианты обязаны совпасть побитово, включая хвосты.
+    fn emit_vec_reduce_helper(&mut self, name: &str) -> String {
+        let ty = if self.rng.chance(1, 2) { "f64" } else { "f32" };
+        let (sz, lanes) = if ty == "f64" { (8i64, 4i64) } else { (4, 8) };
+        let step = lanes * 4;
+        let counts = [
+            0,
+            1,
+            lanes - 1,
+            lanes,
+            lanes + 1,
+            step - 1,
+            step,
+            step + 1,
+            2 * step - 1,
+            2 * step,
+            2 * step + lanes - 1,
+        ];
+        let count = *self.rng.pick(&counts);
+        let init = *self.rng.pick(&[0i64, -1, -2]);
+        let n = init + count;
+        let x = self.fresh("x");
+        let tmp = self.fresh("tmp");
+        let k = self.fresh("k");
+        let acc = self.fresh("acc");
+        let i = self.fresh("i");
+        let m = self.rng.range(1, 3);
+        let a = self.rng.range(-4, 4);
+        let init_acc = match self.rng.below(5) {
+            0 => vec_zero(ty),
+            1 => vec_neg_zero(ty),
+            2 => vec_const(ty, "1.0"),
+            3 => vec_const(ty, "-1.5"),
+            _ => vec_const(ty, "0.5"),
+        };
+        let val = vec_i64_conv(ty, &format!("(i64.add (i64.mul {k} {m}) {a})"));
+        let rel = Self::vec_rel(&i, init, sz);
+        let bits = vec_bits_load(ty, &tmp, "0");
+        format!(
+            "(fn {name} () i64\n  (let ({x} ptr) (alloc_aligned 1024 64))\n  (let ({tmp} ptr) (alloc_aligned 64 64))\n  (let ({k} i64) 0)\n  (while (i64.lt {k} {count})\n    (store.{ty} {x} (i64.mul {k} {sz}) {val})\n    (set {k} (i64.add {k} 1)))\n  (let ({acc} {ty}) {init_acc})\n  (let ({i} i64) {init})\n  (while (i64.lt {i} {n})\n    (set {acc} ({ty}.add {acc} (load.{ty} {x} {rel})))\n    (set {i} (i64.add {i} 1)))\n  (print.i64 (i64.sub {i} {init}))\n  (store.{ty} {tmp} 0 {acc})\n  (ret {bits}))"
+        )
+    }
+
+    /// L6: маскированная редукция по `-0.0`/`+0.0` слагаемым и `INIT_ACC = ±0.0`
+    /// (проверяет знак нуля, неактивные ланки и хвосты).
+    fn emit_vec_mask_reduce_helper(&mut self, name: &str) -> String {
+        let ty = if self.rng.chance(1, 2) { "f64" } else { "f32" };
+        let (sz, lanes) = if ty == "f64" { (8i64, 4i64) } else { (4, 8) };
+        let step = lanes * 4;
+        let counts = [
+            0,
+            1,
+            lanes - 1,
+            lanes,
+            lanes + 1,
+            step - 1,
+            step,
+            step + 1,
+            2 * step - 1,
+            2 * step,
+        ];
+        let count = *self.rng.pick(&counts);
+        let init = *self.rng.pick(&[0i64, -1, -2]);
+        let n = init + count;
+        let x = self.fresh("x");
+        let tmp = self.fresh("tmp");
+        let k = self.fresh("k");
+        let acc = self.fresh("acc");
+        let i = self.fresh("i");
+        let v = self.fresh("v");
+        let init_acc = if self.rng.chance(1, 2) {
+            vec_zero(ty)
+        } else {
+            vec_neg_zero(ty)
+        };
+        let nz = vec_neg_zero(ty);
+        let cond = self.vec_mask_expr(ty, &v);
+        let rel = Self::vec_rel(&i, init, sz);
+        let bits = vec_bits_load(ty, &tmp, "0");
+        format!(
+            "(fn {name} () i64\n  (let ({x} ptr) (alloc_aligned 1024 64))\n  (let ({tmp} ptr) (alloc_aligned 64 64))\n  (let ({k} i64) 0)\n  (while (i64.lt {k} {count})\n    (store.{ty} {x} (i64.mul {k} {sz}) {nz})\n    (set {k} (i64.add {k} 1)))\n  (let ({acc} {ty}) {init_acc})\n  (let ({i} i64) {init})\n  (while (i64.lt {i} {n})\n    (let ({v} {ty}) (load.{ty} {x} {rel}))\n    (if {cond}\n        (set {acc} ({ty}.add {acc} {v})))\n    (set {i} (i64.add {i} 1)))\n  (print.i64 (i64.sub {i} {init}))\n  (store.{ty} {tmp} 0 {acc})\n  (ret {bits}))"
+        )
+    }
+
+    /// L6: алиасы — векторизуемый same-address in-place и скалярный
+    /// overlapping-сдвиг по одной базе (доказательство независимости).
+    fn emit_vec_alias_helper(&mut self, name: &str) -> String {
+        let ty = if self.rng.chance(1, 2) { "f64" } else { "f32" };
+        let sz = if ty == "f64" { 8i64 } else { 4 };
+        let count = *self.rng.pick(&[5i64, 8, 9, 13, 17, 21]);
+        let p = self.fresh("p");
+        let k = self.fresh("k");
+        let i = self.fresh("i");
+        let j = self.fresh("j");
+        let s = self.fresh("s");
+        let t = self.fresh("t");
+        let m = self.rng.range(1, 3);
+        let a = self.rng.range(-4, 4);
+        let one = vec_const(ty, "1.0");
+        let two = vec_const(ty, "2.0");
+        let val = vec_i64_conv(ty, &format!("(i64.add (i64.mul {k} {m}) {a})"));
+        let off_i = format!("(i64.mul {i} {sz})");
+        let off_j = format!("(i64.mul {j} {sz})");
+        let off_jm1 = format!("(i64.mul (i64.sub {j} 1) {sz})");
+        let off_t = format!("(i64.mul {t} {sz})");
+        let bits = vec_bits_load(ty, &p, &off_t);
+        format!(
+            "(fn {name} () i64\n  (let ({p} ptr) (alloc_aligned 512 64))\n  (let ({k} i64) 0)\n  (while (i64.lt {k} {count})\n    (store.{ty} {p} (i64.mul {k} {sz}) {val})\n    (set {k} (i64.add {k} 1)))\n  (let ({i} i64) 0)\n  (while (i64.lt {i} {count})\n    (store.{ty} {p} {off_i} ({ty}.add (load.{ty} {p} {off_i}) {one}))\n    (set {i} (i64.add {i} 1)))\n  (let ({j} i64) 1)\n  (while (i64.lt {j} {count})\n    (store.{ty} {p} {off_j} ({ty}.add (load.{ty} {p} {off_jm1}) {two}))\n    (set {j} (i64.add {j} 1)))\n  (let ({s} i64) 0)\n  (let ({t} i64) 0)\n  (while (i64.lt {t} {count})\n    (set {s} (i64.add {s} {bits}))\n    (set {t} (i64.add {t} 1)))\n  (ret {s}))"
+        )
+    }
+
+    /// L6: одна аллокация, `ptr.add` на 512 и непересекающиеся диапазоны
+    /// (доказуемая независимость при константных INIT/N).
+    fn emit_vec_range_helper(&mut self, name: &str) -> String {
+        let ty = if self.rng.chance(1, 2) { "f64" } else { "f32" };
+        let (sz, lanes) = if ty == "f64" { (8i64, 4i64) } else { (4, 8) };
+        let counts = [
+            0,
+            1,
+            lanes - 1,
+            lanes,
+            lanes + 1,
+            2 * lanes - 1,
+            2 * lanes,
+            2 * lanes + 1,
+            31,
+            33,
+        ];
+        let count = *self.rng.pick(&counts);
+        let p = self.fresh("p");
+        let q = self.fresh("q");
+        let k = self.fresh("k");
+        let i = self.fresh("i");
+        let s = self.fresh("s");
+        let t = self.fresh("t");
+        let m = self.rng.range(1, 3);
+        let a = self.rng.range(-4, 4);
+        let one = vec_const(ty, "1.0");
+        let val = vec_i64_conv(ty, &format!("(i64.add (i64.mul {k} {m}) {a})"));
+        let off_i = format!("(i64.mul {i} {sz})");
+        let off_t = format!("(i64.mul {t} {sz})");
+        let bits = vec_bits_load(ty, &q, &off_t);
+        format!(
+            "(fn {name} () i64\n  (let ({p} ptr) (alloc_aligned 1024 64))\n  (let ({q} ptr) (ptr.add {p} 512))\n  (let ({k} i64) 0)\n  (while (i64.lt {k} {count})\n    (store.{ty} {p} (i64.mul {k} {sz}) {val})\n    (set {k} (i64.add {k} 1)))\n  (let ({i} i64) 0)\n  (while (i64.lt {i} {count})\n    (store.{ty} {q} {off_i} ({ty}.add (load.{ty} {p} {off_i}) {one}))\n    (set {i} (i64.add {i} 1)))\n  (let ({s} i64) 0)\n  (let ({t} i64) 0)\n  (while (i64.lt {t} {count})\n    (set {s} (i64.add {s} {bits}))\n    (set {t} (i64.add {t} 1)))\n  (ret {s}))"
+        )
+    }
+
     fn emit_start(&mut self) -> String {
         let mut ctx = Ctx::default();
         let mut body = String::new();
@@ -963,6 +1241,26 @@ impl Gen {
             }
         }
 
+        if self.opts.level >= 6 {
+            let vec_calls: Vec<String> = self
+                .helpers
+                .iter()
+                .filter(|h| {
+                    matches!(
+                        h.kind,
+                        FnKind::VecMask
+                            | FnKind::VecReduce
+                            | FnKind::VecMaskReduce
+                            | FnKind::VecAlias
+                            | FnKind::VecRange
+                    )
+                })
+                .map(|h| h.name.clone())
+                .collect();
+            for name in vec_calls {
+                let _ = writeln!(body, "  (print.hex64 (call {name}))");
+            }
+        }
         let exit_code = if self.rng.chance(1, 8) {
             101
         } else {
@@ -1039,12 +1337,58 @@ impl Gen {
             out.push_str(&text);
             out.push_str("\n\n");
         }
+        if self.opts.level >= 6 {
+            let name = format!("g{}", self.helpers.len());
+            let text = self.emit_vec_mask_helper(&name);
+            self.helpers.push(FnInfo {
+                name,
+                kind: FnKind::VecMask,
+            });
+            out.push_str(&text);
+            out.push_str("\n\n");
+
+            let name = format!("g{}", self.helpers.len());
+            let text = self.emit_vec_reduce_helper(&name);
+            self.helpers.push(FnInfo {
+                name,
+                kind: FnKind::VecReduce,
+            });
+            out.push_str(&text);
+            out.push_str("\n\n");
+
+            let name = format!("g{}", self.helpers.len());
+            let text = self.emit_vec_mask_reduce_helper(&name);
+            self.helpers.push(FnInfo {
+                name,
+                kind: FnKind::VecMaskReduce,
+            });
+            out.push_str(&text);
+            out.push_str("\n\n");
+
+            let name = format!("g{}", self.helpers.len());
+            let text = self.emit_vec_alias_helper(&name);
+            self.helpers.push(FnInfo {
+                name,
+                kind: FnKind::VecAlias,
+            });
+            out.push_str(&text);
+            out.push_str("\n\n");
+
+            let name = format!("g{}", self.helpers.len());
+            let text = self.emit_vec_range_helper(&name);
+            self.helpers.push(FnInfo {
+                name,
+                kind: FnKind::VecRange,
+            });
+            out.push_str(&text);
+            out.push_str("\n\n");
+        }
         out.push_str(&self.emit_start());
         out
     }
 }
 
-/// Сгенерировать программу по seed и уровню (1 или 2).
+/// Сгенерировать программу по seed и уровню (L1–L6).
 ///
 /// Один и тот же `Options` всегда даёт один и тот же текст (детерминизм);
 /// результат проходит sema и кодоген SandyLang.
