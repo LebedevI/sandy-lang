@@ -1,6 +1,9 @@
 # Этап 40. CI и воспроизводимость
 
-Статус: **запланирован** (21.12.2026).  
+Статус: **завершён** (21.12.2026; пункты 1–5 порядка выполнения закрыты:
+тулчейн и скрипты проверок, GitHub Actions и `docs/ci.md`, тесты
+`tests/e2e_stage40.rs`, чистый клон с `scripts/ci.sh` — `CI OK`, приёмка и
+документы). Закрыт A36-08; A36-10 остаётся этапу 41.  
 Основание: [`ROADMAP.md`](ROADMAP.md), этап 40; реестр —
 [`docs/audit-stage-36.md`](../audit-stage-36.md) (A36-08, A36-10).
 
@@ -151,17 +154,45 @@ Actions, так и одной локальной командой с закре�
 
 ## Порядок выполнения
 
-1. `rust-toolchain.toml`, `scripts/check-elf.py`, `scripts/check-determinism.sh`,
+1. ✅ `rust-toolchain.toml`, `scripts/check-elf.py`, `scripts/check-determinism.sh`,
    `scripts/ci.sh`, `scripts/check-sandybridge.sh`; прогнать `scripts/ci.sh`
-   локально (здесь — физический Sandy Bridge).
-2. `.github/workflows/ci.yml`, `docs/ci.md`, раздел в `README.md`.
-3. `tests/e2e_stage40.rs`; `cargo fmt && cargo test`.
-4. Чистый клон репозитория (`git clone` в `/tmp`) → `scripts/ci.sh` (проверка
-   воспроизводимости без локальных артефактов); приёмка: fmt, тесты, 40/40
-   сборок, ELF/ISA 0 нарушений, детерминизм, ограниченный diff, артефакты repro
-   при подменённом компиляторе.
-5. Обновить `docs/results.md`, ROADMAP, `docs/plans/README.md`, статус
-   `stage-40.md`, коммит «Этап 40: ...».
+   локально (здесь — физический Sandy Bridge). **Выполнено (21.12.2026):**
+   тулчейн закреплён на Rust 1.100.1 (профиль minimal + rustfmt);
+   `check-elf.py` проверяет ELF64 x86-64 `EXEC` без `PT_INTERP`/`PT_DYNAMIC`/
+   `DT_NEEDED` и дизассемблер на AVX2/FMA/BMI/AVX-512/VAES/VPCLMULQDQ,
+   256-битные целочисленные операции на `ymm` и регистровые `vbroadcastss/sd`
+   (локаль `LC_ALL=C`); `check-determinism.sh` сверяет `.asm` и ELF двух
+   прогонов на `fastgrep` и `mlp_engine` в `default` и `--bounds-check`;
+   `ci.sh` — 9 шагов до строки `CI OK`; `check-sandybridge.sh` — гейт по 7
+   обязательным и 6 запрещённым флагам CPU, затем `ci.sh`. Прогон
+   `scripts/ci.sh` локально: `CI OK`.
+2. ✅ `.github/workflows/ci.yml`, `docs/ci.md`, раздел в `README.md`.
+   **Выполнено (21.12.2026):** workflow на `push`/`pull_request`, runner
+   `ubuntu-24.04`, `timeout-minutes: 30`, установка Rust по каналу из
+   `rust-toolchain.toml`, `apt-get install nasm binutils`, вызов
+   `scripts/ci.sh`, загрузка `target/ci-repro` и `target/ci-work` артефактом
+   `ci-repro` при `failure()`; `docs/ci.md` с таблицей шагов, командами,
+   версиями, процедурой на Sandy Bridge и известными ограничениями;
+   в README раздел «CI и воспроизводимость» и счётчики.
+3. ✅ `tests/e2e_stage40.rs`; `cargo fmt && cargo test`. **Выполнено
+   (21.12.2026):** 5 тестов — `elf_checker_accepts_compiled_program`,
+   `elf_checker_rejects_avx2_instructions` (ELF с `vpmulld ymm` и
+   `vbroadcastss %xmm` отвергнут, 2 нарушения), `determinism_script_compiles_twice`,
+   `sandybridge_gate_checks_cpu_flags` (ложный `av x`, корректный Sandy Bridge,
+   современный CPU с AVX2/FMA), `ci_workflow_and_scripts_contract` (контракт
+   workflow/`scripts/ci.sh`, точный канал тулчейна, `bash -n` и разбор
+   `check-elf.py`, исполняемые биты); всего 326 тестов, 49 suites.
+4. ✅ Чистый клон репозитория → `scripts/ci.sh`; приёмка. **Выполнено
+   (21.12.2026):** клон без `target/` (коммит `5247f1f`) прошёл `scripts/ci.sh`
+   за **39 с**: 326 passed / 0 failed / 49 suites, 40/40 сборок, `check-elf` —
+   40 файлов / 0 нарушений, детерминизм подтверждён, `sldiff` L1–L5 по
+   4 seed-а — `ok=4 fail=0`; `scripts/check-sandybridge.sh` на Xeon E3-1270 —
+   профиль подтверждён, `CI OK`; негативный прогон подменённого компилятора
+   (`sldiff --seed 9000 --level 2 --count 1`) — код 1, `MISMATCH`, в repro
+   сохранены `seed-9000-L2.sl`/`.report.txt`/`.min.sl` (12 строк).
+5. ✅ Обновить `docs/results.md`, ROADMAP, `docs/plans/README.md`, статус
+   `stage-40.md`, коммит «Этап 40: ...». **Выполнено (21.12.2026)** —
+   см. [`docs/results.md`](../results.md).
 
 ## Границы
 

@@ -404,3 +404,42 @@
   `docs/plans/README.md` (39 — завершён), `docs/plans/stage-39.md` (статус,
   п.5), `docs/audit-stage-36.md` (A36-06 закрыт), `README.md` (абзац о
   закрытии), `docs/repro/stage39/README.md` (каталог репро).
+
+## Этап 40 — 21.12.2026 (CI и воспроизводимость)
+
+* Тулчейн закреплён: `rust-toolchain.toml` — канал **1.100.1** (профиль
+  minimal, компонент rustfmt); локально `rustc 1.100.1`, `cargo 1.100.1`,
+  NASM 2.16.03, GNU ld 2.47, Python 3.14.9.
+* `cargo test`: **326 passed**, 0 failed, **49 suites** (2 unit + 324
+  интеграционных), ~16.5 с; `cargo fmt --check` и `cargo build --release` —
+  пройдены.
+* Чистый клон репозитория (без `target/`) → `scripts/ci.sh`: **CI OK** за
+  **39 с**; `cargo test` — 326 passed / 0 failed / 49 suites; сборка 20
+  программ (`projects/*/*.sl` + `examples/*.sl`) в двух режимах — **40/40**;
+  `scripts/check-elf.py` — **40 файлов, нарушений 0** (ELF64 `EXEC` без
+  `PT_INTERP`/`PT_DYNAMIC`/`DT_NEEDED`, запрещённых инструкций нет);
+  `scripts/check-determinism.sh` — `fastgrep` и `mlp_engine` дали побайтово
+  одинаковые `.asm` и ELF в `default` и `--bounds-check`; ограниченный
+  `sldiff` L1–L5 (`--count 4 --seed 9000`) — `seeds=4 ok=4 fail=0` на каждом
+  уровне.
+* Проверка на физическом Sandy Bridge: `scripts/check-sandybridge.sh` на Intel
+  Xeon E3-1270 (`model name: Intel(R) Xeon(R) CPU E31270 @ 3.40GHz`, флаги
+  `sse4_1 sse4_2 ssse3 avx aes pclmulqdq popcnt`, без AVX2/FMA/BMI/AVX-512) —
+  профиль подтверждён, полный `scripts/ci.sh` — **CI OK**.
+* Негативные проверки (не пустые): собранный nasm+ld ELF с `vpmulld ymm` и
+  регистровым `vbroadcastss %xmm` → `check-elf.py` код 1, **2 нарушения**
+  (256-битная целочисленная AVX2-операция; broadcast из регистра); подменённый
+  компилятор (лишний `print.i64 987654`) → `sldiff --seed 9000 --level 2
+  --count 1` код 1, `MISMATCH seed=9000 level=L2: … stdout отличается`, в
+  repro-каталоге сохранены `seed-9000-L2.sl` (491 Б),
+  `seed-9000-L2.report.txt` (652 Б) и `seed-9000-L2.min.sl` (118 Б, 12 строк).
+* `tests/e2e_stage40.rs` — 5 тестов (ELF-чекер принимает бинарник `sandyc` и
+  ловит AVX2; детерминизм; гейт CPU на подменённом cpuinfo; контракт
+  workflow/скриптов и `bash -n`); `scripts/check-sandybridge.sh` проверен и на
+  синтетическом cpuinfo с AVX2/FMA — отказ с кодом 1.
+* GitHub Actions: `.github/workflows/ci.yml` (push/pull_request, ubuntu-24.04,
+  rustup по `rust-toolchain.toml`, nasm+binutils, `scripts/ci.sh`, артефакт
+  `ci-repro` при падении); первый реальный запуск — на GitHub после push,
+  локально проверен тот же скрипт и контракт файла.
+* Закрыт A36-08 (аудит этапа 36): проверки стали обязательными (CI + один
+  локальный скрипт). A36-10 (перенос `bench/vs_c`) остаётся этапу 41.
