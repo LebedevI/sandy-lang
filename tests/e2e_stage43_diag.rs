@@ -575,3 +575,41 @@ fn json_report_shape_and_dump_spec_keep_v1() {
         assert!(reasons.contains(&new), "нет нового кода {new}: {reasons:?}");
     }
 }
+
+/// Этап 43, пункт 5: за время этапа набор применённых преобразований не
+/// расширялся — ровно три `applied_*` (elementwise/masked/reduction над
+/// f64/f32), остальные девять кодов — только отказы; новые коды этапа 43
+/// (`conditional_load`, `not_implemented_*`) не являются новыми
+/// преобразованиями. Реестр заморожен, чтобы новое преобразование нельзя было
+/// добавить без отдельного этапа и приёмки.
+#[test]
+fn point5_no_new_vectorization_kinds() {
+    use sandyc::vectorize::{OptimizationCategory, OptimizationReason};
+
+    let applied: Vec<&str> = OptimizationReason::ALL
+        .iter()
+        .filter(|reason| reason.category() == OptimizationCategory::Applied)
+        .map(|reason| reason.as_str())
+        .collect();
+    assert_eq!(
+        applied,
+        vec!["applied_elementwise", "applied_masked", "applied_reduction"]
+    );
+    assert_eq!(OptimizationReason::ALL.len(), 12);
+    let count = |category: OptimizationCategory| {
+        OptimizationReason::ALL
+            .iter()
+            .filter(|reason| reason.category() == category)
+            .count()
+    };
+    assert_eq!(count(OptimizationCategory::Applied), 3);
+    assert_eq!(count(OptimizationCategory::Unsafe), 5);
+    assert_eq!(count(OptimizationCategory::Unsupported), 2);
+    assert_eq!(count(OptimizationCategory::NotImplemented), 2);
+    for reason in OptimizationReason::ALL {
+        if reason.as_str().starts_with("not_implemented_") {
+            assert_eq!(reason.category(), OptimizationCategory::NotImplemented);
+            assert_ne!(reason.category(), OptimizationCategory::Applied);
+        }
+    }
+}
