@@ -1,0 +1,95 @@
+#!/bin/bash
+# Обязательные проверки SandyLang (этап 40): локально и в GitHub Actions.
+# Шаги:
+#   1) версии инструментов; 2) cargo fmt --check; 3) cargo build --release;
+#   4) cargo test; 5) сборка всех projects/*/*.sl и examples/*.sl в двух
+#   режимах (default, --bounds-check) во временный каталог; 6) проверка
+#   структуры ELF и ISA Sandy Bridge (scripts/check-elf.py);
+#   7) детерминизм .asm и ELF (scripts/check-determinism.sh);
+#   8) ограниченный differential-прогон sldiff L1–L5 с сохранением repro в
+#   target/ci-repro. Расширенный прогон — отдельно: scripts/diff-fuzz.sh.
+set -euo pipefail
+export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+cd "$(dirname "$0")/.."
+ROOT="$PWD"
+WORK="$ROOT/target/ci-work"
+REPRO="$ROOT/target/ci-repro"
+SANDYC="$ROOT/target/release/sandyc"
+
+say() {
+  printf '\n=== %s ===\n' "$*"
+}
+
+say "Версии инструментов"
+rustc --version
+cargo --version
+nasm -v
+ld --version | head -1
+python3 --version
+
+rm -rf "$WORK" "$REPRO"
+mkdir -p "$WORK/src" "$WORK/default" "$WORK/bounds-check"
+
+say "cargo fmt --check"
+cargo fmt --check
+
+say "cargo build --release"
+cargo build --release
+
+say "cargo test"
+test_log="$WORK/cargo-test.log"
+if ! cargo test 2>&1 | tee "$test_log"; then
+  echo "ci: cargo test завершился с ошибкой" >&2
+  exit 1
+fi
+awk '
+  /^test result/ { p += $4; f += $6; n++ }
+  END {
+    printf "cargo test: %d passed, %d failed, %d suites\n", p, f, n
+    if (f + 0 > 0) exit 1
+  }
+' "$test_log"
+
+say "Сборка projects/*/*.sl и examples/*.sl (default + --bounds-check)"
+bins=()
+count=0
+for src in projects/*/*.sl examples/*.sl; do
+  proj=$(basename "$(dirname "$src")")
+  stem=$(basename "$src" .sl)
+  local_src="$WORK/src/${proj}_${stem}.sl"
+  cp "$src" "$local_src"
+  for mode in default bounds-check; do
+    flags=()
+    if [ "$mode" = "bounds-check" ]; then
+      flags+=(--bounds-check)
+    fi
+    out="$WORK/$mode/${proj}_${stem}"
+    if ! "$SANDYC" "${flags[@]}" "$local_src" -o "$out" >/dev/null; then
+      echo "ci: не собрался $src ($mode)" >&2
+      exit 1
+    fi
+    bins+=("$out")
+    count=$((count + 1))
+  done
+done
+echo "собрано бинарников: $count"
+
+say "Проверка ELF и ISA Sandy Bridge"
+python3 scripts/check-elf.py "${bins[@]}"
+
+say "Детерминизм генерации (.asm и ELF)"
+SANDYC="$SANDYC" SANDY_CI_WORK="$WORK" scripts/check-determinism.sh
+
+say "Ограниченный differential-прогон (sldiff, L1–L5)"
+for level in 1 2 3 4 5; do
+  if ! timeout 120 "$ROOT/target/release/sldiff" \
+    --sandyc "$SANDYC" \
+    --level "$level" --count 4 --seed "${SANDY_CI_SEED:-9000}" \
+    --repro-dir "$REPRO"; then
+    rc=$?
+    echo "ci: sldiff L$level провалился (код $rc); repro: $REPRO" >&2
+    exit "$rc"
+  fi
+done
+
+say "CI OK"

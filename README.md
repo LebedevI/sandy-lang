@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **313 тестами**: 311 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 2 — unit-тесты.
+закреплена **326 тестами**: 324 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 2 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -36,7 +36,9 @@ echo $?    # 45 — сумма чисел от 0 до 9
 ```
 
 Для компиляции нужны Rust, NASM и GNU ld; `ffmpeg` требуется только проектам,
-которые создают видео или анализируют аудио.
+которые создают видео или анализируют аудио. Версия Rust закреплена в
+[`rust-toolchain.toml`](rust-toolchain.toml) (`1.100.1`, `rustup` подхватит её
+автоматически); NASM 2.16 и GNU binutils — из дистрибутива.
 
 ## 1. Обзор и архитектура компилятора
 
@@ -66,7 +68,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/slgen.rs` | 1 060 | генератор типизированных случайных программ (L1–L5) |
 | `src/bin/slgen.rs` | 140 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 737 | differential-стенд `sldiff`: slgen → sandyc × варианты → ELF vs модель, repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–39, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**319** интеграционных + 2 unit-теста) |
+| `tests/` | — | e2e по этапам 2–40, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**324** интеграционных + 2 unit-теста) |
 | `SPEC.md` | — | спецификация языка и JSON-контрактов — документация для LLM |
 
 Пайплайн: `.sl` → лексер → парсер (AST) → семантический анализ → **выход для
@@ -288,14 +290,25 @@ failing case (`seed-<S>-L<L>.min.sl` — ddmin по функциям и стро
 `5513233ceef03ce3048e3af86c261167`) побайтово совпали с `1de57cd`; модель
 (`interp.rs`/`memory.rs`/`simd.rs`) не обращается к `codegen`/`vectorize`/
 `inline`. A36-06 из аудита этапа 36 закрыт; каталог репро —
-`docs/repro/stage39/README.md`; следующий — этап 40 (CI и воспроизводимость).
+`docs/repro/stage39/README.md`.
+
+Этап 40 (завершён 21.12.2026): обязательные проверки автоматизированы —
+`rust-toolchain.toml` (Rust 1.100.1), `scripts/ci.sh`, `scripts/check-elf.py`
+(ELF64 `EXEC` без libc + 0 запрещённых инструкций Sandy Bridge),
+`scripts/check-determinism.sh` (`.asm` и ELF двух прогонов на `fastgrep` и
+`mlp_engine` в обоих режимах), `scripts/check-sandybridge.sh` (гейт по флагам
+CPU + полный прогон), `.github/workflows/ci.yml` (push/PR, артефакт `ci-repro`
+при падении) и `docs/ci.md`. Чистый клон проходит `scripts/ci.sh`: **326
+passed**, 0 failed, 49 suites; 40/40 сборок, ELF/ISA — нарушений 0,
+детерминизм подтверждён, ограниченный differential L1–L5 — 0 расхождений;
+A36-08 закрыт.
 
 ## 3. Проекты и инструменты
 
 ### Тесты и CLI
 
 ```bash
-cargo test    # 321 тест: 319 интеграционных (ELF, differential, модель L1–L5, стенд) + 2 unit
+cargo test    # 326 тестов: 324 интеграционных (ELF, differential, модель L1–L5, стенд) + 2 unit
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
 cargo run -q --bin slgen -- --seed 1 --level 3 --out prog.sl   # генератор программ (L1–L5)
@@ -326,6 +339,26 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 `--check --diagnostics=json` → исправление по стабильным `code`/`details` →
 обычная JSON-сборка → запуск ELF. В `optimizations` возвращаются применённые
 виды векторизации либо стабильные причины отказа для float-циклов-кандидатов.
+
+### CI и воспроизводимость
+
+Обязательные проверки — те же локально и в GitHub Actions (`ubuntu-24.04`,
+`.github/workflows/ci.yml`):
+
+```bash
+scripts/ci.sh                  # fmt, build, cargo test, 40/40 сборок, ELF/ISA, детерминизм, diff L1–L5
+scripts/check-sandybridge.sh   # гейт по флагам CPU Sandy Bridge + scripts/ci.sh
+scripts/check-elf.py target/ci-work/default/*   # статический EXEC + 0 запрещённых инструкций
+scripts/check-determinism.sh   # побайтовое совпадение .asm и ELF двух прогонов
+```
+
+`scripts/ci.sh` собирает все 20 программ (`projects/` и `examples/`) в
+`default` и `--bounds-check` во временный каталог, проверяет структуру ELF и
+отсутствие AVX2/FMA/BMI/AVX-512/VAES, детерминизм на `fastgrep` и `mlp_engine`
+и ограниченный differential-прогон `sldiff` L1–L5 (repro — в `target/ci-repro`,
+в Actions при падении уходит артефактом `ci-repro`). Расширенный прогон —
+`scripts/diff-fuzz.sh`, детали и процедура на физическом Sandy Bridge —
+[`docs/ci.md`](docs/ci.md).
 
 ### Прикладные проекты (`projects/`)
 
@@ -392,11 +425,11 @@ ffprobe projects/synth/track.wav      # pcm_s16le, 48000 Hz, 2 ch, 16.00 s
 
 ## Итог
 
-37 этапов: от парсера S-выражений до автоинлайнинга, `cmov`, автовекторизации
+40 этапов: от парсера S-выражений до автоинлайнинга, `cmov`, автовекторизации
 редукций и масок, трассировщика лучей, HTTP-сервера, ML-рантайма с CRC32C и
 аудиосинтезатора — всё на одном языке, одним компилятором без зависимостей,
-с детерминированной сборкой и 313 тестами, включая 311 проверок настоящих
-ELF-бинарников.
+с детерминированной сборкой, обязательным CI и 326 тестами, включая 324
+проверки настоящих ELF-бинарников.
 
 ## Лицензия
 
