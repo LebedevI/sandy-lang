@@ -1,0 +1,10 @@
+(fn _start () void
+  (let (x ptr) (alloc_aligned 64 64))
+  (let (y ptr) (alloc_aligned 256 64))
+  (let (px ptr) (ptr.add x 100000000000))
+  (let (i i64) 0)
+  (while (i64.lt i 0)
+    (store.f64 y (i64.mul i 8) (f64.add (load.f64 y (i64.mul i 8)) (load.f64 px 0)))
+    (set i (i64.add i 1)))
+  (print.i64 0)
+  (sys.exit 0))

@@ -149,11 +149,31 @@ fn conv_result_ty(op: &str) -> Option<Ty> {
 }
 
 /// Конверсия, допустимая в векторизуемом значении, с проверкой аргумента.
+///
+/// Аргумент `i64.to_f64`/`i64.to_f32` раскрывается broadcast-ом до цикла,
+/// поэтому в нём нет операций, способных дать trap (`i64.div`/`i64.rem`):
+/// иначе цикл с нулём итераций (или нетакнутая ветвь маски) получил бы
+/// SIGFPE раньше скалярного кода.
 fn conv_arg_ok(op: &str, arg: &Expr, scope: &BTreeMap<String, Ty>, ind: &str) -> bool {
     match op {
-        "i64.to_f64" | "i64.to_f32" => is_i64_expr(arg, scope, ind),
+        "i64.to_f64" | "i64.to_f32" => is_nontrapping_i64_expr(arg, scope, ind),
         "f32.to_f64" => is_scalar_expr(arg, Ty::F32, scope, ind),
         "f64.to_f32" => is_scalar_expr(arg, Ty::F64, scope, ind),
+        _ => false,
+    }
+}
+
+/// Чистое i64-выражение без trap-операций (`i64.div`/`i64.rem`): годится
+/// для hoist-конверсии в broadcast.
+fn is_nontrapping_i64_expr(e: &Expr, scope: &BTreeMap<String, Ty>, ind: &str) -> bool {
+    match e {
+        Expr::Int { .. } => true,
+        Expr::Ident { name, .. } => name != ind && scope.get(name) == Some(&Ty::I64),
+        Expr::Call { op, args, .. } => {
+            op.starts_with("i64.")
+                && !matches!(op.as_str(), "i64.div" | "i64.rem")
+                && args.iter().all(|a| is_nontrapping_i64_expr(a, scope, ind))
+        }
         _ => false,
     }
 }
@@ -613,11 +633,15 @@ impl VecFn {
             });
         }
         if let Some(acc) = &reduce_acc {
+            // Аддитивная единица IEEE-754, сохраняющая знак нуля: -0.0 + x
+            // побитово равен x (включая x = -0.0 и +0.0), тогда как +0.0
+            // превращает -0.0 в +0.0. Без этого сумма всех -0.0 и пустая
+            // редукция теряли знак нуля, инактивный с точки зрения скаляра.
             for k in 0..n_accs {
                 stmts.push(Stmt::Let {
                     name: acc_vec_name(acc, k),
                     ty: elem.vec,
-                    value: call(elem.bcast, vec![float_zero(span)], span),
+                    value: call(elem.bcast, vec![float_neg_zero(span, elem.scalar)], span),
                     span,
                 });
             }
@@ -888,9 +912,14 @@ impl VecFn {
                     {
                         if let (Some(acc), Some(delta)) = (p.acc, t_delta) {
                             let aname = acc_vec_name(acc, acc_idx);
+                            // В неактивных ланках прибавляем -0.0 (аддитивную
+                            // единицу, сохраняющую знак нуля), а не +0.0 из
+                            // `and(delta, mask)`: иначе пропущенное ветвью
+                            // прибавление меняло бы -0.0 аккумулятора на +0.0.
+                            let negzero = self.hoist_bcast(float_neg_zero(*span, elem.scalar));
                             let masked = call(
-                                &format!("avx.and_{}", elem.suffix),
-                                vec![delta, mask],
+                                &format!("avx.blendv_{}", elem.suffix),
+                                vec![negzero, delta, mask],
                                 *span,
                             );
                             out.push(Stmt::Set {
@@ -967,8 +996,12 @@ impl VecFn {
                 if op.starts_with("load.") {
                     let (coef, res) = affine(&args[1], p.ind, &p.aff, p.scope).unwrap_or((0, None));
                     if coef == 0 {
-                        // Инвариантная загрузка: один элемент на все ланки.
-                        return self.hoist_bcast(e.clone());
+                        // Инвариантная загрузка: broadcast на месте использования
+                        // внутри векторного тела. Выносить её до цикла нельзя:
+                        // цикл может не выполнить ни одной векторной итерации
+                        // (INIT >= N, N < step), и тогда скалярный код не читал
+                        // бы этот адрес вовсе (возможен SIGSEGV на границе).
+                        return call(elem.bcast, vec![e.clone()], *span);
                     }
                     let off = vec_offset(&self.emit_ind, coef, res, elem, shift, *span);
                     return call(
@@ -1075,7 +1108,14 @@ fn affine(
                     return None; // i²
                 }
                 if ca == 0 && cb == 0 {
-                    return Some((0, combine_res(ra, rb, true, *span)));
+                    // Произведение инвариантных остатков обязано остаться
+                    // умножением (а не сложением): иначе `(i64.mul 2^32 2^32)`
+                    // в адресе считалось бы как 2*2^32 и адрес уезжал.
+                    let res = match (ra, rb) {
+                        (Some(x), Some(y)) => Some(call("i64.mul", vec![x, y], *span)),
+                        _ => None,
+                    };
+                    return Some((0, res));
                 }
                 let (c, r, v) = if ca != 0 {
                     let v = int_const(&args[1])?;
@@ -1542,8 +1582,16 @@ fn tree_sum(names: &[String], sfx: &str, span: Span) -> Expr {
     )
 }
 
-fn float_zero(span: Span) -> Expr {
-    Expr::Float { value: 0.0, span }
+/// Скалярный `-0.0` нужного типа: литерал для f64 и `f64.to_f32 -0.0` для
+/// f32 (низкие 32 бита f64-литерала `-0.0` — нули, поэтому прямой Float в
+/// `avx.broadcast_ss` дал бы +0.0).
+fn float_neg_zero(span: Span, scalar: Ty) -> Expr {
+    let lit = Expr::Float { value: -0.0, span };
+    match scalar {
+        Ty::F64 => lit,
+        Ty::F32 => call("f64.to_f32", vec![lit], span),
+        _ => unreachable!(),
+    }
 }
 
 fn pointer_origins(f: &FnDef) -> BTreeMap<String, PtrOrigin> {

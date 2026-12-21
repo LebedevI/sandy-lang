@@ -53,13 +53,14 @@ fn align_up(v: usize, a: usize) -> usize {
     v.div_ceil(a) * a
 }
 
-/// Константный ноль в аргументе broadcast: `0`, `0.0` или `(i64.to_f32 0)`.
+/// Константный ноль в аргументе broadcast: `0`, `+0.0` или `(i64.to_f32 0)`.
 /// Такой broadcast на Sandy Bridge заменяется на `vxorps`/`vxorpd`/`vpxor` —
-/// идиому нулевой латентности без обращения к памяти.
+/// идиому нулевой латентности без обращения к памяти. `-0.0` сюда НЕ входит:
+/// он отличается знаком бита и не должен превращаться в +0.0.
 fn is_const_zero(e: &Expr) -> bool {
     match e {
         Expr::Int { value, .. } => *value == 0,
-        Expr::Float { value, .. } => *value == 0.0,
+        Expr::Float { value, .. } => value.to_bits() == 0,
         Expr::Call { op, args, .. } => {
             matches!(op.as_str(), "i64.to_f32" | "i64.to_f64")
                 && matches!(args.as_slice(), [Expr::Int { value: 0, .. }])
