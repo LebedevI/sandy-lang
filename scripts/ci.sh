@@ -80,7 +80,7 @@ python3 scripts/check-elf.py "${bins[@]}"
 say "Детерминизм генерации (.asm и ELF)"
 SANDYC="$SANDYC" SANDY_CI_WORK="$WORK" scripts/check-determinism.sh
 
-say "Ограниченный differential-прогон (sldiff, L1–L5)"
+say "Ограниченный differential-прогон (sldiff, L1–L6)"
 for level in 1 2 3 4 5 6; do
   if ! timeout 120 "$ROOT/target/release/sldiff" \
     --sandyc "$SANDYC" \
