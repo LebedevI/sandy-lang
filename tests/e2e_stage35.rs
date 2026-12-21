@@ -484,7 +484,7 @@ fn dump_spec_is_complete_sorted_and_deterministic() {
         "sandybridge"
     );
     assert_eq!(json.get("diagnostic_codes").array().len(), 23);
-    assert_eq!(json.get("optimization_reasons").array().len(), 9);
+    assert_eq!(json.get("optimization_reasons").array().len(), 10);
     assert_eq!(json.get("types").array().len(), 11);
 
     let operations = json.get("operations").array();
@@ -576,6 +576,11 @@ fn optimization_rejection_reasons_and_scalar_silence() {
             "conditional_store",
             "(if 1 (store.f64 y (i64.mul i 8) (load.f64 x (i64.mul i 8))))",
             "conditional_store",
+        ),
+        (
+            "conditional_load",
+            "(let (v f64) (load.f64 x (i64.mul i 8))) (let (r f64) 0.0) (if (f64.gt v 0.0) (set r (load.f64 y (i64.mul i 8)))) (store.f64 y (i64.mul i 8) r)",
+            "conditional_load",
         ),
         (
             "external_accumulator",

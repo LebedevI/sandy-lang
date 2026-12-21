@@ -201,6 +201,7 @@ pub enum OptimizationReason {
     UnsupportedExpression,
     PossibleAlias,
     ConditionalStore,
+    ConditionalLoad,
     ExternalAccumulator,
     FloatReassociationDisabled,
 }
@@ -214,6 +215,7 @@ impl OptimizationReason {
         OptimizationReason::UnsupportedExpression,
         OptimizationReason::PossibleAlias,
         OptimizationReason::ConditionalStore,
+        OptimizationReason::ConditionalLoad,
         OptimizationReason::ExternalAccumulator,
         OptimizationReason::FloatReassociationDisabled,
     ];
@@ -227,6 +229,7 @@ impl OptimizationReason {
             OptimizationReason::UnsupportedExpression => "unsupported_expression",
             OptimizationReason::PossibleAlias => "possible_alias",
             OptimizationReason::ConditionalStore => "conditional_store",
+            OptimizationReason::ConditionalLoad => "conditional_load",
             OptimizationReason::ExternalAccumulator => "external_accumulator",
             OptimizationReason::FloatReassociationDisabled => "float_reassociation_disabled",
         }
@@ -489,6 +492,14 @@ impl VecFn {
         }
         if has_conditional_store(&mid) {
             return Err(fail(OptimizationReason::ConditionalStore));
+        }
+        // Ветка `if` исполняется спекулятивно для всех ланок векторного шага:
+        // загрузка внутри неё прочитала бы адреса ланок, для которых скалярный
+        // код её не выполнял (возможен выход за границу буфера). Загрузки в
+        // условии верхнего уровня `if` исполняются и скаляром, поэтому
+        // допустимы; вложенные условия и тела ветвей — нет.
+        if has_conditional_load(&mid) {
+            return Err(fail(OptimizationReason::ConditionalLoad));
         }
 
         // Редукция возможна только по внешнему f64/f32 аккумулятору и только
@@ -1261,19 +1272,27 @@ impl<'a> LoopParser<'a> {
                         Some(b) => self.parse_ops(b, next)?,
                         None => Vec::new(),
                     };
+                    let then_reduces = then_ops
+                        .iter()
+                        .filter(|o| matches!(o, BodyOp::Reduce { .. }))
+                        .count();
                     if else_ops.iter().any(|o| matches!(o, BodyOp::Reduce { .. }))
-                        || then_ops
-                            .iter()
-                            .filter(|o| matches!(o, BodyOp::Reduce { .. }))
-                            .count()
-                            > 1
+                        || then_reduces > 1
                     {
                         return None;
                     }
-                    if let Some(BodyOp::Reduce { .. }) = then_ops.first() {
-                        if t_len != 1 || e_len != 0 || depth != 1 {
-                            return None;
-                        }
+                    // Условная редукция реализована только для ровно одного
+                    // `Reduce` в then-ветви верхнего уровня `if` (маскированное
+                    // прибавление через `avx.and`). Любые дополнительные
+                    // операции в ветви дали бы молча потерянное обновление
+                    // аккумулятора в векторизованном коде — отказ.
+                    if then_reduces == 1
+                        && (t_len != 1
+                            || e_len != 0
+                            || depth != 1
+                            || !matches!(then_ops[0], BodyOp::Reduce { .. }))
+                    {
+                        return None;
                     }
                     out.push(BodyOp::IfMask {
                         cond: cond.clone(),
@@ -1411,6 +1430,44 @@ fn has_conditional_store(body: &[Stmt]) -> bool {
             } => scan(then_body, true) || else_body.as_deref().is_some_and(|body| scan(body, true)),
             Stmt::While { body, .. } => scan(body, true),
             _ => false,
+        })
+    }
+    scan(body, false)
+}
+
+/// Загрузка памяти в условно исполняемой ветви (then/else любого `if`
+/// или условие вложенного `if`). Векторная маска исполняет ветвь для всех
+/// ланок, поэтому такую загрузку нельзя спекулировать; условие верхнего
+/// уровня `if` исполняется скаляром на каждой итерации и безопасно.
+fn has_conditional_load(body: &[Stmt]) -> bool {
+    fn expr_has_load(e: &Expr) -> bool {
+        match e {
+            Expr::Call { op, args, .. } => {
+                op.starts_with("load.") || args.iter().any(expr_has_load)
+            }
+            _ => false,
+        }
+    }
+    fn scan(body: &[Stmt], conditional: bool) -> bool {
+        body.iter().any(|stmt| match stmt {
+            Stmt::Let { value, .. } | Stmt::Set { value, .. } => {
+                conditional && expr_has_load(value)
+            }
+            Stmt::Expr(e) => conditional && expr_has_load(e),
+            Stmt::Ret { value, .. } => conditional && value.as_ref().is_some_and(expr_has_load),
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                (conditional && expr_has_load(cond))
+                    || scan(then_body, true)
+                    || else_body.as_deref().is_some_and(|b| scan(b, true))
+            }
+            Stmt::While { cond, body, .. } => {
+                conditional && (expr_has_load(cond) || scan(body, true))
+            }
         })
     }
     scan(body, false)
