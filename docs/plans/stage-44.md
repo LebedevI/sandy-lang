@@ -1,9 +1,14 @@
 # Этап 44. Стабилизация интерфейса для LLM
 
-Статус: **запланирован 21.12.2026**. Основание:
-[`ROADMAP.md`](ROADMAP.md), этап 44; [`PLANS.txt`](PLANS.txt) §7; предыдущие
-этапы 34–35 и [`stage-43.md`](stage-43.md). План не меняет кодогенератор,
-автовекторизацию и ABI.
+Статус: **завершён 22.12.2026**. Части 1–4 реализованы: диагностика и
+JSON-рендер схемы 2 (`kind`/`severity`/`details`/`recommendation`), режим
+`--llm` и справка в stdout с кодом 0, манифест `--dump-spec` версии 2 с
+каталогами, `tests/e2e_stage44.rs` (6 тестов) и обновлённые ожидания v2 в
+`e2e_stage35`/`e2e_stage43_diag`. Итог: 363 теста, 56 suites, `scripts/ci.sh`
+— `CI OK`, `.asm` 27 исходников побайтово совпал с `726a2c7`.
+Основание: [`ROADMAP.md`](ROADMAP.md), этап 44; [`PLANS.txt`](PLANS.txt) §7;
+предыдущие этапы 34–35 и [`stage-43.md`](stage-43.md). План не меняет
+кодогенератор, автовекторизацию и ABI.
 
 ## Цель
 
@@ -368,3 +373,32 @@ LLM должен по одному машинному выводу понима�
 | Манифест | `spec_version = 2`, `report_schema_version = 2`; `types=11`, `operations=171` (сортированы), `diagnostic_catalog=23`, `optimization_catalog=12`, категории=4; каталоги согласованы с `ALL` |
 | Совместимость | текстовая диагностика и коды возврата не изменились (кроме `-h`: stdout/0); старые тесты обновлены до v2 без удаления проверок; новых зависимостей нет |
 | Проверки | `cargo fmt --check && cargo test` зелёные (прежние 354 + новые `e2e_stage44`); `env -u DISPLAY ./scripts/ci.sh` — `CI OK` (40/40, ELF/ISA 0, детерминизм, `sldiff` L1–L6); `bench/vs_c/check.py` — все 7 бенчмарков в допуске; `.asm` примеров/проектов/b1–b7 не изменился относительно этапа 43 |
+
+## Итог реализации (22.12.2026)
+
+**Код.** `src/diagnostic.rs` — `Severity`, `DiagnosticKind` (19), `kind()`,
+`stage()`, `recommendation_for(code, details)`, рендер диагностики v2
+(`code`, `kind`, `severity`, `stage`, `message`, `span`, `details`,
+`recommendation`) и `schema_version: 2`; `Diagnostic::kind/severity/
+recommendation`. `src/lexer.rs`, `src/parser.rs`, `src/sema.rs`, `src/main.rs`
+— структурированные `details` в местах создания диагностик, `hint_unsupported`
+возвращает `(feature, hint)`. `src/main.rs` — флаг `--llm`, приоритет
+`-h`/`--help` (stdout, код 0), JSON-ошибки CLI при наличии `--llm`/
+`--diagnostics=json`, обновлённая справка. `src/spec.rs` — манифест v2:
+`spec_version: 2`, `report_schema_version: 2`, `diagnostic_catalog` (23),
+`optimization_catalog` (12) в фиксированном порядке полей.
+
+**Тесты.** Новый `tests/e2e_stage44.rs` — 6 тестов; 4 unit-теста в
+`src/diagnostic.rs`; `tests/e2e_stage35.rs` и `tests/e2e_stage43_diag.rs`
+переведены на v2 без удаления проверок. Итого **363 теста (358 интеграционных +
+5 unit), 56 suites**, 0 failed.
+
+**Приёмка** (`env -u DISPLAY ./scripts/ci.sh`, 22.12.2026): `cargo fmt
+--check`, `cargo build --release`, `cargo test` — 363 passed; 40/40 сборок
+`projects/`+`examples/` в default/`--bounds-check`; `check-elf.py` — 40
+файлов/0 нарушений; детерминизм `fastgrep`/`mlp_engine` (`.asm`/ELF); `sldiff`
+L1–L6 `seeds=4 ok=4 fail=0`; `CI OK`. `bench/vs_c/run_all.py` — 245.2 с,
+выводы 42 бинарников совпали, `check.py` — 7/7 в допуске (инструкции 1.000×,
+такты 1.001–1.019×). `.asm` 27 исходников (`examples/`, `projects/`,
+b1–b7) побайтово совпал с `726a2c7`. GitHub Actions по коммиту этапа —
+проверяется при публикации.

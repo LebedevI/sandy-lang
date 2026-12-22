@@ -1,6 +1,7 @@
 //! Этап 43, пункт 4: смысловые категории причин векторизации, точный span
-//! операции/выражения внутри цикла, новые коды «не реализовано» и обратная
-//! совместимость схемы JSON v1 / стабильных кодов.
+//! операции/выражения внутри цикла, новые коды «не реализовано». Этап 44
+//! перевёл отчёт и манифест на схему 2 (schema_version/spec_version = 2) без
+//! изменения полей заметок `optimizations`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -501,9 +502,9 @@ fn categories_new_codes_and_exact_spans() {
 }
 
 #[test]
-fn json_report_shape_and_dump_spec_keep_v1() {
+fn json_report_shape_and_dump_spec_v2() {
     let dir = workdir("schema");
-    // Сырой JSON: новые поля additive, версия схемы 1 и старые ключи на месте.
+    // Сырой JSON (схема 2): поля optimizations не изменились этапом 44.
     let src = r#"(fn _start () void
   (let (x ptr) (alloc_aligned 256 64))
   (let (i i64) 0)
@@ -516,7 +517,7 @@ fn json_report_shape_and_dump_spec_keep_v1() {
     let (out, notes, text) = compile(&dir, "raw", src, &[]);
     assert!(out.status.success());
     assert_eq!(notes.len(), 1);
-    assert!(text.starts_with("{\"schema_version\":1,"), "{text}");
+    assert!(text.starts_with("{\"schema_version\":2,"), "{text}");
     assert!(
         text.contains(
             "\"span\":{\"line\":5,\"column\":5},\"loop_span\":{\"line\":4,\"column\":3},\"pass\":\"vectorize\",\"status\":\"rejected\",\"reason\":\"possible_alias\",\"category\":\"unsafe\""
@@ -524,8 +525,8 @@ fn json_report_shape_and_dump_spec_keep_v1() {
         "порядок и состав полей заметки изменились без согласования схемы: {text}"
     );
 
-    // --dump-spec: schema/spec_version остаются 1, причины — 10 старых + 2 новых,
-    // категории перечислены явно.
+    // --dump-spec: spec_version 2 и report_schema_version 2, причины — 10 старых
+    // + 2 новых, категории перечислены явно.
     let spec = Command::new(BIN)
         .arg("--dump-spec")
         .output()
@@ -533,7 +534,10 @@ fn json_report_shape_and_dump_spec_keep_v1() {
     assert!(spec.status.success());
     assert!(spec.stderr.is_empty());
     let text = String::from_utf8(spec.stdout).unwrap();
-    assert!(text.starts_with("{\"spec_version\":1,"), "{text}");
+    assert!(
+        text.starts_with("{\"spec_version\":2,\"report_schema_version\":2,"),
+        "{text}"
+    );
     assert!(
         text.contains(
             "\"optimization_categories\":[\"applied\",\"unsafe\",\"unsupported\",\"not_implemented\"]"

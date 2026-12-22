@@ -260,7 +260,7 @@ fn json_check_build_and_elf_preservation() {
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
         format!(
-            "{{\"schema_version\":1,\"status\":\"ok\",\"file\":\"{}\",\"artifact\":null,\"diagnostics\":[],\"optimizations\":[]}}\n",
+            "{{\"schema_version\":2,\"status\":\"ok\",\"file\":\"{}\",\"artifact\":null,\"diagnostics\":[],\"optimizations\":[]}}\n",
             file.display()
         )
     );
@@ -304,7 +304,13 @@ fn json_frontend_errors_details_and_escaping() {
         for diagnostic in json.get("diagnostics").array() {
             assert_eq!(diagnostic.get("code").string(), code);
             assert_eq!(diagnostic.get("stage").string(), stage);
-            assert!(diagnostic.get("details").array_or_object());
+            assert!(
+                matches!(diagnostic.get("details"), Json::Object(_)),
+                "details должен быть объектом"
+            );
+            assert_eq!(diagnostic.get("severity").string(), "error");
+            assert!(!diagnostic.get("kind").string().is_empty());
+            assert!(!diagnostic.get("recommendation").string().is_empty());
         }
     }
 
@@ -350,16 +356,6 @@ fn json_frontend_errors_details_and_escaping() {
         assert!(out.stderr.is_empty());
         let json = JsonParser::new(std::str::from_utf8(&out.stdout).unwrap().trim()).parse();
         assert!(json.get("file").string().contains('\u{fffd}'));
-    }
-}
-
-trait EmptyObjectCheck {
-    fn array_or_object(&self) -> bool;
-}
-
-impl EmptyObjectCheck for Json {
-    fn array_or_object(&self) -> bool {
-        matches!(self, Json::Object(fields) if fields.is_empty())
     }
 }
 
@@ -427,6 +423,8 @@ fn tool_failures_are_single_json_reports() {
     let diagnostic = &json.get("diagnostics").array()[0];
     assert_eq!(diagnostic.get("code").string(), "E_TOOL_FAILED");
     assert_eq!(diagnostic.get("stage").string(), "assemble");
+    assert_eq!(diagnostic.get("details").get("tool").string(), "nasm");
+    assert_eq!(diagnostic.get("details").get("exit_code").string(), "7");
     let message = diagnostic.get("message").string();
     assert!(message.contains("stderr-line"));
     assert!(message.contains("nasm завершился с ошибкой"));
@@ -458,6 +456,8 @@ fn tool_failures_are_single_json_reports() {
     let diagnostic = &json.get("diagnostics").array()[0];
     assert_eq!(diagnostic.get("code").string(), "E_TOOL_FAILED");
     assert_eq!(diagnostic.get("stage").string(), "link");
+    assert_eq!(diagnostic.get("details").get("tool").string(), "ld");
+    assert_eq!(diagnostic.get("details").get("exit_code").string(), "9");
     let message = diagnostic.get("message").string();
     assert!(message.contains("ld-stdout"));
     assert!(message.contains("ld-stderr"));
@@ -474,7 +474,8 @@ fn dump_spec_is_complete_sorted_and_deterministic() {
     assert_eq!(first.stdout, second.stdout);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     let json = JsonParser::new(std::str::from_utf8(&first.stdout).unwrap().trim()).parse();
-    assert_eq!(json.get("spec_version").number(), 1);
+    assert_eq!(json.get("spec_version").number(), 2);
+    assert_eq!(json.get("report_schema_version").number(), 2);
     assert_eq!(
         json.get("compiler_version").string(),
         env!("CARGO_PKG_VERSION")
@@ -484,8 +485,10 @@ fn dump_spec_is_complete_sorted_and_deterministic() {
         "sandybridge"
     );
     assert_eq!(json.get("diagnostic_codes").array().len(), 23);
+    assert_eq!(json.get("diagnostic_catalog").array().len(), 23);
     assert_eq!(json.get("optimization_categories").array().len(), 4);
     assert_eq!(json.get("optimization_reasons").array().len(), 12);
+    assert_eq!(json.get("optimization_catalog").array().len(), 12);
     assert_eq!(json.get("types").array().len(), 11);
 
     let operations = json.get("operations").array();

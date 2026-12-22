@@ -1187,66 +1187,95 @@ ABI и syscall; идентичность пришлось бы хранить р
 недостижимый код, `inline fn`, строковые литералы и запрещённые на Sandy Bridge
 инструкции.
 
-### 9.1. JSON-отчёт сборки, схема 1
+### 9.1. JSON-отчёт сборки, схема 2
 
-`--diagnostics=json` печатает в stdout ровно один JSON-объект и перевод строки;
-stderr пуст, verbose-строки и текстовая сводка подавляются. Вывод `nasm`/`ld`
-при ошибке включается в `message`, а не печатается отдельно.
+`--diagnostics=json` и `--llm` печатают в stdout ровно один JSON-объект и
+перевод строки; stderr пуст, verbose-строки и текстовая сводка подавляются.
+Вывод `nasm`/`ld` при ошибке включается в `message`, а не печатается отдельно.
+Ошибки CLI (неизвестная опция, отсутствующий вход, конфликт флагов) в этих
+режимах тоже печатаются одним JSON-объектом с `file: ""` и кодом 2.
 
 Успешный `--check`:
 
 ```json
-{"schema_version":1,"status":"ok","file":"prog.sl","artifact":null,"diagnostics":[],"optimizations":[]}
+{"schema_version":2,"status":"ok","file":"prog.sl","artifact":null,"diagnostics":[],"optimizations":[]}
 ```
 
 Ошибка:
 
 ```json
-{"schema_version":1,"status":"error","file":"prog.sl","artifact":null,"diagnostics":[{"code":"E_SEMA_TYPE_MISMATCH","severity":"error","stage":"sema","message":"...","span":{"line":3,"column":12},"details":{"operation":"i64.add","argument":"1","expected":"i64","actual":"vec8f"}}],"optimizations":[]}
+{"schema_version":2,"status":"error","file":"prog.sl","artifact":null,"diagnostics":[{"code":"E_SEMA_TYPE_MISMATCH","kind":"type_mismatch","severity":"error","stage":"sema","message":"...","span":{"line":3,"column":12},"details":{"actual":"vec8f","argument":"2","expected":"i64","operation":"i64.add"},"recommendation":"Исправьте аргумент 2 операции `i64.add`: ожидается тип `i64`, получен `vec8f`; неявных приведений в SandyLang нет."}],"optimizations":[]}
 ```
 
-* `schema_version` равен 1; несовместимые изменения требуют новой версии.
+* `schema_version` равен 2 (этап 44; v1 несовместимо расширена полями `kind`
+  и `recommendation`). Поля верхнего уровня и их порядок: `schema_version`,
+  `status`, `file`, `artifact`, `diagnostics`, `optimizations`.
 * `status` — `ok`/`error`; `artifact` — путь к `.asm` при `-S`, путь к ELF при
   обычной успешной сборке, иначе `null`.
-* `span` — `null` для CLI/IO и ошибок без исходной позиции.
+* `span` — `null` для CLI/IO и ошибок без исходной позиции, иначе
+  `{"line":N,"column":M}` (1-based).
+* Диагностика v2 — поля в фиксированном порядке: `code`, `kind`, `severity`,
+  `stage`, `message`, `span`, `details`, `recommendation`.
+  * `code` — стабильный код из §9.2; `kind` — семантический тип из закрытого
+    перечисления (19 значений, таблица ниже); `severity` — перечисление,
+    пока единственное значение `error`; `stage` — `cli`, `io`, `lex`,
+    `parse`, `sema`, `codegen`, `assemble` или `link` (`E_TOOL_*` в отчёте
+    имеют стадию конкретного инструмента: `assemble` для `nasm`, `link` для
+    `ld`; в каталоге `--dump-spec` у них указана `assemble`).
+  * `details` — объект машинного контекста; ключи отсортированы (`BTreeMap`),
+    значения — строки; минимальный набор ключей — в §9.2, если
+    структурированных данных нет — `{}`. Извлекать значения из `message`
+    запрещено.
+  * `recommendation` — непустая детерминированная строка, вычисляемая из
+    `code` и структурированных `details` (`recommendation_for`), без чтения
+    `message`. Для `E_SEMA_TYPE_MISMATCH` включает конкретные
+    `operation`/`function`, `argument`, `expected`, `actual`; для пустых
+    `details` совпадает с `recommendation` записи `diagnostic_catalog` в
+    `--dump-spec`.
 * `diagnostics` сохраняет порядок обнаружения. Для несовпадения типа аргумента
-  builtin `details` содержит `operation`, 1-based `argument`, `expected`, `actual`;
-  если структурированных данных нет, объект пуст. Ключи детерминированы.
+  builtin `details` содержит `operation`, 1-based `argument`, `expected`,
+  `actual` (совместимо с этапом 35).
 * `optimizations` содержит записи `vectorize` в порядке функций и AST. При
   `--check`, `--no-vec`, `--bounds-check` массив пуст. Поля заметки и их
-  порядок — `function`, `span`, `loop_span`, `pass`, `status`, `reason`,
-  `category` (см. §9.3); `span` указывает на операцию внутри цикла,
-  `loop_span` — на `while`, `category` — на смысловую группу причины.
+  порядок не менялись с этапа 43: `function`, `span`, `loop_span`, `pass`,
+  `status`, `reason`, `category` (см. §9.3); `span` указывает на операцию
+  внутри цикла, `loop_span` — на `while`, `category` — на смысловую группу
+  причины.
 * JSON escaping покрывает кавычки, обратную косую черту, `\n`, `\r`, `\t` и все
-  управляющие символы U+0000–U+001F. Unicode сохраняется как UTF-8.
+  управляющие символы U+0000–U+001F (включая `recommendation` и значения
+  `details`). Unicode сохраняется как UTF-8.
 
-### 9.2. Стабильные коды
+### 9.2. Стабильные коды, `kind` и минимальный контекст
 
-| Код | Стадия/значение |
-|---|---|
-| `E_CLI_USAGE` | неверный или отсутствующий аргумент CLI |
-| `E_CLI_CONFLICT` | несовместимые флаги |
-| `E_IO` | чтение или запись файла |
-| `E_LEX_INVALID_CHAR` | недопустимый символ |
-| `E_LEX_INVALID_NUMBER` | неверный числовой литерал |
-| `E_LEX_UNTERMINATED_STRING` | незакрытая строка |
-| `E_LEX_INVALID_ESCAPE` | неизвестная escape-последовательность |
-| `E_PARSE_UNEXPECTED_TOKEN` | неожиданный токен |
-| `E_PARSE_UNKNOWN_TYPE` | неизвестное имя типа |
-| `E_PARSE_INVALID_FORM` | неверная форма |
-| `E_SEMA_UNKNOWN_NAME` | неизвестная переменная или функция |
-| `E_SEMA_DUPLICATE_NAME` | повторное объявление |
-| `E_SEMA_TYPE_MISMATCH` | несовпадение типов |
-| `E_SEMA_ARITY_MISMATCH` | неверное число аргументов |
-| `E_SEMA_UNKNOWN_OPERATION` | неизвестная операция |
-| `E_SEMA_UNSUPPORTED_INSTRUCTION` | операция не поддерживается Sandy Bridge |
-| `E_SEMA_INVALID_CONTROL_FLOW` | недопустимый поток управления |
-| `E_SEMA_INVALID_INLINE` | нарушение правил `inline fn` |
-| `E_SEMA_INVALID_DECLARATION` | недопустимое объявление или ABI |
-| `E_SEMA_INVALID_ARGUMENT` | недопустимая форма/константа аргумента |
-| `E_CODEGEN` | ошибка генерации ассемблера |
-| `E_TOOL_NOT_FOUND` | не найден `nasm` или `ld` |
-| `E_TOOL_FAILED` | ошибка запуска или ненулевой код инструмента |
+| Код | `kind` | Стадия/значение | `details` |
+|---|---|---|---|
+| `E_CLI_USAGE` | `cli_usage` | неверный или отсутствующий аргумент CLI | `{}` |
+| `E_CLI_CONFLICT` | `cli_conflict` | несовместимые флаги | `{}` |
+| `E_IO` | `io` | чтение или запись файла | `{}` |
+| `E_LEX_INVALID_CHAR` | `lexical` | недопустимый символ | `character` |
+| `E_LEX_INVALID_NUMBER` | `lexical` | неверный числовой литерал | `literal` |
+| `E_LEX_UNTERMINATED_STRING` | `lexical` | незакрытая строка | `{}` |
+| `E_LEX_INVALID_ESCAPE` | `lexical` | неизвестная escape-последовательность | `escape` |
+| `E_PARSE_UNEXPECTED_TOKEN` | `syntax` | неожиданный токен | `{}` |
+| `E_PARSE_UNKNOWN_TYPE` | `unknown_type` | неизвестное имя типа | `type` |
+| `E_PARSE_INVALID_FORM` | `syntax` | неверная форма | `{}` |
+| `E_SEMA_UNKNOWN_NAME` | `unknown_name` | неизвестная переменная или функция | `name`, `namespace` (`variable`/`function`) |
+| `E_SEMA_DUPLICATE_NAME` | `duplicate_name` | повторное объявление | `name`, `namespace` |
+| `E_SEMA_TYPE_MISMATCH` | `type_mismatch` | несовпадение типов | builtin: `operation`, `argument`, `expected`, `actual`; вызов функции: `function`, `parameter`, `argument`, `expected`, `actual`; `let`/`set`/`ret`/условие: `context`, `expected`, `actual` (+ `name`/`function`) |
+| `E_SEMA_ARITY_MISMATCH` | `arity_mismatch` | неверное число аргументов | `operation` или `function`, `expected`, `actual` |
+| `E_SEMA_UNKNOWN_OPERATION` | `unknown_operation` | неизвестная операция | `operation` |
+| `E_SEMA_UNSUPPORTED_INSTRUCTION` | `unsupported_instruction` | операция не поддерживается Sandy Bridge | `operation`, `feature` (`avx2`/`fma`/`bmi`/`avx512`) |
+| `E_SEMA_INVALID_CONTROL_FLOW` | `invalid_control_flow` | недопустимый поток управления | `{}` |
+| `E_SEMA_INVALID_INLINE` | `invalid_inline` | нарушение правил `inline fn` | `{}` |
+| `E_SEMA_INVALID_DECLARATION` | `invalid_declaration` | недопустимое объявление или ABI | `{}` |
+| `E_SEMA_INVALID_ARGUMENT` | `invalid_argument` | недопустимая форма/константа аргумента | `operation`, `argument`, при необходимости `value`/`expected` |
+| `E_CODEGEN` | `codegen` | ошибка генерации ассемблера | `{}` |
+| `E_TOOL_NOT_FOUND` | `tool_not_found` | не найден `nasm` или `ld` | `tool` (`nasm`/`ld`) |
+| `E_TOOL_FAILED` | `tool_failed` | ошибка запуска или ненулевой код инструмента | `tool`, `exit_code` при ненулевом коде |
+
+Отображение `code → kind` зафиксировано: каждый из 23 кодов отображается ровно
+в один из 19 типов; категорий `applied`/`unsafe`/`unsupported`/
+`not_implemented` это не касается (они относятся к оптимизациям, §9.3).
 
 ### 9.3. Причины автовекторизации
 
@@ -1257,9 +1286,8 @@ stderr пуст, verbose-строки и текстовая сводка под�
 ```
 
 Поля заметки детерминированы и идут в этом порядке: `function`, `span`,
-`loop_span`, `pass`, `status`, `reason`, `category`. Схема отчёта остаётся
-версии 1: старые поля и стабильные коды `reason` не менялись, новые поля
-`loop_span` и `category` добавлены совместимо (этап 43, пункт 4).
+`loop_span`, `pass`, `status`, `reason`, `category`. Поля заметки не менялись
+с этапа 43; в схеме отчёта 2 (этап 44) они те же, что и в схеме 1.
 
 * `span` — **точная** позиция операции/выражения внутри цикла: для
   применённого преобразования — первая операция тела (`store.*`/`load.*`/
@@ -1304,7 +1332,8 @@ stderr пуст, verbose-строки и текстовая сводка под�
 
 ```
 sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check]
-                 [--diagnostics=text|json] [--bounds-check] [--no-vec]
+                 [--diagnostics=text|json] [--llm] [--bounds-check]
+                 [--no-vec] [--no-inline] [--vec-reduce]
 sandyc --dump-spec
 ```
 
@@ -1314,30 +1343,46 @@ sandyc --dump-spec
 | `-S` | только сгенерировать `.asm` |
 | `--check` | чтение → лексер → парсер → sema → выход; оптимизации, `.asm`, `.o`, ELF, `nasm` и `ld` не запускаются |
 | `--diagnostics=text\|json` | формат диагностики; по умолчанию `text` |
-| `--dump-spec` | экспортировать машинный манифест без входного `.sl` |
+| `--llm` | машинный режим для LLM: то же, что `--diagnostics=json` (схема отчёта 2); совместим с `--check`, `-S`, `-o`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--bounds-check` и `-v` (подавляется); несовместим с `--diagnostics=text` и `--dump-spec` |
+| `--dump-spec` | экспортировать машинный манифест (схема 2) без входного `.sl` |
 | `-v` | печать этапов компиляции в text-режиме |
 | `--bounds-check` | проверять границы обращений к памяти; нарушение — `PANIC` и код 101; отключает автовекторизацию |
 | `--no-inline` | отключить автоинлайнинг; явные `inline fn` встраиваются всегда |
 | `--no-vec` | отключить автовекторизацию |
 | `--vec-reduce` | разрешить реассоциацию float-сумм; игнорируется с `--no-vec`/`--bounds-check` |
-| `-h` | справка |
+| `-h`, `--help` | справка в stdout, код 0, в любом режиме (в том числе с `--diagnostics=json`/`--llm`/`--dump-spec`); JSON при этом не печатается — документированное исключение |
 
 `--check` несовместим с `-S` и `-o`. `--dump-spec` несовместим с `.sl`, `-o`,
-`-S`, `--check` и флагами оптимизаций. Эти конфликты имеют `E_CLI_CONFLICT`.
+`-S`, `--check`, флагами оптимизаций и `--llm`. `--llm` несовместим с
+`--diagnostics=text` и `--dump-spec`. Эти конфликты имеют `E_CLI_CONFLICT`.
 
 Пайплайн обычной сборки: `.sl` → лексер → парсер → sema → inline → vectorize →
 NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без libc.
 
 Код возврата: 0 — успех, 1 — ошибка исходника/IO/кодогенерации/инструмента,
 2 — ошибка CLI. В text-режиме путь артефакта печатается в stdout, диагностика —
-в stderr. В JSON-режиме stdout содержит только отчёт.
+в stderr (отсутствие входа печатает справку в stderr с кодом 2). В JSON-режиме
+(`--diagnostics=json`/`--llm`) stdout содержит только один JSON-объект, stderr
+пуст, ошибки CLI тоже печатаются JSON-объектом с кодом 2.
 
-### 10.1. Машинная спецификация, схема 1
+### 10.1. Машинная спецификация, схема 2
 
 `sandyc --dump-spec` ничего не создаёт, возвращает 0 и детерминированно печатает
-объект с полями `spec_version`, `language`, `compiler_version`, `target`, `types`,
-`operations`, `diagnostic_codes`, `optimization_categories`,
-`optimization_reasons`. Версия компилятора совпадает с `CARGO_PKG_VERSION`.
+объект с полями в фиксированном порядке: `spec_version`,
+`report_schema_version`, `language`, `compiler_version`, `target`, `types`,
+`operations`, `diagnostic_codes`, `diagnostic_catalog`,
+`optimization_categories`, `optimization_reasons`, `optimization_catalog`.
+`spec_version` и `report_schema_version` равны 2; версия компилятора совпадает
+с `CARGO_PKG_VERSION`.
+
+`diagnostic_catalog` — 23 объекта в порядке `DiagnosticCode::ALL` с полями
+`code`, `kind`, `severity`, `stage`, `recommendation` (базовая рекомендация
+совпадает с `recommendation_for(code, {})`; у `E_TOOL_*` в каталоге стадия
+`assemble`). `optimization_catalog` — 12 объектов в порядке
+`OptimizationReason::ALL` с полями `reason`, `category`. Массивы строк
+`diagnostic_codes`, `optimization_categories`, `optimization_reasons` сохранены
+для обратной читаемости и согласованы с каталогами по составу и длине
+(23/4/12); `types` — 11, `operations` — 171 (сортированы и уникальны).
 
 `target` описывает Linux x86-64 Sandy Bridge, разрешённые `x86-64-v2`, `AVX`,
 `SSE4.2`, `AES-NI`, `PCLMULQDQ`, `POPCNT` и запрещённые `AVX2`, `FMA`, `BMI1`,
@@ -1348,7 +1393,8 @@ NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без l
 берутся из тех же перечислений, которые использует компилятор;
 `optimization_categories` — `applied`, `unsafe`, `unsupported`,
 `not_implemented`, `optimization_reasons` — 12 стабильных кодов из §9.3.
-`spec_version` и версия схемы отчёта остаются 1 (добавления совместимы).
+`spec_version` и `report_schema_version` равны 2 (этап 44): каталоги и поля
+диагностики добавлены в версии 2, старые поля и массивы строк сохранены.
 
 Манифест покрывает типы, операции и платформу. Полная формальная грамматика и
 правила областей видимости остаются в текстовой спецификации до отдельного этапа.

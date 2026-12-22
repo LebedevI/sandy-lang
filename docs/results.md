@@ -853,3 +853,69 @@
   `docs/plans/README.md` — таблица и статус; `docs/audit-stage-43.md` —
   заголовок и §8; README — 354 теста/352 интеграционных, абзац этапа 43;
   `scripts/ci.sh`/`docs/ci.md` — сообщение `sldiff` L1–L6.
+
+## Этап 44 — стабилизация интерфейса для LLM — 22.12.2026
+
+* **Реализовано** (база `726a2c7`, рабочее дерево этапа 44): схема отчёта v2
+  (`schema_version: 2`) — диагностика в фиксированном порядке `code`, `kind`,
+  `severity`, `stage`, `message`, `span`, `details`, `recommendation`;
+  перечисления `DiagnosticKind` (19 значений, `code → kind` по таблице
+  SPEC §9.2), `Severity::Error`; `recommendation_for(code, details)` —
+  детерминированная непустая рекомендация для всех 23 кодов, для
+  `E_SEMA_TYPE_MISMATCH` с `operation`/`function`, `argument`, `expected`,
+  `actual`. Структурированные `details` заполнены в lexer (символ, литерал,
+  escape), parser (тип), sema (builtin и пользовательские типы, арность,
+  неизвестные имена/операции, `feature` запрещённой инструкции, аргументы
+  `alloc_aligned`/`str.*`, `let`/`set`/`ret`/условия) и в диагностике
+  инструментов (`tool`, `exit_code`). `hint_unsupported` возвращает
+  структурированную пару `(feature, hint)`.
+* **CLI**: флаг `--llm` (машинный режим = JSON-отчёт схемы 2; учитывается в
+  `requested_json` до разбора, ошибки CLI — один JSON-объект и код 2;
+  конфликты `--llm`+`--diagnostics=text` и `--llm`+`--dump-spec` —
+  `E_CLI_CONFLICT`). `-h`/`--help` имеют приоритет и печатают справку в stdout
+  с кодом 0 во всех режимах (включая JSON/`--llm`/`--dump-spec`); отсутствие
+  входа в text-режиме по-прежнему код 2 со справкой в stderr. Справка
+  обновлена (`--llm`, схемы 2, `-h, --help`).
+* **Манифест `--dump-spec` v2**: `spec_version: 2`, `report_schema_version: 2`,
+  порядок полей `spec_version`, `report_schema_version`, `language`,
+  `compiler_version`, `target`, `types` (11), `operations` (171),
+  `diagnostic_codes` (23), `diagnostic_catalog` (23: `code`, `kind`,
+  `severity`, `stage`, `recommendation`; у `E_TOOL_*` стадия `assemble`),
+  `optimization_categories` (4), `optimization_reasons` (12),
+  `optimization_catalog` (12: `reason`, `category`). Каталоги строятся из
+  `DiagnosticCode::ALL`/`OptimizationReason::ALL` и `recommendation_for` с
+  пустыми `details`; массивы строк сохранены и согласованы с каталогами.
+* **Тесты**: `tests/e2e_stage44.rs` — 6 тестов (`llm_mode_is_json_contract`,
+  `help_and_exit_codes`, `diagnostic_schema_v2_fields`,
+  `recommendations_use_details_not_message`,
+  `report_v2_optimizations_and_determinism`, `dump_spec_v2_catalog`); unit-тесты
+  в `src/diagnostic.rs` — 4 (покрытие всех кодов, `recommendation_for` из
+  `details`, порядок полей отчёта, JSON escaping). Существующие ожидания
+  переведены на v2 без ослабления: `tests/e2e_stage35.rs` (`schema_version: 2`,
+  `spec_version: 2`, каталоги, `details` объект, `tool`/`exit_code`),
+  `tests/e2e_stage43_diag.rs` (`schema_version/spec_version: 2`; порядок и
+  состав полей `optimizations` и `point5_no_new_vectorization_kinds`
+  сохранены).
+* **Проверки** (22.12.2026): `cargo fmt --check` — чисто; `env -u DISPLAY
+  cargo test` — **363 passed, 0 failed, 56 suites** (358 интеграционных +
+  5 unit); `env -u DISPLAY ./scripts/ci.sh` — `CI OK`: 40/40 сборок,
+  `check-elf.py` — 40 файлов/0 нарушений, детерминизм `fastgrep`/`mlp_engine`,
+  `sldiff` L1–L6 `seeds=4 ok=4 fail=0` на каждом уровне.
+* **Неизменность кодогена**: `.asm` всех 27 исходников (`examples/`,
+  `projects/`, `bench/vs_c/b1–b7`) побайтово совпал со сборкой `726a2c7`
+  (`git worktree` + `cargo build --release`); текстовый режим и
+  `optimizations` не менялись.
+* **Benchmark**: `python3 bench/vs_c/run_all.py` — **245.2 с**,
+  `meta.git.rev=726a2c7`, `dirty=true` (в дереве изменения этапа 44,
+  затрагивающие только диагностику/CLI), вывод всех 42 бинарников совпал
+  (`вывод: OK`); `check.py` — все 7 бенчмарков в допуске: инструкции 1.000×
+  к baseline, такты 1.001–1.019× (b1 1.003×, b2 1.019×, b3 1.001×,
+  b4 1.004×, b5 1.004×, b6 1.006×, b7 1.005×).
+* **Документы**: `SPEC.md` §9.1 (схема v2, поля, `kind`, `details`,
+  `recommendation`), §9.2 (таблица `code → kind` и минимальный контекст),
+  §9.3 (заметки `optimizations` без изменений), §10 (`--llm`, конфликты,
+  справка), §10.1 (манифест v2 с каталогами и порядком полей);
+  `docs/plans/stage-44.md` — статус «завершён» и итог; `ROADMAP.md` — этап 44
+  закрыт, следующий — 45; `docs/plans/README.md` — статус и таблица; README —
+  363 теста/358 интеграционных/5 unit, CLI-таблица с `--llm`, JSON v2,
+  абзац этапа 44.

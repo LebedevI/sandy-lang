@@ -126,14 +126,17 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                                 'r' => value.push('\r'),
                                 '\\' => value.push('\\'),
                                 '"' => value.push('"'),
-                                other => errs.push(Diagnostic::source(
-                                    DiagnosticCode::LexInvalidEscape,
-                                    Stage::Lex,
-                                    Span::new(line, col),
-                                    format!(
-                                        "неизвестная escape-последовательность `\\{other}`; допустимы \\n \\t \\r \\\\ \\\""
-                                    ),
-                                )),
+                                other => errs.push(
+                                    Diagnostic::source(
+                                        DiagnosticCode::LexInvalidEscape,
+                                        Stage::Lex,
+                                        Span::new(line, col),
+                                        format!(
+                                            "неизвестная escape-последовательность `\\{other}`; допустимы \\n \\t \\r \\\\ \\\""
+                                        ),
+                                    )
+                                    .with_detail("escape", format!("\\{other}")),
+                                ),
                             }
                             i += 1;
                             col += 1;
@@ -189,12 +192,15 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                             kind: Tok::Float(v),
                             span: start,
                         }),
-                        _ => errs.push(Diagnostic::source(
-                            DiagnosticCode::LexInvalidNumber,
-                            Stage::Lex,
-                            start,
-                            format!("некорректный числовой литерал `{text}`"),
-                        )),
+                        _ => errs.push(
+                            Diagnostic::source(
+                                DiagnosticCode::LexInvalidNumber,
+                                Stage::Lex,
+                                start,
+                                format!("некорректный числовой литерал `{text}`"),
+                            )
+                            .with_detail("literal", text.clone()),
+                        ),
                     }
                     col += (end - i) as u32;
                     i = end;
@@ -211,12 +217,15 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                     col += (end - i) as u32;
                     i = end;
                 } else {
-                    errs.push(Diagnostic::source(
-                        DiagnosticCode::LexInvalidChar,
-                        Stage::Lex,
-                        start,
-                        format!("недопустимый символ `{c}`"),
-                    ));
+                    errs.push(
+                        Diagnostic::source(
+                            DiagnosticCode::LexInvalidChar,
+                            Stage::Lex,
+                            start,
+                            format!("недопустимый символ `{c}`"),
+                        )
+                        .with_detail("character", c.to_string()),
+                    );
                     i += 1;
                     col += 1;
                 }

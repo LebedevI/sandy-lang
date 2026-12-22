@@ -750,12 +750,15 @@ mod builtin_tests {
     }
 }
 
-fn hint_unsupported(op: &str) -> &'static str {
+fn hint_unsupported(op: &str) -> Option<(&'static str, &'static str)> {
     let lower = op.to_ascii_lowercase();
     if lower.contains("avx2") || lower.contains("epi32_256") || lower.contains("epi64") {
-        "AVX2 и 256-битные целочисленные операции на Sandy Bridge недопустимы"
+        Some((
+            "avx2",
+            "AVX2 и 256-битные целочисленные операции на Sandy Bridge недопустимы",
+        ))
     } else if lower.contains("fma") {
-        "FMA3/FMA4 на Sandy Bridge не поддерживается"
+        Some(("fma", "FMA3/FMA4 на Sandy Bridge не поддерживается"))
     } else if lower.starts_with("bmi")
         || lower.contains("tzcnt")
         || lower.contains("lzcnt")
@@ -764,13 +767,16 @@ fn hint_unsupported(op: &str) -> &'static str {
         || lower.contains("shlx")
         || lower.contains("shrx")
     {
-        "BMI1/BMI2 на Sandy Bridge не поддерживается"
+        Some(("bmi", "BMI1/BMI2 на Sandy Bridge не поддерживается"))
     } else if lower.contains("avx512") || lower.contains("zmm") {
-        "AVX-512 на Sandy Bridge не поддерживается"
+        Some(("avx512", "AVX-512 на Sandy Bridge не поддерживается"))
     } else if lower.contains("ymm") && lower.contains("epi") {
-        "256-битные целочисленные операции (YMM + целые) требуют AVX2"
+        Some((
+            "avx2",
+            "256-битные целочисленные операции (YMM + целые) требуют AVX2",
+        ))
     } else {
-        ""
+        None
     }
 }
 
@@ -780,19 +786,27 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     for f in &prog.fns {
         if !seen.insert(f.name.as_str()) {
-            errs.push(sema_error(
-                DiagnosticCode::SemaDuplicateName,
-                format!("функция `{}` объявлена повторно", f.name),
-                f.span,
-            ));
+            errs.push(
+                sema_error(
+                    DiagnosticCode::SemaDuplicateName,
+                    format!("функция `{}` объявлена повторно", f.name),
+                    f.span,
+                )
+                .with_detail("name", f.name.as_str())
+                .with_detail("namespace", "function"),
+            );
         }
     }
     if !seen.contains("_start") {
-        errs.push(sema_error(
-            DiagnosticCode::SemaUnknownName,
-            "нет точки входа: требуется функция `(fn _start () void ...)`",
-            Span::new(0, 0),
-        ));
+        errs.push(
+            sema_error(
+                DiagnosticCode::SemaUnknownName,
+                "нет точки входа: требуется функция `(fn _start () void ...)`",
+                Span::new(0, 0),
+            )
+            .with_detail("name", "_start")
+            .with_detail("namespace", "function"),
+        );
     }
 
     for f in &prog.fns {
@@ -813,15 +827,21 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
                 ));
             }
             if f.ret != Ty::Void {
-                errs.push(sema_error(
-                    DiagnosticCode::SemaTypeMismatch,
-                    format!(
-                        "`_start` обязан возвращать `void`, а не `{}`: код возврата задаётся \
-                         только `(sys.exit ...)`, иначе ядро получает мусор в rax",
-                        f.ret
-                    ),
-                    f.span,
-                ));
+                errs.push(
+                    sema_error(
+                        DiagnosticCode::SemaTypeMismatch,
+                        format!(
+                            "`_start` обязан возвращать `void`, а не `{}`: код возврата задаётся \
+                             только `(sys.exit ...)`, иначе ядро получает мусор в rax",
+                            f.ret
+                        ),
+                        f.span,
+                    )
+                    .with_detail("function", "_start")
+                    .with_detail("context", "return_type")
+                    .with_detail("expected", "void")
+                    .with_detail("actual", f.ret.name()),
+                );
             }
         }
         if f.name.starts_with("__inl_") {
@@ -865,16 +885,34 @@ impl<'a> FnCtx<'a> {
         self.errs.push(sema_error(code, msg, span));
     }
 
+    fn error_with_details(
+        &mut self,
+        code: DiagnosticCode,
+        msg: impl Into<String>,
+        span: Span,
+        details: &[(&'static str, String)],
+    ) {
+        let mut diagnostic = sema_error(code, msg, span);
+        for (key, value) in details {
+            diagnostic = diagnostic.with_detail(*key, value.clone());
+        }
+        self.errs.push(diagnostic);
+    }
+
     fn lookup(&mut self, name: &str, span: Span) -> Option<Ty> {
         for scope in self.scopes.iter().rev() {
             if let Some(t) = scope.get(name) {
                 return Some(*t);
             }
         }
-        self.error_code(
+        self.error_with_details(
             DiagnosticCode::SemaUnknownName,
             format!("переменная `{name}` не объявлена"),
             span,
+            &[
+                ("name", name.to_string()),
+                ("namespace", "variable".to_string()),
+            ],
         );
         None
     }
@@ -890,10 +928,14 @@ impl<'a> FnCtx<'a> {
             return;
         }
         if !self.names.insert(name.to_string()) {
-            self.error_code(
+            self.error_with_details(
                 DiagnosticCode::SemaDuplicateName,
                 format!("переменная `{name}` уже объявлена в этой функции"),
                 span,
+                &[
+                    ("name", name.to_string()),
+                    ("namespace", "variable".to_string()),
+                ],
             );
             return;
         }
@@ -921,26 +963,30 @@ impl<'a> FnCtx<'a> {
         }
 
         let Some(sig) = builtin_sig(op) else {
-            let hint = hint_unsupported(op);
-            let msg = if hint.is_empty() {
-                format!("неизвестная операция `{op}`")
-            } else {
-                format!("операция `{op}` запрещена: {hint}")
+            let unsupported = hint_unsupported(op);
+            let msg = match unsupported {
+                Some((_, hint)) => format!("операция `{op}` запрещена: {hint}"),
+                None => format!("неизвестная операция `{op}`"),
             };
-            self.error_code(
-                if hint.is_empty() {
-                    DiagnosticCode::SemaUnknownOperation
-                } else {
-                    DiagnosticCode::SemaUnsupportedInstruction
-                },
-                msg,
-                span,
-            );
+            let (code, details) = match unsupported {
+                Some((feature, _)) => (
+                    DiagnosticCode::SemaUnsupportedInstruction,
+                    vec![
+                        ("operation", op.to_string()),
+                        ("feature", feature.to_string()),
+                    ],
+                ),
+                None => (
+                    DiagnosticCode::SemaUnknownOperation,
+                    vec![("operation", op.to_string())],
+                ),
+            };
+            self.error_with_details(code, msg, span, &details);
             return Ty::Never;
         };
 
         if args.len() != sig.params.len() {
-            self.error_code(
+            self.error_with_details(
                 DiagnosticCode::SemaArityMismatch,
                 format!(
                     "операция `{op}` ожидает {} арг., получено {}",
@@ -948,6 +994,11 @@ impl<'a> FnCtx<'a> {
                     args.len()
                 ),
                 span,
+                &[
+                    ("operation", op.to_string()),
+                    ("expected", sig.params.len().to_string()),
+                    ("actual", args.len().to_string()),
+                ],
             );
             return sig.ret;
         }
@@ -987,10 +1038,15 @@ impl<'a> FnCtx<'a> {
         if matches!(op, "str.ptr" | "str.len" | "print.str")
             && !matches!(args.first(), Some(Expr::Str { .. }))
         {
-            self.error_code(
+            self.error_with_details(
                 DiagnosticCode::SemaInvalidArgument,
                 format!("операция `{op}` требует строковый литерал в аргументе"),
                 span,
+                &[
+                    ("operation", op.to_string()),
+                    ("argument", "1".to_string()),
+                    ("expected", "string_literal".to_string()),
+                ],
             );
         }
 
@@ -1002,19 +1058,30 @@ impl<'a> FnCtx<'a> {
             match arg {
                 Expr::Int { value, .. } if *value > 0 => {}
                 Expr::Int { value, span } => {
-                    self.error_code(
+                    self.error_with_details(
                         DiagnosticCode::SemaInvalidArgument,
                         format!(
                             "аргумент {} `alloc_aligned` должен быть > 0, получено {value}",
                             i + 1
                         ),
                         *span,
+                        &[
+                            ("operation", "alloc_aligned".to_string()),
+                            ("argument", (i + 1).to_string()),
+                            ("value", value.to_string()),
+                            ("expected", "> 0".to_string()),
+                        ],
                     );
                 }
-                other => self.error_code(
+                other => self.error_with_details(
                     DiagnosticCode::SemaInvalidArgument,
                     "`alloc_aligned` принимает только целые константы",
                     other.span(),
+                    &[
+                        ("operation", "alloc_aligned".to_string()),
+                        ("argument", (i + 1).to_string()),
+                        ("expected", "integer_literal".to_string()),
+                    ],
                 ),
             }
         }
@@ -1022,17 +1089,29 @@ impl<'a> FnCtx<'a> {
             (&args[0], &args[1])
         {
             if align & (align - 1) != 0 {
-                self.error_code(
+                self.error_with_details(
                     DiagnosticCode::SemaInvalidArgument,
                     format!("выравнивание {align} должно быть степенью двойки"),
                     span,
+                    &[
+                        ("operation", "alloc_aligned".to_string()),
+                        ("argument", "2".to_string()),
+                        ("value", align.to_string()),
+                        ("expected", "power_of_two".to_string()),
+                    ],
                 );
             }
             if size < align {
-                self.error_code(
+                self.error_with_details(
                     DiagnosticCode::SemaInvalidArgument,
                     format!("размер буфера {size} меньше выравнивания {align}"),
                     span,
+                    &[
+                        ("operation", "alloc_aligned".to_string()),
+                        ("argument", "1".to_string()),
+                        ("value", size.to_string()),
+                        ("expected", ">= alignment".to_string()),
+                    ],
                 );
             }
         }
@@ -1051,10 +1130,14 @@ impl<'a> FnCtx<'a> {
             return Ty::Never;
         };
         let Some(callee) = self.fns.get(name.as_str()) else {
-            self.error_code(
+            self.error_with_details(
                 DiagnosticCode::SemaUnknownName,
                 format!("функция `{name}` не найдена"),
                 *nspan,
+                &[
+                    ("name", name.to_string()),
+                    ("namespace", "function".to_string()),
+                ],
             );
             return Ty::Never;
         };
@@ -1068,7 +1151,7 @@ impl<'a> FnCtx<'a> {
 
         let given = &args[1..];
         if given.len() != params.len() {
-            self.error_code(
+            self.error_with_details(
                 DiagnosticCode::SemaArityMismatch,
                 format!(
                     "функция `{cname}` ожидает {} арг., передано {}",
@@ -1076,6 +1159,11 @@ impl<'a> FnCtx<'a> {
                     given.len()
                 ),
                 span,
+                &[
+                    ("function", cname.clone()),
+                    ("expected", params.len().to_string()),
+                    ("actual", given.len().to_string()),
+                ],
             );
             return ret;
         }
@@ -1088,10 +1176,17 @@ impl<'a> FnCtx<'a> {
                 || (*want == Ty::U64 || *want == Ty::Ptr)
                     && matches!(arg, Expr::Int { value, .. } if *value >= 0);
             if !ok {
-                self.error_code(
+                self.error_with_details(
                     DiagnosticCode::SemaTypeMismatch,
                     format!("аргумент {} функции `{cname}` (параметр `{pname}`): ожидался `{want}`, получен `{got}`", i + 1),
                     arg.span(),
+                    &[
+                        ("function", cname.clone()),
+                        ("parameter", pname.clone()),
+                        ("argument", (i + 1).to_string()),
+                        ("expected", want.name().to_string()),
+                        ("actual", got.name().to_string()),
+                    ],
                 );
             }
         }
@@ -1113,10 +1208,14 @@ impl<'a> FnCtx<'a> {
             return Ty::Never;
         };
         let Some(callee) = self.fns.get(name.as_str()) else {
-            self.error_code(
+            self.error_with_details(
                 DiagnosticCode::SemaUnknownName,
                 format!("функция `{name}` не найдена"),
                 *nspan,
+                &[
+                    ("name", name.to_string()),
+                    ("namespace", "function".to_string()),
+                ],
             );
             return Ty::Never;
         };
@@ -1142,13 +1241,18 @@ impl<'a> FnCtx<'a> {
             );
         }
         if args.len() != 3 {
-            self.error_code(
+            self.error_with_details(
                 DiagnosticCode::SemaArityMismatch,
                 format!(
                     "`thread.spawn` ожидает 3 аргумента (fn stack_top arg), получено {}",
                     args.len().saturating_sub(1)
                 ),
                 span,
+                &[
+                    ("operation", "thread.spawn".to_string()),
+                    ("expected", "3".to_string()),
+                    ("actual", args.len().saturating_sub(1).to_string()),
+                ],
             );
             return Ty::I64;
         }
@@ -1157,13 +1261,19 @@ impl<'a> FnCtx<'a> {
             if got != Ty::Never && got != Ty::Ptr {
                 let literal_ok = matches!(&args[i], Expr::Int { value, .. } if *value >= 0);
                 if !literal_ok {
-                    self.error_code(
+                    self.error_with_details(
                         DiagnosticCode::SemaTypeMismatch,
                         format!(
                             "аргумент {} `thread.spawn`: ожидался `ptr`, получен `{got}`",
                             i + 1
                         ),
                         args[i].span(),
+                        &[
+                            ("operation", "thread.spawn".to_string()),
+                            ("argument", (i + 1).to_string()),
+                            ("expected", "ptr".to_string()),
+                            ("actual", got.name().to_string()),
+                        ],
                     );
                 }
             }
@@ -1210,10 +1320,16 @@ impl<'a> FnCtx<'a> {
                     let literal_ok = (*ty == Ty::U64 || *ty == Ty::Ptr)
                         && matches!(value, Expr::Int { value, .. } if *value >= 0);
                     if !literal_ok {
-                        self.error_code(
+                        self.error_with_details(
                             DiagnosticCode::SemaTypeMismatch,
                             format!("`let {name}: {ty}`: инициализатор имеет тип `{vty}`"),
                             value.span(),
+                            &[
+                                ("context", "let".to_string()),
+                                ("name", name.clone()),
+                                ("expected", ty.name().to_string()),
+                                ("actual", vty.name().to_string()),
+                            ],
                         );
                     }
                 }
@@ -1228,10 +1344,16 @@ impl<'a> FnCtx<'a> {
                         let literal_ok = (t == Ty::U64 || t == Ty::Ptr)
                             && matches!(value, Expr::Int { value, .. } if *value >= 0);
                         if !literal_ok {
-                            self.error_code(
+                            self.error_with_details(
                                 DiagnosticCode::SemaTypeMismatch,
                                 format!("`set {name}`: ожидался тип `{t}`, получен `{vty}`"),
                                 value.span(),
+                                &[
+                                    ("context", "set".to_string()),
+                                    ("name", name.clone()),
+                                    ("expected", t.name().to_string()),
+                                    ("actual", vty.name().to_string()),
+                                ],
                             );
                         }
                     }
@@ -1244,24 +1366,36 @@ impl<'a> FnCtx<'a> {
                     (Ty::Void, Some(v)) => {
                         let vt = self.expr_ty(v);
                         if vt != Ty::Never {
-                            self.error_code(
+                            self.error_with_details(
                                 DiagnosticCode::SemaTypeMismatch,
                                 format!(
                                     "функция `{}` объявлена как void, но возвращает `{vt}`",
                                     self.fname
                                 ),
                                 *span,
+                                &[
+                                    ("context", "ret".to_string()),
+                                    ("function", self.fname.to_string()),
+                                    ("expected", "void".to_string()),
+                                    ("actual", vt.name().to_string()),
+                                ],
                             );
                         }
                     }
                     (ret, None) => {
-                        self.error_code(
+                        self.error_with_details(
                             DiagnosticCode::SemaTypeMismatch,
                             format!(
                                 "функция `{}` должна вернуть значение типа `{ret}`",
                                 self.fname
                             ),
                             *span,
+                            &[
+                                ("context", "ret".to_string()),
+                                ("function", self.fname.to_string()),
+                                ("expected", ret.name().to_string()),
+                                ("actual", "void".to_string()),
+                            ],
                         );
                     }
                     (ret, Some(v)) => {
@@ -1270,10 +1404,16 @@ impl<'a> FnCtx<'a> {
                             let literal_ok = (ret == Ty::U64 || ret == Ty::Ptr)
                                 && matches!(v, Expr::Int { value, .. } if *value >= 0);
                             if !literal_ok {
-                                self.error_code(
+                                self.error_with_details(
                                     DiagnosticCode::SemaTypeMismatch,
                                     format!("`ret`: ожидался тип `{ret}`, получен `{vt}`"),
                                     v.span(),
+                                    &[
+                                        ("context", "ret".to_string()),
+                                        ("function", self.fname.to_string()),
+                                        ("expected", ret.name().to_string()),
+                                        ("actual", vt.name().to_string()),
+                                    ],
                                 );
                             }
                         }
@@ -1321,10 +1461,22 @@ impl<'a> FnCtx<'a> {
     fn check_cond(&mut self, cond: &Expr, form: &str) {
         let t = self.expr_ty(cond);
         if t != Ty::Never && t != Ty::I64 {
-            self.error_code(
+            self.error_with_details(
                 DiagnosticCode::SemaTypeMismatch,
                 format!("условие `{form}` должно иметь тип `i64`, получен `{t}`"),
                 cond.span(),
+                &[
+                    (
+                        "context",
+                        if form == "if" {
+                            "if_condition".to_string()
+                        } else {
+                            "while_condition".to_string()
+                        },
+                    ),
+                    ("expected", "i64".to_string()),
+                    ("actual", t.name().to_string()),
+                ],
             );
         }
     }

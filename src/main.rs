@@ -57,30 +57,36 @@ impl CompileReport {
     }
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "sandyc — компилятор SandyLang v2.0.0 (x86-64 / Sandy Bridge)\n\n\
-         Использование:\n  sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--bounds-check] [--check]\n  \
-                       sandyc <файл.sl> [--diagnostics=text|json]\n  sandyc --dump-spec\n\n\
-         Опции:\n  \
-         -o <path>       имя выходного ELF-бинарника (по умолчанию — имя файла без .sl)\n  \
-         -S              только сгенерировать .asm, не вызывать nasm и ld\n  \
-         --check         только лексер, парсер и sema; не создавать артефакты и не\n                  \
-                         запускать оптимизации, nasm и ld (несовместимо с -S и -o)\n  \
-         --diagnostics=text|json  формат диагностики и отчёта сборки (по умолчанию text)\n  \
-         --dump-spec     вывести машинно-читаемую спецификацию типов, операций и кодов\n  \
-         -v              подробный вывод по этапам (только text-режим)\n  \
-         --bounds-check  проверять границы всех обращений к памяти: переполнение буфера\n                  \
-                         даёт PANIC в stderr и код 101 вместо тихой порчи данных\n  \
-         --no-inline     отключить автоинлайнинг малых функций (явные `inline fn`\n                  \
-                         встраиваются как раньше)\n  \
-         --no-vec        отключить авто­векторизацию элемент-wise циклов f64/f32\n  \
-         --vec-reduce    разрешить реассоциацию сумм f64/f32 в редукциях (AVX);\n                  \
-                         меняет порядок округления float (при --no-vec/--bounds-check игнорируется)\n  \
-         -h              эта справка"
-    );
-    std::process::exit(2)
-}
+const USAGE_TEXT: &str = "\
+sandyc — компилятор SandyLang v2.0.0 (x86-64 / Sandy Bridge)
+
+Использование:
+  sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--bounds-check] [--check]
+  sandyc <файл.sl> [--diagnostics=text|json]
+  sandyc <файл.sl> --llm [--check] [-S] [-o <исполняемый>]
+  sandyc --dump-spec
+
+Опции:
+  -o <path>       имя выходного ELF-бинарника (по умолчанию — имя файла без .sl)
+  -S              только сгенерировать .asm, не вызывать nasm и ld
+  --check         только лексер, парсер и sema; не создавать артефакты и не
+                  запускать оптимизации, nasm и ld (несовместимо с -S и -o)
+  --diagnostics=text|json  формат диагностики и отчёта сборки (по умолчанию text)
+  --llm           машинный режим для LLM: JSON-отчёт схемы v2, то же, что
+                  --diagnostics=json; совместим с --check, -S, -o и флагами
+                  оптимизаций, несовместим с --diagnostics=text и --dump-spec
+  --dump-spec     машинный манифест (spec_version 2): типы, операции, коды
+                  диагностик, каталоги диагностик и оптимизаций
+  -v              подробный вывод по этапам (только text-режим)
+  --bounds-check  проверять границы всех обращений к памяти: переполнение буфера
+                  даёт PANIC в stderr и код 101 вместо тихой порчи данных
+  --no-inline     отключить автоинлайнинг малых функций (явные `inline fn`
+                  встраиваются как раньше)
+  --no-vec        отключить автовекторизацию элемент-wise циклов f64/f32
+  --vec-reduce    разрешить реассоциацию сумм f64/f32 в редукциях (AVX);
+                  меняет порядок округления float (при --no-vec/--bounds-check игнорируется)
+  -h, --help      эта справка (stdout, код 0 в любом режиме)
+";
 
 fn cli_diagnostic(code: DiagnosticCode, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(code, Stage::Cli, None, message)
@@ -93,6 +99,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
     let mut check = false;
     let mut dump_spec = false;
     let mut diagnostics = DiagnosticsMode::Text;
+    let mut text_explicit = false;
+    let mut llm = false;
     let mut verbose = false;
     let mut bounds_check = false;
     let mut no_inline = false;
@@ -114,11 +122,18 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             continue;
         };
         match a_text {
-            "-h" | "--help" => usage(),
+            "-h" | "--help" => {
+                print!("{USAGE_TEXT}");
+                std::process::exit(0);
+            }
             "-S" | "--asm-only" => asm_only = true,
             "--check" => check = true,
             "--dump-spec" => dump_spec = true,
-            "--diagnostics=text" => diagnostics = DiagnosticsMode::Text,
+            "--llm" => llm = true,
+            "--diagnostics=text" => {
+                diagnostics = DiagnosticsMode::Text;
+                text_explicit = true;
+            }
             "--diagnostics=json" => diagnostics = DiagnosticsMode::Json,
             "--diagnostics" => {
                 return Err(cli_diagnostic(
@@ -187,11 +202,26 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "не указан входной файл `.sl`",
         ));
     }
+    if llm && text_explicit {
+        return Err(cli_diagnostic(
+            DiagnosticCode::CliConflict,
+            "`--llm` несовместим с `--diagnostics=text`: машинный режим всегда печатает JSON",
+        ));
+    }
+    if dump_spec && llm {
+        return Err(cli_diagnostic(
+            DiagnosticCode::CliConflict,
+            "`--dump-spec` несовместим с `--llm`",
+        ));
+    }
     if check && (asm_only || output.is_some()) {
         return Err(cli_diagnostic(
             DiagnosticCode::CliConflict,
             "`--check` несовместим с `-S` и `-o`",
         ));
+    }
+    if llm {
+        diagnostics = DiagnosticsMode::Json;
     }
 
     Ok(Options {
@@ -211,9 +241,17 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
 
 fn main() {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    // Справка имеет приоритет над любым режимом и ошибками разбора.
+    if args.iter().any(|arg| {
+        arg.to_str()
+            .is_some_and(|text| text == "-h" || text == "--help")
+    }) {
+        print!("{USAGE_TEXT}");
+        std::process::exit(0);
+    }
     let requested_json = args
         .iter()
-        .any(|arg| arg.to_str() == Some("--diagnostics=json"));
+        .any(|arg| matches!(arg.to_str(), Some("--diagnostics=json" | "--llm")));
     let opts = match parse_args(&args) {
         Ok(opts) => opts,
         Err(diagnostic) => {
@@ -223,7 +261,7 @@ fn main() {
             } else {
                 eprintln!("ошибка: {}", diagnostic.message);
                 if missing_input {
-                    usage();
+                    eprint!("{USAGE_TEXT}");
                 }
             }
             std::process::exit(2);
@@ -424,7 +462,8 @@ fn compile(opts: Options) -> CompileReport {
     let Some(nasm) = find_tool("nasm", "SANDY_NASM") else {
         let message = "не найден `nasm`. Установите его: `sudo pacman -S nasm` (или укажите путь в SANDY_NASM)";
         report.fail(
-            Diagnostic::new(DiagnosticCode::ToolNotFound, Stage::Assemble, None, message),
+            Diagnostic::new(DiagnosticCode::ToolNotFound, Stage::Assemble, None, message)
+                .with_detail("tool", "nasm"),
             message,
         );
         return report;
@@ -432,7 +471,8 @@ fn compile(opts: Options) -> CompileReport {
     let Some(ld) = find_tool("ld", "SANDY_LD") else {
         let message = "не найден `ld` (binutils)";
         report.fail(
-            Diagnostic::new(DiagnosticCode::ToolNotFound, Stage::Link, None, message),
+            Diagnostic::new(DiagnosticCode::ToolNotFound, Stage::Link, None, message)
+                .with_detail("tool", "ld"),
             message,
         );
         return report;
@@ -448,7 +488,8 @@ fn compile(opts: Options) -> CompileReport {
         Err(error) => {
             let message = format!("не удалось запустить nasm: {error}");
             report.fail(
-                Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Assemble, None, &message),
+                Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Assemble, None, &message)
+                    .with_detail("tool", "nasm"),
                 message,
             );
             return report;
@@ -460,10 +501,13 @@ fn compile(opts: Options) -> CompileReport {
         let summary = "nasm завершился с ошибкой";
         let message = tool_message(&stderr, &stdout, summary);
         report.tool_output = vec![stderr, stdout];
-        report.fail(
-            Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Assemble, None, message),
-            summary,
-        );
+        let mut diagnostic =
+            Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Assemble, None, message)
+                .with_detail("tool", "nasm");
+        if let Some(code) = out.status.code() {
+            diagnostic = diagnostic.with_detail("exit_code", code.to_string());
+        }
+        report.fail(diagnostic, summary);
         return report;
     }
 
@@ -477,7 +521,8 @@ fn compile(opts: Options) -> CompileReport {
         Err(error) => {
             let message = format!("не удалось запустить ld: {error}");
             report.fail(
-                Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Link, None, &message),
+                Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Link, None, &message)
+                    .with_detail("tool", "ld"),
                 message,
             );
             return report;
@@ -489,10 +534,13 @@ fn compile(opts: Options) -> CompileReport {
         let summary = "ld завершился с ошибкой";
         let message = tool_message(&stderr, &stdout, summary);
         report.tool_output = vec![stderr];
-        report.fail(
-            Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Link, None, message),
-            summary,
-        );
+        let mut diagnostic =
+            Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Link, None, message)
+                .with_detail("tool", "ld");
+        if let Some(code) = out.status.code() {
+            diagnostic = diagnostic.with_detail("exit_code", code.to_string());
+        }
+        report.fail(diagnostic, summary);
         return report;
     }
 

@@ -86,11 +86,13 @@ impl<'a> Parser<'a> {
         let (name, span) = self.expect_ident(what)?;
         match Ty::from_name(&name) {
             Some(t) => Ok((t, span)),
-            None => self.err_code(
+            None => Err(Diagnostic::source(
                 DiagnosticCode::ParseUnknownType,
-                format!("неизвестный тип `{name}`; допустимы: void, i64, u64, f32, f64, ptr, vec4i, vec4f, vec8f, vec4d"),
+                Stage::Parse,
                 span,
-            ),
+                format!("неизвестный тип `{name}`; допустимы: void, i64, u64, f32, f64, ptr, vec4i, vec4f, vec8f, vec4d"),
+            )
+            .with_detail("type", name)),
         }
     }
 
