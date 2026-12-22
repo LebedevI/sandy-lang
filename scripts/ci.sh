@@ -1,12 +1,13 @@
 #!/bin/bash
-# Обязательные проверки SandyLang (этап 40): локально и в GitHub Actions.
+# Обязательные проверки SandyLang (этапы 40–45): локально и в GitHub Actions.
 # Шаги:
 #   1) версии инструментов; 2) cargo fmt --check; 3) cargo build --release;
-#   4) cargo test; 5) сборка всех projects/*/*.sl и examples/*.sl в двух
-#   режимах (default, --bounds-check) во временный каталог; 6) проверка
+#   4) cargo test; 5) сверка STATUS.md с фактами сборки (scripts/status.py
+#   --check); 6) сборка всех projects/*/*.sl и examples/*.sl в двух
+#   режимах (default, --bounds-check) во временный каталог; 7) проверка
 #   структуры ELF и ISA Sandy Bridge (scripts/check-elf.py);
-#   7) детерминизм .asm и ELF (scripts/check-determinism.sh);
-#   8) ограниченный differential-прогон sldiff L1–L6 с сохранением repro в
+#   8) детерминизм .asm и ELF (scripts/check-determinism.sh);
+#   9) ограниченный differential-прогон sldiff L1–L6 с сохранением repro в
 #   target/ci-repro. Расширенный прогон — отдельно: scripts/diff-fuzz.sh.
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
@@ -49,6 +50,9 @@ awk '
     if (f + 0 > 0) exit 1
   }
 ' "$test_log"
+
+say "Сверка STATUS.md с фактами сборки (scripts/status.py --check)"
+SANDYC="$SANDYC" python3 scripts/status.py --check
 
 say "Сборка projects/*/*.sl и examples/*.sl (default + --bounds-check)"
 bins=()

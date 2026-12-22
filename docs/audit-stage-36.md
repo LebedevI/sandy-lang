@@ -366,7 +366,8 @@ A36-05 переносится в этап 38. A36-06…A36-10 выполняют
 | A36-06 | Закрыто в этапе 39 | `src/interp.rs`, `src/memory.rs`, `src/simd.rs`, `src/slgen.rs`, `src/bin/{slref,slgen,sldiff}.rs`; тесты `model_l1..l5`, `e2e_stage39` (8), каталог `docs/repro/stage39/` |
 | A36-08 | Закрыто в этапе 40 | `rust-toolchain.toml`, `scripts/ci.sh`, `scripts/check-elf.py`, `scripts/check-determinism.sh`, `.github/workflows/ci.yml`, `docs/ci.md`, `tests/e2e_stage40.rs` (5 тестов) |
 | A36-10 | Закрыто в этапе 41 | `bench/vs_c/spec.py`, `build.py`, `build.sh` (без абсолютных путей), `run_bench.py` (метрики/медиана/разброс/условия), `check.py` (все 7), `run_all.py`, `baseline.json` (7), `REPORT.md`, `tests/e2e_stage41.rs` (3 теста) |
-| A36-07, A36-09 | По дорожной карте (этапы 42–45) | — |
+| A36-07 | Открыт (техдолг, отложен) | Явная модель эффектов инструкций отложена: точечные исправления этапов 37–38 закрыли подтверждённые дефекты; см. `STATUS.md` |
+| A36-09 | Закрыто в этапе 45 | Сверка `SPEC.md` §7.1–7.2, §8.1, §9, §10, §11 с кодом и тестами: расхождений не найдено; ссылки и исторические пометки в `README.md`, `docs/README.md`, `docs/technical-audit.md`, `docs/ci.md`, `bench/vs_c/RESULTS.md` синхронизированы; `STATUS.md`, `scripts/status.py`, `tests/e2e_stage45.rs::docs_links_and_historical_markers` |
 
 Пункт 3 этапа 38 (атомики, futex, потоки, 20.12.2026) подтверждённых
 дефектов не выявил: контракты зафиксированы в `SPEC.md` §6.14, тесты —

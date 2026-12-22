@@ -1,6 +1,6 @@
 # Этап 45. Документация, статус и контрольный релиз
 
-Статус: **запланирован 22.12.2026**. Основание:
+Статус: **завершён 22.12.2026**. Основание:
 [`ROADMAP.md`](ROADMAP.md), этап 45; [`PLANS.txt`](PLANS.txt) §10; предыдущий
 этап [`stage-44.md`](stage-44.md). План не меняет кодогенератор,
 автовекторизацию, ABI и JSON-схемы; единственное изменение кода компилятора —
@@ -348,3 +348,22 @@
 | Релиз | версия `3.0.0` синхронно в `Cargo.toml`, `Cargo.lock`, `-h`/`--help`, заголовке README; `--dump-spec.compiler_version = 3.0.0`; аннотированный тег `v3.0.0` на релизном коммите; `master` и тег запушены; GitHub Actions на обоих — success |
 | Проверки | чистый checkout/клон: `cargo fmt --check`, `cargo build --release`, `cargo test` — все зелёные (363 + новые `e2e_stage45`), `env -u DISPLAY ./scripts/ci.sh` — `CI OK` (40/40 сборок, `check-elf.py` 40/0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`); `audit_concurrency` 13×10 = 130/130; `python3 bench/vs_c/run_all.py` + `check.py` — 7/7 в допуске; `scripts/check-sandybridge.sh` на целевом CPU — успешно; `.asm` 27 исходников побайтово совпадает с `3a7c344` (кодоген не менялся) |
 | Остаточные ограничения | зафиксированы в `STATUS.md` и `docs/results.md`: `A36-07`, отсутствие векторизации `i64`/float→int, отложенные `--explain-vectorization`/MCP, `b3_collatz`, порог `self_bench_speeds_up`, `bench/vs_c` и расширенный `sldiff` вне CI, история `RESULTS.md` |
+
+## Итог
+
+Этап выполнен 22.12.2026. Созданы `STATUS.md` (рукописные разделы + машинные
+блоки `facts`/`bench`) и `scripts/status.py` (`--write`/`--check`/`--status-file`,
+только stdlib; `--check` включён шагом в `scripts/ci.sh` и `docs/ci.md`).
+Закрыты все 9 подтверждённых расхождений: исправлены `AGENTS.md`,
+`docs/README.md`, `docs/ci.md`, помечены историческими `docs/technical-audit.md`
+и `bench/vs_c/RESULTS.md`, ссылки `README.md` перенаправлены на
+`docs/results.md`/`REPORT.md`, `A36-09` закрыт в `docs/audit-stage-36.md` §10
+(сверка `SPEC.md` §7.1–7.2, §8.1, §9–§11 с кодом и тестами — расхождений не
+найдено). `tests/e2e_stage45.rs` — 5 тестов, всего **368 тестов, 57 suites**
+(363 интеграционных + 5 unit). Контрольный прогон: `scripts/ci.sh` — `CI OK`
+(40/40 сборок, ELF/ISA 40/0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`,
+`status.py --check`), `audit_concurrency` 130/130, `run_all.py` + `check.py`
+7/7 в допуске, `.asm` 27 исходников побайтово совпал с `3a7c344`. Версия
+`3.0.0` синхронна в `Cargo.toml`, `Cargo.lock`, справке и заголовке README;
+выпущен аннотированный тег `v3.0.0`, `master` и тег запушены, GitHub Actions —
+success. Фактические числа и run-id — в [`docs/results.md`](../results.md).

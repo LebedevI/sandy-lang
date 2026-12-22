@@ -29,7 +29,7 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
 ## Контекст проекта (SandyLang Compiler)
 - **Стек:** Компилятор языка SandyLang на Rust.
 - **Целевой CPU:** Intel Xeon E3-1270 (Sandy Bridge, x86_64-v2, без AVX2).
-- **Отчётность:** Актуальный лог этапов и замеров хранится в `docs/results.md`. При старте читай только хвост (`tail -n 50 RESULTS.md`), не читай файл целиком.
+- **Отчётность:** Актуальный лог этапов и замеров хранится в `docs/results.md`. При старте читай только хвост (`tail -n 50 docs/results.md`), не читай файл целиком.
 
 ## Экономия токенов на специфичных инструментах
 - Длинный вывод `gcc -S`, `objdump` и `perf stat` всегда перенаправляй в `/tmp/` (например, `/tmp/asm_out.s`) и читай нужные фрагменты через `grep -n -C 5`, не вываливая дампы в чат.
@@ -38,5 +38,4 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
 ## Правила кодогенерации и замеров
 - **Детерминизм:** Используй `BTreeMap`/`BTreeSet` вместо `HashMap`/`HashSet` при обходе AST, IR и генерации ассемблера.
 - **Бенчмарки:** Запускай замеры с привязкой к одному ядру (`taskset -c 0`) для исключения шума планировщика, сравнивая результат против `gcc -O2`/`-O3 -march=sandybridge`.
-EOF
 

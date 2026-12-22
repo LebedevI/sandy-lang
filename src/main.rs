@@ -58,7 +58,7 @@ impl CompileReport {
 }
 
 const USAGE_TEXT: &str = "\
-sandyc — компилятор SandyLang v2.0.0 (x86-64 / Sandy Bridge)
+sandyc — компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)
 
 Использование:
   sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--bounds-check] [--check]

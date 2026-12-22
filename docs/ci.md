@@ -1,6 +1,6 @@
 # CI и воспроизводимость SandyLang
 
-Обязательные проверки этапа 40 запускаются двумя способами с одинаковым
+Обязательные проверки (этапы 40–45) запускаются двумя способами с одинаковым
 содержанием:
 
 * локально — `scripts/ci.sh` (и `scripts/check-sandybridge.sh` на целевом
@@ -12,9 +12,13 @@ Workflow не дублирует проверки: он ставит тулче�
 `scripts/ci.sh`, поэтому «зелёный» локальный прогон и CI выполняют одну и ту же
 последовательность команд. Первый прогон на GitHub
 ([run 50822388779](https://github.com/LebedevI/sandy-lang/actions/runs/50822388779),
-коммит `fe362ca`) завершился успешно за 1 мин 09 с: rustc/cargo 1.100.1,
+коммит `fe362ca`, этап 40) — **исторический**: rustc/cargo 1.100.1,
 NASM 2.16.01, GNU ld 2.42, Python 3.12.3; 326 тестов, 40/40 сборок,
-ELF/ISA — 0 нарушений, детерминизм и `sldiff` L1–L6 подтверждены.
+ELF/ISA — 0 нарушений, детерминизм и `sldiff` L1–L6 подтверждены; 1 мин 09 с.
+Текущее состояние (этап 45): **368 тестов, 57 suites**, 40/40 сборок, ELF/ISA 0,
+детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, шаг `scripts/status.py --check`;
+прогон закрытия этапа 44 — run 51065416057 на `3a7c344` (success), актуальные
+прогоны этапа 45 — в [`docs/results.md`](results.md) и [`STATUS.md`](../STATUS.md).
 
 ## Что проверяет обязательный прогон
 
@@ -24,6 +28,7 @@ ELF/ISA — 0 нарушений, детерминизм и `sldiff` L1–L6 п�
 | Форматирование | `cargo fmt --check` | код соответствует `rustfmt` |
 | Сборка | `cargo build --release` | компилятор собирается без предупреждений-блокеров |
 | Тесты | `cargo test` | все интеграционные, E2E, модельные, differential- и регрессионные тесты; каждый E2E-тест собирает и запускает настоящий ELF |
+| Статус проекта | `python3 scripts/status.py --check` | блок `facts` в `STATUS.md` совпадает с `--dump-spec`, списком тестов (`cargo test -- --list` / `--lib -- --list`), числом файлов и строк исходников; в CI без `results.json` проверяется только `facts` |
 | Сборка примеров | `sandyc` по всем `projects/*/*.sl` и `examples/*.sl` в режимах `default` и `--bounds-check` во временный каталог `target/ci-work` | 20 программ × 2 режима = 40 сборок; исходники не засоряют репозиторий |
 | ELF и ISA | `scripts/check-elf.py` по всем 40 бинарникам | ELF64 x86-64 `EXEC` без `PT_INTERP`/`PT_DYNAMIC`/`DT_NEEDED` (без libc); в дизассемблере нет AVX2/FMA/BMI/AVX-512/VAES/VPCLMULQDQ, 256-битных целочисленных операций на `ymm` и регистровых `vbroadcastss`/`vbroadcastsd` |
 | Детерминизм | `scripts/check-determinism.sh` (`fastgrep`, `mlp_engine`; `default` и `--bounds-check`) | два прогона `sandyc` с разными `-o` дают побайтово одинаковые `.asm` и ELF |
@@ -50,6 +55,7 @@ scripts/ci.sh
 cargo fmt --check
 cargo build --release
 cargo test
+python3 scripts/status.py --check
 python3 scripts/check-elf.py target/ci-work/default/* target/ci-work/bounds-check/*
 scripts/check-determinism.sh                      # по умолчанию fastgrep и mlp_engine
 scripts/check-determinism.sh examples/03_vec8f.sl # конкретные исходники
@@ -76,7 +82,7 @@ Actions эти файлы (вместе с логами `target/ci-work`) при
   их версии берутся из `ubuntu-24.04` и печатаются в логе шага «Версии
   инструментов»; локально нужны те же программы в `PATH`.
 * Rust-зависимостей нет (`[dependencies]` пуст), `Cargo.lock` фиксирует пакет
-  `sandyc 2.0.0`.
+  `sandyc` (версия совпадает с `CARGO_PKG_VERSION`).
 * Генерация детерминирована: случайность в компиляторе отсутствует, а
   `scripts/check-determinism.sh` каждый раз проверяет побайтовое совпадение
   `.asm` и ELF на двух крупных проектах в обоих режимах.
@@ -122,6 +128,10 @@ scripts/check-sandybridge.sh --cpu-only # только проверить про
   Python 3.12.3; Rust ставится ровно 1.100.1 из `rust-toolchain.toml`
   (проверено логом первого прогона). В `docs/ci.md` не зашито требование
   точной версии NASM сверх 2.16 — она печатается в логе.
+* Шаг `scripts/status.py --check` проверяет только блок `facts`: блок `bench`
+  строится из gitignored `bench/vs_c/results.json`, которого нет в чистом
+  checkout и CI; локально медианы обновляются `python3 scripts/status.py --write`
+  после прогона `run_all.py`.
 * Первый реальный запуск `.github/workflows/ci.yml` выполнен на GitHub (см.
   выше) и прошёл; локально проверяются тот же скрипт `scripts/ci.sh` и контракт
   workflow тестом `tests/e2e_stage40.rs`.

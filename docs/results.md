@@ -920,3 +920,49 @@
   закрыт, следующий — 45; `docs/plans/README.md` — статус и таблица; README —
   363 теста/358 интеграционных/5 unit, CLI-таблица с `--llm`, JSON v2,
   абзац этапа 44.
+
+## Этап 45 — документация, статус и контрольный релиз — 22.12.2026
+
+* **Документация и A36-09**: `STATUS.md` (новый, рукописные разделы + блоки
+  `facts`/`bench` в маркерах), `scripts/status.py` (`--write`, `--check`,
+  `--status-file`, `--help`; только stdlib) и шаг
+  `python3 scripts/status.py --check` в `scripts/ci.sh`; `docs/ci.md`
+  актуализирован (этапы 40–45, 368 тестов/57 suites, шаг статуса, формулировка
+  без жёсткой версии); исправлены `AGENTS.md` (`docs/results.md`, удалена
+  строка `EOF`), `docs/README.md` (статус, ROADMAP, `audit-stage-43.md`,
+  `repro/stage43`); `docs/technical-audit.md` и `bench/vs_c/RESULTS.md`
+  помечены историческими; ссылки `README.md` ведут на `docs/results.md` и
+  `REPORT.md`. Сверка `SPEC.md` §7.1–7.2, §8.1, §9, §10, §11 с кодом и
+  тестами расхождений не выявила; `A36-09` закрыт в
+  `docs/audit-stage-36.md` §10, `A36-07` остаётся открытым техдолгом.
+* **`scripts/status.py`**: `--check` на чистом дереве — код 0, stderr пуст;
+  порча поля `types` в блоке `facts` — код 1 с указанием поля («устарело поле
+  types»); `--write` восстанавливает файл побайтово (при наличии
+  `bench/vs_c/results.json`) и идемпотентен; без `results.json` блок `bench` —
+  фиксированная строка «Замеры не собирались: `python3 bench/vs_c/run_all.py`»;
+  рукописный текст вне маркеров не меняется; `--help` — код 0.
+* **Тесты**: `tests/e2e_stage45.rs` — 5 тестов
+  (`status_facts_match_live_truth`, `status_check_detects_stale_and_write_restores`,
+  `version_is_synchronized_everywhere`, `docs_links_and_historical_markers`,
+  `stage45_docs_and_roadmap_closed`); `env -u DISPLAY cargo test` — **368
+  passed, 0 failed, 57 suites** (363 интеграционных + 5 unit). README
+  синхронизирован: вступление, таблица `tests/`, комментарий `cargo test`,
+  «Итог», абзац этапа 45.
+* **Контрольный прогон**: `cargo fmt --check` — чисто; `env -u DISPLAY
+  ./scripts/ci.sh` — `CI OK`: 368 passed/0 failed/57 suites, 40/40 сборок,
+  `check-elf.py` — 40 файлов/0 нарушений, детерминизм `fastgrep`/`mlp_engine`,
+  `sldiff` L1–L6 `seeds=4 ok=4 fail=0`, `status.py --check` — OK;
+  `audit_concurrency` 13×10 = **130/130**; документированные команды быстрого
+  старта и CLI прогнаны (`examples/02_while_sum.sl` → код 45, `--llm --check`,
+  `--llm`, `--check --diagnostics=json`, `--dump-spec` (schema 2),
+  `-h`/`--help`, `run_all.py --help`); `scripts/check-sandybridge.sh` на
+  целевом Xeon E3-1270 — успешно.
+* **Неизменность кодогена**: `.asm` всех 27 исходников (`examples/` 6,
+  `projects/` 14, `bench/vs_c/b1–b7`) побайтово совпал со сборкой `3a7c344`
+  (`git worktree` + `cargo build --release`); единственное изменение `src/` —
+  строка версии в `USAGE_TEXT`.
+* **Релиз v3.0.0**: версия `3.0.0` синхронно в `Cargo.toml`, `Cargo.lock`,
+  `USAGE_TEXT`/`-h`/`--help`, заголовке `README.md`;
+  `--dump-spec.compiler_version = 3.0.0`; аннотированный тег `v3.0.0` на
+  релизном коммите.
+* **Benchmark**: (заполняется после чистого прогона `run_all.py`).
