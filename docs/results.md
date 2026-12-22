@@ -966,7 +966,8 @@
   `--dump-spec.compiler_version = 3.0.0`; аннотированный тег `v3.0.0` на
   релизном коммите `6b1a950`; `master` и тег запушены. GitHub Actions:
   run 51084165869 (`master`, 1 мин 00 с) и run 51084170120 (тег `v3.0.0`,
-  1 мин 27 с) — success.
+  1 мин 27 с) — success; docs-коммит с числами прогона `151afa3` — run
+  51085135176 успешен.
 * **Benchmark**: `python3 bench/vs_c/run_all.py` (чистое дерево `6b1a950`,
   `dirty=false`, `sandyc` v3.0.0) — **221.8 с**; 7 бенчмарков × 6 вариантов,
   вывод всех 42 бинарников совпал (`output_ok=true`, режим `exact`); `check.py`
