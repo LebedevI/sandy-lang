@@ -979,3 +979,51 @@
   b4 295 501 569 / 388 761 232, b5 296 061 795 / 342 649 534,
   b6 184 803 399 / 329 112 285, b7 541 842 830 / 391 867 404; блок `bench`
   в `STATUS.md` обновлён `scripts/status.py --write`.
+
+## Этап 46 — аудит AI-native соответствия и реестр пробелов — 22.12.2026
+
+* **Baseline (`HEAD 4fc087d`, чистое дерево, v3.0.0)**: `cargo fmt --check` —
+  чисто; `env -u DISPLAY ./scripts/ci.sh` — `CI OK`: **368 passed, 0 failed,
+  57 suites** (363 интеграционных + 5 unit), 40/40 сборок, `check-elf.py` —
+  40 файлов/0 нарушений, детерминизм `fastgrep`/`mlp_engine`, `sldiff` L1–L6
+  `seeds=4 ok=4 fail=0`, `status.py --check` — OK.
+* **`--dump-spec`**: 20 643 Б, sha256
+  `2661a75650ee70888f3cc583208cadbf7998ab722a8c8c08cb847da15a585729`
+  (два прогона совпали); `spec_version: 2`, `report_schema_version: 2`,
+  12 ключей верхнего уровня, `types` 11, `operations` 171,
+  `diagnostic_codes`/`diagnostic_catalog` 23, `optimization_categories` 4,
+  `optimization_reasons`/`optimization_catalog` 12, `target` 5 полей.
+* **Неизменность кодогена**: sha256 `.asm` всех 27 исходников (`examples/` 6,
+  `projects/` 14, `bench/vs_c/b1–b7` 7) зафиксированы в
+  `docs/audit-stage-46.md` §3.3; сводный sha256 отсортированного списка —
+  `967729971a4a5e70f9ab06ad834ada22704cd6a0fe97f9ce8b0b205bfd36edef`.
+* **Benchmark**: `python3 bench/vs_c/run_all.py` — **229.6 с**, `meta.git.rev=
+  4fc087d`, `dirty=false`, 7 × 6 вариантов, выводы 42 бинарников совпали;
+  `check.py` — **7/7**: инструкции 1.000× к `baseline.json`, такты
+  1.001–1.006× (b1 1.003×, b2 1.006×, b3 1.001×, b4 1.002×, b5 1.002×,
+  b6 1.002×, b7 1.004×).
+* **Ориентир времени компиляции** (min/медиана, Python-таймер): пример
+  `02_while_sum` — `--check` 0.90/1.11 мс, полная сборка 6.72/8.07 мс;
+  `mlp_engine` — 1.42/1.60 мс и 23.75/24.80 мс; `raytracer` — 1.96/2.15 мс и
+  47.36/49.58 мс.
+* **Аудит ARCH.md §4–§12** (живой бинарник): уже есть `--llm` (= JSON-отчёт
+  схемы 2), `--llm --check`, `--llm <файл>` с полной сборкой, `--dump-spec`
+  с каталогами, `-h` в stdout (2 389 Б, код 0); `--verify`, `--explain`,
+  `--context`, `--dump-capabilities`, `--compile` → `E_CLI_USAGE` (код 2,
+  один JSON-объект, stderr пуст); `--llm --dump-spec` → `E_CLI_CONFLICT`
+  (код 2). Подтверждены пустые `details` у `E_PARSE_UNEXPECTED_TOKEN` и
+  `E_SEMA_INVALID_DECLARATION`, каскады (2–3 диагностики на одну причину),
+  отсутствие `suggestions`; `stage` в каталоге не покрывает runtime-вариант
+  `link` для `E_TOOL_FAILED`/`E_TOOL_NOT_FOUND`; вход с 50 000 вложенными
+  `(i64.add 1 …)` роняет компилятор SIGABRT (код -6) без диагностики.
+* **Реестр `A46-01…A46-12`** (4 P1, 6 P2, 2 P3) и оценки — в
+  `docs/audit-stage-46.md` §5; политика схем (`spec_version` 2 → 3 в этапе
+  47, `report_schema_version` 2 → 3 в этапе 49, новые ответы
+  `schema_version: 1`) — §7; последовательность 47–53 — §8. Кодоген, ABI и
+  JSON-схемы не менялись.
+* **Тесты**: `tests/e2e_stage46.rs` — 3 теста (baseline `--dump-spec`,
+  отсутствие AI-команд на живом CLI, закрытие этапа/реестр); всего
+  **371 тест, 58 suites** (366 интеграционных + 5 unit, 52 файла тестов).
+* **Документы**: `docs/audit-stage-46.md`, `docs/plans/stage-46.md` (план и
+  итог), `ROADMAP-AI.md` (этап 46 закрыт, следующий — 47), `docs/plans/README.md`,
+  `docs/README.md`, `STATUS.md`, `README.md`, `docs/ci.md`.

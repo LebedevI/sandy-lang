@@ -1,0 +1,230 @@
+//! Этап 46: аудит AI-native соответствия (`docs/audit-stage-46.md`).
+//! Тесты фиксируют baseline `--dump-spec`/CLI и закрытие этапа; при закрытии
+//! пробела в этапах 47+ соответствующие ожидания обновляются осознанно.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read(rel: &str) -> String {
+    std::fs::read_to_string(repo().join(rel)).unwrap_or_else(|_| panic!("не прочитан {rel}"))
+}
+
+fn workdir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("s46_{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(BIN)
+        .current_dir(repo())
+        .args(args)
+        .output()
+        .expect("sandyc не запустился")
+}
+
+fn count(hay: &str, needle: &str) -> usize {
+    hay.matches(needle).count()
+}
+
+#[test]
+fn dump_spec_baseline_is_schema_2_and_complete() {
+    let out = run(&["--dump-spec"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty(), "stderr должен быть пуст");
+    let spec = String::from_utf8(out.stdout).expect("--dump-spec не UTF-8");
+
+    // Порядок и значения верхнего уровня схемы 2.
+    assert!(spec.starts_with("{\"spec_version\":2,\"report_schema_version\":2,"));
+    assert!(spec.contains("\"language\":\"SandyLang\""));
+    assert!(spec.contains("\"compiler_version\":\""));
+    for key in [
+        "target",
+        "types",
+        "operations",
+        "diagnostic_codes",
+        "diagnostic_catalog",
+        "optimization_categories",
+        "optimization_reasons",
+        "optimization_catalog",
+    ] {
+        assert!(
+            spec.contains(&format!("\"{key}\":")),
+            "в --dump-spec нет ключа {key}"
+        );
+    }
+    assert!(spec.contains("\"forbidden\":["));
+    assert!(spec.contains("\"features\":["));
+
+    // Счётчики baseline этапа 46 (сверяются с STATUS.md facts).
+    assert_eq!(count(&spec, "\"size\":"), 11, "types");
+    assert_eq!(count(&spec, "\"params\":["), 171, "operations");
+    assert_eq!(count(&spec, "\"kind\":\""), 23, "diagnostic_catalog");
+    assert_eq!(count(&spec, "\"code\":\""), 23, "diagnostic_catalog");
+    assert_eq!(
+        count(&spec, "\"recommendation\":\""),
+        23,
+        "diagnostic_catalog"
+    );
+    assert_eq!(count(&spec, "\"reason\":\""), 12, "optimization_catalog");
+    assert_eq!(count(&spec, "\"category\":\""), 12, "optimization_catalog");
+
+    // Пробел A46-01: машинная спецификация схемы 2 не содержит грамматики,
+    // правил sema/ABI, модели памяти, лимитов и описаний операций.
+    for absent in [
+        "\"grammar\"",
+        "\"semantics\"",
+        "\"limits\"",
+        "\"description\"",
+        "\"rules\"",
+    ] {
+        assert!(
+            !spec.contains(absent),
+            "неожиданное поле {absent} в --dump-spec (закрыт пробел A46-01? обновите этап 46-тесты)"
+        );
+    }
+
+    // Детерминизм вывода: два независимых прогона побайтово совпадают.
+    let again = run(&["--dump-spec"]);
+    assert_eq!(again.status.code(), Some(0));
+    assert_eq!(again.stdout, spec.as_bytes());
+}
+
+#[test]
+fn ai_cli_gaps_probed_on_live_binary() {
+    let example = repo().join("examples/02_while_sum.sl");
+    assert!(example.is_file(), "нет examples/02_while_sum.sl");
+    let example_arg = example.to_str().unwrap();
+
+    // A46-02/03/06/07/09: предложенные ARCH.md команды пока отсутствуют —
+    // ровно один JSON-объект, код 2, stderr пуст, E_CLI_USAGE.
+    for flag in [
+        "--verify",
+        "--explain",
+        "--context",
+        "--dump-capabilities",
+        "--compile",
+    ] {
+        let out = run(&["--llm", flag, example_arg]);
+        assert_eq!(out.status.code(), Some(2), "флаг {flag}");
+        assert!(out.stderr.is_empty(), "флаг {flag}: stderr не пуст");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(count(&stdout, "\"schema_version\":2"), 1, "флаг {flag}");
+        assert!(
+            stdout.contains("\"code\":\"E_CLI_USAGE\""),
+            "флаг {flag}: {stdout}"
+        );
+    }
+
+    // A46-11: `--llm --dump-spec` — конфликт (код 2), манифест только без --llm.
+    let out = run(&["--llm", "--dump-spec"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stderr.is_empty());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("\"code\":\"E_CLI_CONFLICT\""), "{stdout}");
+
+    // Существующий машинный режим: --llm --check и полная сборка с -o.
+    let out = run(&["--llm", "--check", example_arg]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("\"status\":\"ok\""), "{stdout}");
+    assert!(stdout.contains("\"diagnostics\":[]"), "{stdout}");
+
+    let dir = workdir("build");
+    let bin = dir.join("prog");
+    let out = run(&["--llm", example_arg, "-o", bin.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    assert!(bin.is_file(), "артефакт не создан");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("\"artifact\":\""), "{stdout}");
+
+    // A46-08: каталога docs/ai ещё нет.
+    assert!(
+        !repo().join("docs/ai").exists(),
+        "docs/ai уже существует — обновите тесты этапа 46"
+    );
+}
+
+#[test]
+fn stage46_docs_and_registry_closed() {
+    let audit = read("docs/audit-stage-46.md");
+    for id in 1..=12 {
+        let needle = format!("A46-{id:02}");
+        assert!(
+            audit.matches(&needle).count() >= 2,
+            "в отчёте мало упоминаний {needle}"
+        );
+    }
+    for needle in [
+        "## 1. Итог",
+        "## 3. Воспроизводимый baseline",
+        "## 5. Реестр пробелов",
+        "## 7. Политика версионирования схем",
+        "## 8. Рекомендуемая последовательность этапов 47–53",
+        "967729971a4a5e70f9ab06ad834ada22704cd6a0fe97f9ce8b0b205bfd36edef",
+        "2661a75650ee70888f3cc583208cadbf7998ab722a8c8c08cb847da15a585729",
+    ] {
+        assert!(audit.contains(needle), "в отчёте нет {needle:?}");
+    }
+
+    let stage = read("docs/plans/stage-46.md");
+    assert!(
+        stage.contains("Статус: **завершён"),
+        "stage-46.md: статус не «завершён»"
+    );
+
+    let plans = read("docs/plans/README.md");
+    let row = plans
+        .lines()
+        .find(|line| line.contains("[46](stage-46.md)"))
+        .expect("docs/plans/README.md: нет строки этапа 46");
+    assert!(row.contains("Завершён"), "строка этапа 46: {row}");
+
+    let roadmap = read("docs/plans/ROADMAP-AI.md");
+    assert!(
+        roadmap.contains("Первый следующий этап: **47**"),
+        "ROADMAP-AI: не обновлена строка «Первый следующий этап»"
+    );
+    let start = roadmap
+        .find("### Этап 46.")
+        .expect("ROADMAP-AI: нет раздела этапа 46");
+    let tail = &roadmap[start..];
+    let end = tail
+        .find("\n### Этап 47.")
+        .expect("ROADMAP-AI: нет этапа 47");
+    let section = &tail[..end];
+    assert!(
+        !section.contains("- [ ]"),
+        "в этапе 46 ROADMAP-AI остались незакрытые пункты"
+    );
+    assert!(
+        section.matches("- [x]").count() >= 5,
+        "в этапе 46 ROADMAP-AI меньше 5 закрытых пунктов"
+    );
+    assert!(section.contains("Итог этапа"), "в этапе 46 нет итога");
+
+    let docs_readme = read("docs/README.md");
+    assert!(
+        docs_readme.contains("audit-stage-46.md"),
+        "docs/README.md: нет ссылки на аудит этапа 46"
+    );
+    let results = read("docs/results.md");
+    assert!(
+        results.contains("## Этап 46"),
+        "docs/results.md: нет раздела этапа 46"
+    );
+    let status = read("STATUS.md");
+    assert!(
+        status.contains("audit-stage-46.md"),
+        "STATUS.md: нет ссылки на аудит этапа 46"
+    );
+}
