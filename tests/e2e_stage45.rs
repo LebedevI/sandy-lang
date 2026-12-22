@@ -368,11 +368,12 @@ fn markdown_links(text: &str) -> Vec<String> {
 
 #[test]
 fn docs_links_and_historical_markers() {
-    // AGENTS.md исправлен: нет RESULTS.md и лишней строки EOF.
+    // AGENTS.md исправлен: нет ссылки на несуществующий RESULTS.md в корне
+    // (ссылка на реальный bench/vs_c/RESULTS.md допустима) и лишней строки EOF.
     let agents = read("AGENTS.md");
     assert!(
-        !agents.contains("RESULTS.md"),
-        "AGENTS.md ссылается на RESULTS.md"
+        !agents.contains("`RESULTS.md`") && !agents.contains(" RESULTS.md"),
+        "AGENTS.md ссылается на RESULTS.md в корне"
     );
     assert!(
         !agents.lines().any(|line| line.trim() == "EOF"),

@@ -26,16 +26,267 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
 - `rtk discover` — find past commands RTK could have condensed.
 <!-- /rtk-instructions -->
 
-## Контекст проекта (SandyLang Compiler)
-- **Стек:** Компилятор языка SandyLang на Rust.
-- **Целевой CPU:** Intel Xeon E3-1270 (Sandy Bridge, x86_64-v2, без AVX2).
-- **Отчётность:** Актуальный лог этапов и замеров хранится в `docs/results.md`. При старте читай только хвост (`tail -n 50 docs/results.md`), не читай файл целиком.
+# SandyLang — постоянные инструкции для AI-агентов
 
-## Экономия токенов на специфичных инструментах
-- Длинный вывод `gcc -S`, `objdump` и `perf stat` всегда перенаправляй в `/tmp/` (например, `/tmp/asm_out.s`) и читай нужные фрагменты через `grep -n -C 5`, не вываливая дампы в чат.
-- После завершения этапа обнови `docs/results.md` (только сухие цифры: такты, сравнение с `gcc`, статус тестов) и напомни пользователю выполнить `/new` для сброса контекста.
+Репозиторий: https://github.com/LebedevI/sandy-lang. Компилятор SandyLang
+(`sandyc`) на Rust, цель — Intel Xeon E3-1270 (Sandy Bridge, x86-64-v2, AVX 1.0).
 
-## Правила кодогенерации и замеров
-- **Детерминизм:** Используй `BTreeMap`/`BTreeSet` вместо `HashMap`/`HashSet` при обходе AST, IR и генерации ассемблера.
-- **Бенчмарки:** Запускай замеры с привязкой к одному ядру (`taskset -c 0`) для исключения шума планировщика, сравнивая результат против `gcc -O2`/`-O3 -march=sandybridge`.
+Источник истины по языку — `SPEC.md`; машинные факты сборки — `STATUS.md`
+(сверяется `scripts/status.py --check`); `ARCH.md` — исходное техзадание
+(промпт), а не документация текущего состояния: его предложения (`--verify`,
+`--explain`, `--context`, `docs/ai/*`, MCP) в компиляторе не реализованы.
+Не выдумывай конструкции и флаги: проверяй по `SPEC.md`, `sandyc -h`,
+`sandyc --dump-spec`, `STATUS.md`.
 
+## 1. Как изучать спецификацию
+
+Читай в таком порядке (целиком `SPEC.md` не читай — он большой):
+
+1. `STATUS.md` — факты сборки (версия, тесты, LOC), реализованные
+   возможности, ограничения, техдолг, ближайшие приоритеты.
+2. `README.md` — быстрый старт, CLI, примеры, методика замеров.
+3. `docs/README.md` — карта документации; `docs/ci.md` — что проверяет CI и
+   какие ограничения; `docs/results.md` — история этапов и замеров (читай
+   только хвост: `tail -n 50 docs/results.md`).
+4. `SPEC.md` — адресно: сначала оглавление `grep -n '^## \|^### ' SPEC.md`,
+   затем нужный раздел. Основные: §1 платформа и запреты, §3 типы,
+   §4 грамматика и §4.1 требования к программе, §5 формы, §6 все операции,
+   §7 память и `--bounds-check`, §8 ABI и автовекторизация, §9 диагностика,
+   §10 CLI и `--dump-spec`, §12 чек-лист генератора кода, §13 эталонная
+   модель (`slref`/`slgen`/`sldiff`).
+5. `ARCH.md` — только как контекст задачи; актуальное поведение сверяй с
+   компилятором.
+
+Машинные источники истины (дешевле и надёжнее чтения прозы):
+- `./target/release/sandyc --dump-spec` — версия, target и запрещённые
+  наборы инструкций, типы, 171 операция, 23 кода диагностик, каталоги
+  диагностик и оптимизаций;
+- `./target/release/sandyc -h` — актуальный CLI;
+- `python3 scripts/status.py --check` — сверка `STATUS.md` с живыми фактами
+  (`--write` обновляет генерируемые блоки).
+
+Числа (версия, число тестов, suites, LOC, число проектов) не запоминай и не
+хардкодь — бери из блока `facts` в `STATUS.md` или из `--dump-spec`.
+Исторические документы (`docs/technical-audit.md`, `bench/vs_c/RESULTS.md`)
+не отражают текущее состояние. Утверждения из README/SPEC проверяй на
+компиляторе, если есть сомнение.
+
+## 2. Как запускать компилятор
+
+Сборка (Rust 1.100.1 из `rust-toolchain.toml`, внешних crates нет; нужны
+`nasm` и `ld`):
+
+```bash
+cargo build --release
+```
+
+Собирает `target/release/sandyc`, а также инструменты `slref`, `slgen`,
+`sldiff`. Основные команды:
+
+```bash
+./target/release/sandyc prog.sl                    # собрать ELF -> prog (имя файла без .sl)
+./target/release/sandyc prog.sl -o out             # другой путь ELF
+./target/release/sandyc prog.sl -S                 # только .asm рядом с исходником (.o/ELF не создаются)
+./target/release/sandyc prog.sl --check            # только лексер/парсер/sema, без артефактов и оптимизаций
+./target/release/sandyc prog.sl --llm --check      # то же, JSON-отчёт схемы 2
+./target/release/sandyc prog.sl --llm              # полная сборка, JSON-отчёт с artifact
+./target/release/sandyc prog.sl --diagnostics=json # то же без флага --llm
+./target/release/sandyc --dump-spec                # машинный манифест, схема 2
+./target/release/sandyc -h                         # справка (stdout, код 0 в любом режиме)
+```
+
+- Пайплайн: `.sl` → лексер → парсер → sema → inline → vectorize → `.asm` →
+  `nasm -f elf64` → `ld` → статический ELF без libc.
+- Флаги отладки/замеров: `--bounds-check` (проверка границ всех обращений к
+  памяти: нарушение → `PANIC` в stderr и код 101; замедляет, отключает
+  автовекторизацию и `cmov`), `--no-inline`, `--no-vec`, `--vec-reduce`
+  (меняет порядок округления float), `-v` (только text-режим).
+- Коды возврата компилятора: 0 — успех, 1 — ошибка исходника/IO/кодогена/
+  инструмента, 2 — ошибка CLI. `-h` — исключение: всегда stdout и код 0,
+  JSON при этом не печатается. Код возврата собранной программы — значение
+  `(sys.exit N)` (младшие 8 бит); при `--bounds-check` PANIC даёт 101.
+- Конфликты флагов (`E_CLI_CONFLICT`, код 2): `--check` несовместим с `-S` и
+  `-o`; `--dump-spec` — с `.sl`, `-o`, `-S`, `--check`, флагами оптимизаций и
+  `--llm`; `--llm` — с `--diagnostics=text` и `--dump-spec`.
+- `-S` игнорирует `-o` и кладёт `.asm` рядом с исходником. Артефакты
+  (`.asm`, `.o`, ELF, `bench/vs_c/results.json`, `REPORT.md`) gitignored — не
+  коммить их.
+- Запуск собранного: `./prog` напрямую (Linux x86-64). Тесты локально — с
+  `env -u DISPLAY cargo test` (на машине может не быть X-сервера).
+
+## 3. Как проверять программы
+
+- Машинный цикл проверки для агента: `--dump-spec` → сгенерировать `.sl` →
+  `--llm --check` → исправить по `diagnostics` → `--llm` (сборка) → запустить
+  ELF и сверить stdout и код возврата.
+- Эквивалентность семантике — эталонный интерпретатор `slref` (уровни L1–L5):
+  `cargo run -q --bin slref -- prog.sl [--max-steps N] [-- арг…]`. Его коды:
+  0–255 — код из `sys.exit`; 2 — ошибка фронтенда; 3 — trap `SIGFPE` (деление
+  на 0, `i64::MIN / -1`); 4 — превышен лимит шагов (по умолчанию 50 000 000);
+  5 — `unsupported`/`undefined` (вне модели: `time.*`, `cpu.*`, `thread.spawn`,
+  `sys.futex_*`, `avx.rsqrt_ps`, файловые/сетевые syscall'ы; неопределённые
+  исходы — `i64.ctz 0`, завершение `_start` без `sys.exit` и т. п.).
+- Дифференциальный стенд: `sldiff --level 1..6 --count N --seed S` — генерирует
+  программы, собирает вариантами (`default`, `--no-vec`, `--no-inline`,
+  `--vec-reduce`, `no-vec-reduce`, `--bounds-check`), запускает нативный ELF и
+  модель, сравнивает исход/сигнал, stdout побитово, пустой stderr; для L6 — и
+  векторизуемые циклы (маски с хвостами, редукции, алиасы). Коды: 0 — чисто,
+  1 — расхождения, 2 — ошибка CLI; репро складываются в `--repro-dir` (по
+  умолчанию `docs/repro/stage39/` для L1–L5 и `docs/repro/stage43/` для L6).
+  Обязательный минимум CI: `sldiff --level L --count 4 --seed 9000` для L1–L6.
+  Расширенный прогон: `scripts/diff-fuzz.sh [level] [count] [seed0]`.
+- Проверка ассемблера и ELF: `-S` и просмотр `.asm`; `python3 scripts/check-elf.py
+  <бинарники>` (статический EXEC и 0 запрещённых для Sandy Bridge инструкций);
+  `scripts/check-determinism.sh` (побайтовое совпадение `.asm` и ELF двух
+  прогонов, `fastgrep` и `mlp_engine` в `default` и `--bounds-check`).
+- `--bounds-check` — диагностический режим: выход за границу даёт `PANIC` и
+  код 101. Успешная компиляция не означает корректность программы: проверяй
+  запуск, вывод, код возврата и (для perf/vect-изменений) `sldiff` L6.
+- Бенчмарки: `python3 bench/vs_c/run_all.py` (сборка вариантов, `perf stat`,
+  отчёт `bench/vs_c/REPORT.md`), затем `python3 bench/vs_c/check.py` (гейт по
+  `baseline.json`: инструкции/такты в допуске, вывод всех вариантов совпадает).
+  Замеры — с привязкой к ядру (`taskset -c 0`, многопоточные — `taskset -c 0-3`)
+  на свободной машине, метрика — минимум из 5–7 прогонов; сравнивать с
+  `gcc -O2`/`gcc -O3 -march=sandybridge`.
+
+## 4. Какие конструкции языка разрешены
+
+- **Платформа Sandy Bridge.** Разрешено: базовый x86-64, SSE–SSE4.2, AVX 1.0,
+  AES-NI, PCLMULQDQ, POPCNT. ЗАПРЕЩЕНО (SIGILL): AVX2, FMA, BMI1/BMI2 (в т. ч.
+  `tzcnt`, `lzcnt`, `pdep`, `pext`, `shlx`, `shrx`), AVX-512, VAES. 256-битные
+  YMM — только для float/double (`vec8f`, `vec4d`); целочисленных 256-битных
+  векторов в языке нет. Попытка запрещённой операции — `E_SEMA_UNSUPPORTED_
+  INSTRUCTION` (`details.feature` = `avx2`/`fma`/`bmi`/`avx512`); готовый ELF
+  проверяется `scripts/check-elf.py`.
+- **Типы** (`--dump-spec` → `types`): `i64`, `u64`, `f32`, `f64`, `ptr`,
+  `vec4i` (4×i32), `vec4f`, `vec8f`, `vec4d`, `void` (только возврат), `!` —
+  внутренний «never». Неявных приведений нет: `i64` и `u64` разные, `f32` и
+  `f64` разные; литерал `Int >= 0` допустим там, где ожидается `u64` или `ptr`.
+  Вещественный литерал всегда `f64`. Строковый литерал — `ptr` (UTF-8 в
+  `.rodata`), длина — `(str.len "...")`.
+- **Формы:** программа — одна или несколько `fn`; обязательна точка входа
+  `(fn _start () void ...)` без параметров; тело — `let`, `set`, `ret`, `if`/
+  `else`, `while`, `(call имя ...)` и вызовы встроенных операций из §6
+  (171 сигнатура; канонический список и сигнатуры — `sandyc --dump-spec`).
+  Всё остальное в позиции оператора — только имя builtin-операции.
+- **Ограничения, проверяемые sema:** имена функций уникальны; затенение
+  переменных запрещено; условия `if`/`while` строго `i64`; `let` только с
+  инициализатором; недостижимый код после `ret`/`sys.exit` запрещён; функция с
+  типом возврата ≠ `void` обязана заканчиваться `ret` или расходящейся
+  конструкцией; `inline fn` — не `_start`, не рекурсивна, ровно один `ret`
+  последним, вызов недопустим в условии `while`, префиксы `__inl_`/`__vec_`
+  зарезервированы; не более 6 целых и не более 8 векторно-float параметров на
+  функцию (ABI). Язык без замыканий, структур, generics, массивов и GC.
+- **Автовекторизация** (`SPEC.md` §8.1): только element-wise / masked /
+  reduction циклы над `f64`/`f32`, только верхнеуровневый `while`. Не
+  векторизуются: целочисленные поэлементные циклы
+  (`not_implemented_integer_elementwise`), `f64.to_i64`/`f32.to_i64`
+  (`not_implemented_float_to_int`), вложенные циклы, недоказуемая
+  независимость (`possible_alias`), условные load/store, запись во внешний
+  аккумулятор без `--vec-reduce` (`external_accumulator`/
+  `float_reassociation_disabled`). `--no-vec` и `--bounds-check` отключают
+  автовекторизацию; `--check` оптимизации не запускает.
+- **Детерминизм:** обходы AST/IR и генерация ассемблера — только через
+  `BTreeMap`/`BTreeSet`, не `HashMap`/`HashSet`; внешние крейты не добавлять.
+- **Запрещено к правкам «мимо»:** не менять семантику языка, ABI, JSON-схемы и
+  кодоген без явного требования этапа; не ослаблять тесты; не добавлять
+  фичи «для полноты документации».
+
+## 5. Как интерпретировать ошибки
+
+- Для агента — только машинный режим: `--llm` или `--diagnostics=json`. Он
+  печатает в stdout ровно один JSON-объект схемы 2 (`schema_version: 2`),
+  stderr пуст; ошибки CLI тоже приходят JSON-объектом (`file: ""`, код 2).
+  Поля верхнего уровня в фиксированном порядке: `schema_version`, `status`
+  (`ok`/`error`), `file`, `artifact` (путь к `.asm`/ELF или `null`),
+  `diagnostics`, `optimizations`.
+- Каждая диагностика: `code` (стабильный `E_*`), `kind` (19 семантических
+  типов), `severity` (`error`), `stage` (`cli`, `io`, `lex`, `parse`, `sema`,
+  `codegen`, `assemble`, `link`), `message`, `span` (`{line, column}` 1-based
+  или `null`), `details` (строковые значения, ключи отсортированы),
+  `recommendation` (детерминированная подсказка из `code`+`details`).
+  **Текст `message` не парсить** — используй `code`, `kind`, `details`,
+  `recommendation`; полный каталог кодов, `kind` и минимальный набор `details`
+  — `SPEC.md` §9.2 и `--dump-spec` → `diagnostic_catalog` (23 кода).
+- Типовые группы: `E_CLI_USAGE`/`E_CLI_CONFLICT` (код возврата 2, проверь
+  флаги), `E_IO` (файл/права), `E_LEX_*` (лексика), `E_PARSE_*` (синтаксис,
+  `E_PARSE_UNKNOWN_TYPE`), `E_SEMA_*` (`unknown_name` — имя не объявлено или
+  namespace не тот; `duplicate_name` — повтор/затенение; `type_mismatch` —
+  смотри `expected`/`actual`/`operation`/`argument`/`function`/`parameter`/
+  `context`, неявных приведений нет, конвертируй явной операцией §6.3;
+  `arity_mismatch`; `unknown_operation` — сверь имя и сигнатуру с
+  `--dump-spec`; `unsupported_instruction` — операция требует запрещённой для
+  Sandy Bridge ISA, нужен другой алгоритм; `invalid_control_flow`,
+  `invalid_inline`, `invalid_declaration`, `invalid_argument`), `E_CODEGEN`,
+  `E_TOOL_NOT_FOUND`/`E_TOOL_FAILED` (проверь `nasm`/`ld` и их stderr в
+  `message`; `stage` будет `assemble`/`link`).
+- `optimizations` — не ошибки, а объяснение судьбы автовекторизации цикла:
+  `status` (`applied`/`rejected`), `reason` (12 стабильных кодов, §9.3),
+  `category` (`applied`, `unsafe`, `unsupported`, `not_implemented`), позиции
+  `span` (виновный узел) и `loop_span` (сам `while`). В `--check`, `--no-vec`,
+  `--bounds-check` массив пуст.
+- Ошибки времени исполнения: код 101 и `PANIC` в stderr — нарушение границ под
+  `--bounds-check`; `SIGFPE` — деление на 0 или `i64::MIN / -1`; другие
+  сигналы (SIGILL/SIGSEGV) — признак порчи памяти/NA. У `slref` свои коды
+  2/3/4/5 (см. §3). Результат сборки «ok» не означает, что программа верна.
+
+## 6. Какие тесты обязательны перед коммитом
+
+Минимальный набор для любого изменения:
+
+```bash
+cargo fmt --check
+cargo build --release
+env -u DISPLAY cargo test            # все тесты (число — в STATUS.md, блок facts)
+python3 scripts/status.py --check    # STATUS.md совпадает с фактами сборки
+env -u DISPLAY ./scripts/ci.sh       # полный обязательный гейт -> "CI OK"
+./scripts/check-sandybridge.sh       # на целевом CPU: флаги Sandy Bridge + ci.sh
+```
+
+`scripts/ci.sh` — 9 шагов: версии инструментов; `cargo fmt --check`;
+`cargo build --release`; `cargo test`; `scripts/status.py --check`; сборка всех
+`projects/*/*.sl` и `examples/*.sl` (40 сборок: default и `--bounds-check`);
+`scripts/check-elf.py` (40 файлов, 0 нарушений); `scripts/check-determinism.sh`;
+`sldiff` L1–L6 `--count 4 --seed 9000`. Печатаемый итог — `=== CI OK ===`.
+То же выполняет GitHub Actions (`.github/workflows/ci.yml`, `ubuntu-24.04`).
+
+Дополнительно — в зависимости от изменения:
+
+- **Версия компилятора** живёт в 4 местах и меняется синхронно: `Cargo.toml`,
+  `Cargo.lock` (пакет `sandyc`), `USAGE_TEXT` (`src/main.rs`, строка справки),
+  заголовок `README.md`; `spec_version` и `report_schema_version` в
+  `--dump-spec` — отдельные величины. В `SPEC.md` версии нет намеренно. После
+  изменения версии/числа тестов — `python3 scripts/status.py --write`.
+- **Кодоген, оптимизации, ABI** — доказать неизменность или измерить эффект:
+  сравнить `.asm` до/после в отдельном `git worktree` (`git worktree add -q
+  /tmp/base <ref>`, `cargo build --release` там) для 27 исходников
+  (`examples/*.sl`, `projects/*/*.sl`, `bench/vs_c/b*.sl`); при изменении
+  скорости — `python3 bench/vs_c/run_all.py` и `check.py` (7/7 в допуске).
+- **Новый функционал/баг** — новые тесты в `tests/` (unit, интеграционные,
+  CLI, JSON-схема, malformed input, regression, differential/детерминизм);
+  существующие тесты не удалять и не ослаблять. Количество тестов меняется —
+  синхронизируй `STATUS.md` через `--write` и счётчики в `README.md` (если
+  правишь README).
+- **Документация** — обновить `docs/results.md` (сухие числа и статус) и при
+  необходимости `STATUS.md` (рукописные разделы), `docs/ci.md`, `README.md`;
+  проверить локальные md-ссылки.
+
+Перед коммитом: `git status --short` — только намеренные файлы;
+`git ls-files | grep -Ei '\.(ppm|mp4|o|asm)$'` — пусто; `.asm/.o/ELF/
+results.json` не коммитить. Сообщение — через `git commit -F msg.txt`. После
+`git push` проверить GitHub Actions (`gh run list -L 2`, `gh run view <id>
+--json status,conclusion,jobs`). Закрытие этапа и план следующего этапа —
+отдельными коммитами.
+
+## Экономия токенов и рабочая гигиена
+
+- Длинный вывод `gcc -S`, `objdump`, `perf stat`, `cargo test` перенаправляй
+  в `/tmp/` (например, `/tmp/asm_out.s`), читай нужные фрагменты через
+  `grep -n -C 5`; не вываливай дампы в чат.
+- `docs/results.md`, `SPEC.md`, `README.md` читай адресно (хвост/оглавление/
+  grep), не целиком.
+- После завершения этапа обнови `docs/results.md` (только сухие цифры:
+  такты, сравнение с `gcc`, статус тестов) и напомни пользователю выполнить
+  `/new` для сброса контекста.
+- Бенчмарки: привязка к ядрам (`taskset -c 0`, многопоточные — `taskset -c 0-3`),
+  минимум из 5–7 прогонов, сравнение с `gcc -O2`/`-O3 -march=sandybridge`.
