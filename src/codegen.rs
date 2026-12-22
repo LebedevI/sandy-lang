@@ -605,7 +605,7 @@ __rt_argv_fail:
 "#;
 
 /// Емкость динамической таблицы отображений (`sys.mmap` без `munmap`).
-const MMAP_CAP: usize = 64;
+pub const MMAP_CAP: usize = 64;
 
 const RT_PRINT_I64: &str = r#"
 ; ---- рантайм: печать знакового i64 + '\n' (rdi = значение) ----

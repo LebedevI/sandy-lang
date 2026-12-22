@@ -104,6 +104,13 @@ def dump_spec(root: Path, env: dict) -> dict:
         "optimization_categories",
         "optimization_reasons",
         "optimization_catalog",
+        "grammar",
+        "semantics",
+        "memory",
+        "limits",
+        "vectorization",
+        "unsupported",
+        "capabilities",
     ]
     for key in required:
         if key not in data:

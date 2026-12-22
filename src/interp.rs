@@ -367,9 +367,12 @@ impl Options {
     }
 }
 
+/// Предел шагов модели по умолчанию (используется `slref` и экспортом).
+pub const DEFAULT_MAX_STEPS: u64 = 50_000_000;
+
 impl Default for Options {
     fn default() -> Self {
-        Self::new(50_000_000)
+        Self::new(DEFAULT_MAX_STEPS)
     }
 }
 

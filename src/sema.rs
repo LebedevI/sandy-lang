@@ -20,6 +20,11 @@ fn sema_error(code: DiagnosticCode, message: impl Into<String>, span: Span) -> S
 }
 
 /// Сигнатура встроенной операции.
+/// Пределы ABI System V AMD64 на параметры функции (единый источник для
+/// проверки в `check_fn` и экспорта `--dump-spec`).
+pub const MAX_INT_PARAMS: usize = 6;
+pub const MAX_VEC_PARAMS: usize = 8;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sig {
     pub params: &'static [Ty],
@@ -1514,7 +1519,7 @@ fn check_fn(f: &FnDef, table: &BTreeMap<&str, &FnDef>, all_errs: &mut Vec<SemaEr
     // обязана стоять здесь — на объявлении функции, а не только на вызове.
     let ints = f.params.iter().filter(|p| abi_is_int(p.ty)).count();
     let vecs = f.params.len() - ints;
-    if ints > 6 {
+    if ints > MAX_INT_PARAMS {
         ctx.error(
             format!(
                 "у функции `{}` {ints} целочисленных параметров, а System V AMD64 передаёт \
@@ -1525,7 +1530,7 @@ fn check_fn(f: &FnDef, table: &BTreeMap<&str, &FnDef>, all_errs: &mut Vec<SemaEr
             f.span,
         );
     }
-    if vecs > 8 {
+    if vecs > MAX_VEC_PARAMS {
         ctx.error(
             format!(
                 "у функции `{}` {vecs} векторных/плавающих параметров, а System V AMD64 \

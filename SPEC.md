@@ -1281,6 +1281,11 @@ ABI и syscall; идентичность пришлось бы хранить р
 в один из 19 типов; категорий `applied`/`unsafe`/`unsupported`/
 `not_implemented` это не касается (они относятся к оптимизациям, §9.3).
 
+Поле `stage` в `diagnostic_catalog` — статическая стадия кода; полный набор
+возможных стадий `stages` (схема 3, §10.1) у `E_TOOL_NOT_FOUND` и
+`E_TOOL_FAILED` равен `["assemble","link"]` (`nasm` даёт `assemble`, `ld` —
+`link`), у остальных кодов совпадает со `stage`.
+
 ### 9.3. Причины автовекторизации
 
 Запись имеет вид:
@@ -1347,8 +1352,8 @@ sandyc --dump-spec
 | `-S` | только сгенерировать `.asm` |
 | `--check` | чтение → лексер → парсер → sema → выход; оптимизации, `.asm`, `.o`, ELF, `nasm` и `ld` не запускаются |
 | `--diagnostics=text\|json` | формат диагностики; по умолчанию `text` |
-| `--llm` | машинный режим для LLM: то же, что `--diagnostics=json` (схема отчёта 2); совместим с `--check`, `-S`, `-o`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--bounds-check` и `-v` (подавляется); несовместим с `--diagnostics=text` и `--dump-spec` |
-| `--dump-spec` | экспортировать машинный манифест (схема 2) без входного `.sl` |
+| `--llm` | машинный режим для LLM: то же, что `--diagnostics=json` (схема отчёта 2); совместим с `--check`, `-S`, `-o`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--bounds-check`, `-v` (подавляется) и `--dump-spec` (этап 47: печатает тот же манифест); несовместим с `--diagnostics=text` |
+| `--dump-spec` | экспортировать машинный манифест (схема 3) без входного `.sl`; `--llm --dump-spec` — то же самое |
 | `-v` | печать этапов компиляции в text-режиме |
 | `--bounds-check` | проверять границы обращений к памяти; нарушение — `PANIC` и код 101; отключает автовекторизацию |
 | `--no-inline` | отключить автоинлайнинг; явные `inline fn` встраиваются всегда |
@@ -1357,8 +1362,9 @@ sandyc --dump-spec
 | `-h`, `--help` | справка в stdout, код 0, в любом режиме (в том числе с `--diagnostics=json`/`--llm`/`--dump-spec`); JSON при этом не печатается — документированное исключение |
 
 `--check` несовместим с `-S` и `-o`. `--dump-spec` несовместим с `.sl`, `-o`,
-`-S`, `--check`, флагами оптимизаций и `--llm`. `--llm` несовместим с
-`--diagnostics=text` и `--dump-spec`. Эти конфликты имеют `E_CLI_CONFLICT`.
+`-S`, `--check` и флагами оптимизаций (`--llm` с `--dump-spec` разрешён с
+этапа 47 и печатает тот же манифест). `--llm` несовместим с
+`--diagnostics=text`. Эти конфликты имеют `E_CLI_CONFLICT`.
 
 Пайплайн обычной сборки: `.sl` → лексер → парсер → sema → inline → vectorize →
 NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без libc.
@@ -1369,39 +1375,95 @@ NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без l
 (`--diagnostics=json`/`--llm`) stdout содержит только один JSON-объект, stderr
 пуст, ошибки CLI тоже печатаются JSON-объектом с кодом 2.
 
-### 10.1. Машинная спецификация, схема 2
+### 10.1. Машинная спецификация, схема 3
 
-`sandyc --dump-spec` ничего не создаёт, возвращает 0 и детерминированно печатает
-объект с полями в фиксированном порядке: `spec_version`,
-`report_schema_version`, `language`, `compiler_version`, `target`, `types`,
-`operations`, `diagnostic_codes`, `diagnostic_catalog`,
-`optimization_categories`, `optimization_reasons`, `optimization_catalog`.
-`spec_version` и `report_schema_version` равны 2; версия компилятора совпадает
-с `CARGO_PKG_VERSION`.
-
-`diagnostic_catalog` — 23 объекта в порядке `DiagnosticCode::ALL` с полями
-`code`, `kind`, `severity`, `stage`, `recommendation` (базовая рекомендация
-совпадает с `recommendation_for(code, {})`; у `E_TOOL_*` в каталоге стадия
-`assemble`). `optimization_catalog` — 12 объектов в порядке
-`OptimizationReason::ALL` с полями `reason`, `category`. Массивы строк
-`diagnostic_codes`, `optimization_categories`, `optimization_reasons` сохранены
-для обратной читаемости и согласованы с каталогами по составу и длине
-(23/4/12); `types` — 11, `operations` — 171 (сортированы и уникальны).
+`sandyc --dump-spec` (и `--llm --dump-spec`) ничего не создаёт, возвращает 0 и
+детерминированно печатает объект с полями в фиксированном порядке: 12 ключей
+схемы 2 без изменений — `spec_version`, `report_schema_version`, `language`,
+`compiler_version`, `target`, `types`, `operations`, `diagnostic_codes`,
+`diagnostic_catalog`, `optimization_categories`, `optimization_reasons`,
+`optimization_catalog`, — и затем 7 разделов схемы 3: `grammar`, `semantics`,
+`memory`, `limits`, `vectorization`, `unsupported`, `capabilities`.
+`spec_version` равен 3, `report_schema_version` — 2; версия компилятора
+совпадает с `CARGO_PKG_VERSION`.
 
 `target` описывает Linux x86-64 Sandy Bridge, разрешённые `x86-64-v2`, `AVX`,
 `SSE4.2`, `AES-NI`, `PCLMULQDQ`, `POPCNT` и запрещённые `AVX2`, `FMA`, `BMI1`,
-`BMI2`, `AVX-512`, `VAES`. `types` содержит имя, класс, размер и признак
-внутреннего `void`/`!`. `operations` экспортирует 171 уникальную сигнатуру из
-общей отсортированной таблицы sema (170 исходных builtin и специальную форму
-`thread.spawn`). Списки кодов диагностик, категорий и причин оптимизаций
-берутся из тех же перечислений, которые использует компилятор;
-`optimization_categories` — `applied`, `unsafe`, `unsupported`,
-`not_implemented`, `optimization_reasons` — 12 стабильных кодов из §9.3.
-`spec_version` и `report_schema_version` равны 2 (этап 44): каталоги и поля
-диагностики добавлены в версии 2, старые поля и массивы строк сохранены.
+`BMI2`, `AVX-512`, `VAES`. `types` — 11 записей (`name`, `class`, `size`,
+`internal`; внутренние `void`/`!`). `operations` — 171 уникальная сигнатура
+(сортированы) из общей таблицы sema: `name`, `params`, `result` и добавленная
+в схеме 3 `category` из фиксированного словаря: `int`, `float`, `conversion`,
+`vector`, `memory`, `atomic`, `sync`, `syscall`, `string`, `io`, `time`,
+`thread`, `aes`, `crc`, `runtime`.
 
-Манифест покрывает типы, операции и платформу. Полная формальная грамматика и
-правила областей видимости остаются в текстовой спецификации до отдельного этапа.
+`diagnostic_codes` (23) и `diagnostic_catalog` (23, порядок
+`DiagnosticCode::ALL`) согласованы между собой и с перечислением компилятора;
+запись каталога — `code`, `kind`, `severity`, `stage`, `recommendation`
+(базовая рекомендация совпадает с `recommendation_for(code, {})`) и
+добавленный в схеме 3 `stages` — все возможные стадии выполнения: у
+`E_TOOL_NOT_FOUND`/`E_TOOL_FAILED` это `["assemble","link"]` (статическая
+`stage` в каталоге — `assemble`, при ошибке `ld` приходит `link`), у остальных
+кодов — одна стадия, равная `stage`. `optimization_categories` (4),
+`optimization_reasons` (12) и `optimization_catalog` (12, порядок
+`OptimizationReason::ALL`, поля `reason`, `category`) также выводятся из
+перечислений компилятора.
+
+Разделы схемы 3:
+
+* `grammar` — лексика (`comment`, `delimiters`, `identifier`,
+  `integer_literals`, `float_literals`, `string_literals`, `escapes`),
+  `program`, `entry_point` (`_start`), зарезервированные слова `reserved` и
+  префиксы `reserved_prefixes` (`__inl_`, `__vec_`), массив `forms` (10 форм:
+  `fn`, `inline_fn`, `let`, `set`, `ret`, `if`, `else`, `while`, `call`,
+  `op_call` — с `syntax` и `description`) и `expressions`.
+* `semantics` — `rules` (18 правил §4.1 и sema: `id`, `requirement`,
+  `diagnostics` — коды из `diagnostic_codes`), `implicit_conversions: false`,
+  `type_rules` (отсутствие неявных приведений, литералы, `f32` только
+  конверсией) и `conversions` — имена операций из `operations` с категорией
+  `conversion` (`i64.to_f32`, `i64.to_f64`, `f32.to_f64`, `f32.to_i64`,
+  `f64.to_f32`, `f64.to_i64`).
+* `memory` — `model`, `objects`, `alloc_aligned` (`alignment`, `size_rule`,
+  `storage`), `atomic` (`alignment_bytes`: 8, `checked_always`: true),
+  `futex` (`alignment_bytes`: 4), `bounds_check` (`flag` `--bounds-check`,
+  `violation`, `panic_exit_code`: 101, `checks`, `not_checked`,
+  `mmap_table_entries`: 64, `mmap_partial_munmap`, `argv`, `disables`),
+  `full_memory_safety`: false и `load_store_alignment` — модель совпадает с
+  §7.1–7.2 и не заявляет полной memory safety.
+* `limits` — `compiler` (`source_bytes`: `null` — лимита размера входа нет,
+  `nesting_depth`: 256 = `parser::MAX_NESTING`), `abi` (`max_integer_params`:
+  6, `max_vector_float_params`: 8), `runtime` (`mmap_table_entries`: 64,
+  `atomic_alignment_bytes`: 8, `futex_alignment_bytes`: 4) и `model` —
+  дефолты CLI-инструментов, а не компилятора: `slref_default_max_steps`
+  (50 000 000), `slref_max_call_depth` (512), `sldiff_default_max_steps`
+  (5 000 000), `sldiff_default_timeout_ms` (5000).
+* `vectorization` — `target_types` (`f32`, `f64`), `loop_forms`
+  (`elementwise`, `masked`, `reduction`), `requirements`, `disabled_by`
+  (`--no-vec`, `--bounds-check`, `--check`), `reasons` — 12 причин §9.3 в
+  порядке `OptimizationReason::ALL` с полями `reason`, `category`, `meaning`,
+  `not_implemented` и `float_reassociation`.
+* `unsupported` — `instruction_sets` (равно `target.forbidden`), `language`
+  (замыкания, структуры, generics, массивы, GC, неявные приведения, warnings),
+  `vector_types` (256-битные целочисленные векторы), `function_rules`
+  (ограничения `inline fn`) и `ai_commands` — ещё не реализованные команды
+  (этапы 48–53).
+* `capabilities` — `compile`, `check`, `asm_only`, `dump_spec`, `llm_json`,
+  `llm_dump_spec`, `bounds_check`, `auto_vectorization`, `inline` (все `true`),
+  `context`, `verify`, `explain`, `dump_capabilities`, `mcp`, `docs_ai`
+  (`false` до этапов 48–53), `report_schema_version` (2), `model_levels`
+  (`L1`–`L5`) и `generator_levels` (`L1`–`L6`).
+
+Старые 12 ключей, их порядок и поля существовавших объектов сохранены; новые
+поля добавлены только в конец объектов (`operations[].category`,
+`diagnostic_catalog[].stages`). Единственный источник истины — Rust-структуры и
+перечисления компилятора (`sema::BUILTIN_OPS`, `DiagnosticCode`,
+`OptimizationReason`, константы `parser::MAX_NESTING`,
+`sema::MAX_INT_PARAMS`/`MAX_VEC_PARAMS`, `codegen::MMAP_CAP`,
+`interp::DEFAULT_MAX_STEPS`/`MAX_CALL_DEPTH`, `spec::DEFAULT_SLDIFF_*`);
+согласованность экспорта с компилятором и этим документом проверяется тестами
+`tests/e2e_stage47.rs`. История версий манифеста: v2 (этап 44) — каталоги и
+поля диагностики; v3 (этап 47) — грамматика, семантика, память, лимиты,
+автовекторизация, неподдерживаемое, `capabilities`, категории операций и
+стадии диагностик.
 
 ---
 

@@ -35,14 +35,15 @@ fn count(hay: &str, needle: &str) -> usize {
 }
 
 #[test]
-fn dump_spec_baseline_is_schema_2_and_complete() {
+fn dump_spec_baseline_is_schema_3_and_complete() {
+    // Этап 46 пиннил схему 2 и отсутствие разделов (пробел A46-01); этап 47
+    // закрыл пробел: манифест схемы 3, старые 12 ключей + 7 новых разделов.
     let out = run(&["--dump-spec"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stderr.is_empty(), "stderr должен быть пуст");
     let spec = String::from_utf8(out.stdout).expect("--dump-spec не UTF-8");
 
-    // Порядок и значения верхнего уровня схемы 2.
-    assert!(spec.starts_with("{\"spec_version\":2,\"report_schema_version\":2,"));
+    assert!(spec.starts_with("{\"spec_version\":3,\"report_schema_version\":2,"));
     assert!(spec.contains("\"language\":\"SandyLang\""));
     assert!(spec.contains("\"compiler_version\":\""));
     for key in [
@@ -54,6 +55,13 @@ fn dump_spec_baseline_is_schema_2_and_complete() {
         "optimization_categories",
         "optimization_reasons",
         "optimization_catalog",
+        "grammar",
+        "semantics",
+        "memory",
+        "limits",
+        "vectorization",
+        "unsupported",
+        "capabilities",
     ] {
         assert!(
             spec.contains(&format!("\"{key}\":")),
@@ -63,7 +71,7 @@ fn dump_spec_baseline_is_schema_2_and_complete() {
     assert!(spec.contains("\"forbidden\":["));
     assert!(spec.contains("\"features\":["));
 
-    // Счётчики baseline этапа 46 (сверяются с STATUS.md facts).
+    // Инвариантные счётчики baseline (детали схемы 3 — в e2e_stage47).
     assert_eq!(count(&spec, "\"size\":"), 11, "types");
     assert_eq!(count(&spec, "\"params\":["), 171, "operations");
     assert_eq!(count(&spec, "\"kind\":\""), 23, "diagnostic_catalog");
@@ -73,23 +81,6 @@ fn dump_spec_baseline_is_schema_2_and_complete() {
         23,
         "diagnostic_catalog"
     );
-    assert_eq!(count(&spec, "\"reason\":\""), 12, "optimization_catalog");
-    assert_eq!(count(&spec, "\"category\":\""), 12, "optimization_catalog");
-
-    // Пробел A46-01: машинная спецификация схемы 2 не содержит грамматики,
-    // правил sema/ABI, модели памяти, лимитов и описаний операций.
-    for absent in [
-        "\"grammar\"",
-        "\"semantics\"",
-        "\"limits\"",
-        "\"description\"",
-        "\"rules\"",
-    ] {
-        assert!(
-            !spec.contains(absent),
-            "неожиданное поле {absent} в --dump-spec (закрыт пробел A46-01? обновите этап 46-тесты)"
-        );
-    }
 
     // Детерминизм вывода: два независимых прогона побайтово совпадают.
     let again = run(&["--dump-spec"]);
@@ -123,12 +114,12 @@ fn ai_cli_gaps_probed_on_live_binary() {
         );
     }
 
-    // A46-11: `--llm --dump-spec` — конфликт (код 2), манифест только без --llm.
+    // A46-11 закрыт этапом 47: `--llm --dump-spec` разрешён и совпадает с `--dump-spec`.
+    let plain = run(&["--dump-spec"]);
     let out = run(&["--llm", "--dump-spec"]);
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(0));
     assert!(out.stderr.is_empty());
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(stdout.contains("\"code\":\"E_CLI_CONFLICT\""), "{stdout}");
+    assert_eq!(out.stdout, plain.stdout);
 
     // Существующий машинный режим: --llm --check и полная сборка с -o.
     let out = run(&["--llm", "--check", example_arg]);
@@ -239,8 +230,8 @@ fn stage46_docs_and_registry_closed() {
 
     let roadmap = read("docs/plans/ROADMAP-AI.md");
     assert!(
-        roadmap.contains("Первый следующий этап: **47**"),
-        "ROADMAP-AI: не обновлена строка «Первый следующий этап»"
+        roadmap.contains("[`audit-stage-46.md`](../audit-stage-46.md)"),
+        "ROADMAP-AI: нет ссылки на отчёт этапа 46"
     );
     let start = roadmap
         .find("### Этап 46.")

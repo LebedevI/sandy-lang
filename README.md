@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **372 тестами**: 367 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 5 — unit-теста.
+закреплена **377 тестами**: 372 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 5 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -43,7 +43,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 ## 1. Обзор и архитектура компилятора
 
 Одна идея: **языковая модель должна уметь писать быстрый код для конкретного
-железа, не имея доступа к исходникам компилятора.** За 46 этапов из этого
+железа, не имея доступа к исходникам компилятора.** За 47 этапов из этого
 выросло следующее.
 
 ### Модули
@@ -54,21 +54,21 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/ast.rs` | — | типы и узлы AST |
 | `src/parser.rs` | — | рекурсивный разбор S-выражений |
 | `src/diagnostic.rs` | 697 | общий `Diagnostic`, коды/`kind`/`severity`, `recommendation_for`, JSON-рендер схемы 2 |
-| `src/sema.rs` | 1 743 | отсортированная `BUILTIN_OPS`: **171** операция, бинарный поиск в `builtin_sig()` |
-| `src/spec.rs` | 119 | versioned JSON-манифест схемы 2: типы, операции, платформа, каталоги диагностик и оптимизаций |
+| `src/sema.rs` | 1 748 | отсортированная `BUILTIN_OPS`: **171** операция, бинарный поиск в `builtin_sig()`; лимиты ABI `MAX_INT_PARAMS`/`MAX_VEC_PARAMS` |
+| `src/spec.rs` | 691 | versioned JSON-манифест схемы 3: типы, операции с категориями, каталоги, грамматика, семантика, память, лимиты, автовекторизация, неподдерживаемое, `capabilities` |
 | `src/inline.rs` | 747 | явный и автоматический инлайнинг на AST, уникальные имена `__inl_*`; функции с `alloc_aligned` не встраиваются (буфер на место вызова) |
 | `src/vectorize.rs` | 2 350 | автовекторизация, точные причины/span и категории применения/отказа |
 | `src/codegen.rs` | 5 548 | аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия |
-| `src/main.rs` | 597 | CLI (`--llm`, `--diagnostics=json`), справка в stdout, единый text/JSON-отчёт, вызов `nasm` и `ld` |
+| `src/main.rs` | 593 | CLI (`--llm`, `--diagnostics=json`), справка в stdout, единый text/JSON-отчёт, вызов `nasm` и `ld` |
 | `src/lib.rs` | 23 | библиотека компилятора: общие модули для CLI и эталонной модели |
-| `src/interp.rs` | 1 159 | эталонная модель семантики: L1 (`eval`) и интерпретатор AST L2–L5 (`run_program`) |
+| `src/interp.rs` | 1 162 | эталонная модель семантики: L1 (`eval`) и интерпретатор AST L2–L5 (`run_program`) |
 | `src/memory.rs` | 165 | модель памяти L3: регионы, `alloc_aligned` по месту вызова, read-only литералы |
 | `src/simd.rs` | 660 | модель SIMD L4: `vec*`, `sse.*`/`avx.*`/`aes.*`/`sse4.crc32_u64` |
 | `src/bin/slref.rs` | 171 | CLI эталонного интерпретатора `slref` (L1–L5, `-- арг…`) |
 | `src/slgen.rs` | 1 404 | генератор типизированных случайных программ (L1–L6) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 750 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель, repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–46, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**367** интеграционных + 5 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–47, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**372** интеграционных + 5 unit-тестов) |
 | `SPEC.md` | — | спецификация языка и JSON-контрактов — документация для LLM |
 
 Пайплайн: `.sl` → лексер → парсер (AST) → семантический анализ → **выход для
@@ -422,12 +422,25 @@ SIGABRT компилятора на 50 000 вложенных выражений
 менялись. `tests/e2e_stage46.rs` — 3 теста, всего 371 тест (366
 интеграционных + 5 unit), 58 suites.
 
+Этап 47 (завершён 22.12.2026): полная машиночитаемая спецификация —
+`--dump-spec` схемы 3 (`spec_version` 3): старые 12 ключей и порядок
+сохранены, добавлены `grammar`, `semantics`, `memory`, `limits`,
+`vectorization`, `unsupported`, `capabilities`; у операций появилась
+`category`, у каталога диагностик — `stages` (`assemble`+`link` для
+`E_TOOL_*`). `--llm --dump-spec` разрешён (A46-11). Единый источник истины —
+структуры и константы компилятора (`parser::MAX_NESTING`, `sema::MAX_*_PARAMS`,
+`codegen::MMAP_CAP`, `interp::DEFAULT_MAX_STEPS`/`MAX_CALL_DEPTH`,
+`spec::DEFAULT_SLDIFF_*`); согласованность с компилятором и `SPEC.md`
+проверяет `tests/e2e_stage47.rs` (5 тестов), всего 377 тестов (372
+интеграционных + 5 unit), 59 suites. Кодоген, ABI и JSON-отчёт схемы 2 не
+менялись; `.asm` 27 исходников побайтово совпал с baseline `96772997…`.
+
 ## 3. Проекты и инструменты
 
 ### Тесты и CLI
 
 ```bash
-cargo test    # 372 теста: 367 интеграционных (ELF, differential, модель L1–L5, стенд) + 5 unit
+cargo test    # 377 теста: 372 интеграционных (ELF, differential, модель L1–L5, стенд) + 5 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -437,7 +450,7 @@ scripts/diff-fuzz.sh 2 100 1          # расширенный differential-пр
 sandyc prog.sl --llm --check          # то же, что --check --diagnostics=json (схема 2)
 sandyc prog.sl --llm                  # полная сборка, JSON-отчёт с artifact
 sandyc prog.sl --check --diagnostics=json
-sandyc --dump-spec                    # манифест схемы 2 с каталогами
+sandyc --dump-spec                    # манифест схемы 3: грамматика, семантика, лимиты, capabilities
 sandyc prog.sl --diagnostics=json
 ```
 
@@ -449,8 +462,8 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 | `-S` | только сгенерировать `.asm` рядом с исходником, не вызывать nasm/ld |
 | `--check` | остановиться после sema; не запускать оптимизации и не создавать артефакты |
 | `--diagnostics=text\|json` | человекочитаемая диагностика или один JSON-отчёт схемы 2 в stdout |
-| `--llm` | машинный режим для LLM: то же, что `--diagnostics=json`; совместим с `--check`, `-S`, `-o` и флагами оптимизаций, несовместим с `--diagnostics=text` и `--dump-spec` |
-| `--dump-spec` | вывести JSON-манифест возможностей схемы 2 (`spec_version` 2, `report_schema_version` 2, `diagnostic_catalog`, `optimization_catalog`) без входного `.sl` |
+| `--llm` | машинный режим для LLM: то же, что `--diagnostics=json`; совместим с `--check`, `-S`, `-o`, флагами оптимизаций и `--dump-spec`; несовместим с `--diagnostics=text` |
+| `--dump-spec` | вывести JSON-манифест возможностей схемы 3 (`spec_version` 3, `report_schema_version` 2, каталоги, `grammar`/`semantics`/`memory`/`limits`/`vectorization`/`unsupported`/`capabilities`) без входного `.sl`; `--llm --dump-spec` — то же |
 | `-v` | печать этапов компиляции в text-режиме |
 | `--bounds-check` | проверка границ каждого обращения к памяти; выход за буфер — `PANIC` в stderr и код 101; без флага оверхед нулевой; отключает автовекторизацию и `cmov`-выбор |
 | `--no-inline` | отключить автоинлайнинг малых функций; явные `inline fn` встраиваются всегда |
@@ -463,7 +476,7 @@ JSON-отчёт схемы 2 (`--diagnostics=json`/`--llm`) описан в `SPE
 `diagnostics`, `optimizations`; диагностика — `code`, `kind`, `severity`,
 `stage`, `message`, `span`, `details`, `recommendation`; таблица
 `code → kind` и минимальный контекст `details` — §9.2. Манифест `--dump-spec`
-схемы 2 — §10.1.
+схемы 3 — §10.1.
 
 Короткий машинный цикл для LLM: `--dump-spec` → генерация `.sl` →
 `--llm --check` (или `--check --diagnostics=json`) → исправление по стабильным
@@ -572,12 +585,12 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 
 ## Итог
 
-46 этапов: от парсера S-выражений до автоинлайнинга, `cmov`, автовекторизации
+47 этапов: от парсера S-выражений до автоинлайнинга, `cmov`, автовекторизации
 редукций и масок, трассировщика лучей, HTTP-сервера, ML-рантайма с CRC32C,
 аудиосинтезатора, стабильного машинного JSON-интерфейса для LLM и
 опубликованного `STATUS.md` с машинной сверкой фактов — всё на
 одном языке, одним компилятором без зависимостей, с детерминированной
-сборкой, обязательным CI и 372 тестами, включая 367 проверок настоящих
+сборкой, обязательным CI и 377 тестами, включая 372 проверок настоящих
 ELF-бинарников.
 
 ## Лицензия

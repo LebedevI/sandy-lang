@@ -1047,3 +1047,59 @@
   0 failed, 58 suites; `env -u DISPLAY ./scripts/ci.sh` — `CI OK` (40/40 сборок,
   ELF/ISA 0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`);
   sha256 27 `.asm` совпал с baseline `96772997…` (кодоген не менялся).
+## Этап 47 — полная машиночитаемая спецификация языка — 22.12.2026
+
+* **Схема 3**: `sandyc --dump-spec` — `spec_version` 3, `report_schema_version`
+  2, **37 209 Б**, sha256
+  `39a71c772ad24d6352c07d37dc6a828bb6ee98ea1bd045ba779e06031e6a88ec`
+  (два прогона совпали, файлов не создаёт); 12 ключей схемы 2 и их порядок
+  сохранены, добавлены `grammar` (10 форм, лексика, `reserved`/префиксы,
+  `entry_point`), `semantics` (18 правил с `diagnostics`, `type_rules`,
+  `conversions` 6 из операций категории `conversion`), `memory` (модель,
+  `alloc_aligned`, `atomic`/`futex`, `bounds_check` с `checks`/`not_checked`,
+  mmap 64, `full_memory_safety: false`), `limits` (вложенность 256,
+  ABI 6/8, mmap 64, дефолты `slref` 50 000 000/512, `sldiff`
+  5 000 000/5000), `vectorization` (12 причин с `meaning`, `not_implemented`),
+  `unsupported` (наборы инструкций = `target.forbidden`, язык, векторы,
+  правила функций, ещё не реализованные AI-команды), `capabilities`
+  (`compile`/`check`/`dump_spec`/`llm_dump_spec` и др. `true`,
+  `context`/`verify`/`explain`/`dump_capabilities`/`mcp`/`docs_ai` `false`).
+* **Аддитивные поля**: `operations[].category` (15 категорий: `int`, `float`,
+  `conversion`, `vector`, `memory`, `atomic`, `sync`, `syscall`, `string`,
+  `io`, `time`, `thread`, `aes`, `crc`, `runtime`; словарь `OP_CATEGORIES`),
+  `diagnostic_catalog[].stages` (у `E_TOOL_NOT_FOUND`/`E_TOOL_FAILED` —
+  `["assemble","link"]`, у остальных — одна стадия `stage`).
+* **Единый источник и константы**: `sema::MAX_INT_PARAMS` 6 /
+  `MAX_VEC_PARAMS` 8 (используются `check_fn` и экспортом), `codegen::MMAP_CAP`
+  64, `interp::DEFAULT_MAX_STEPS` 50 000 000 (`MAX_CALL_DEPTH` 512 уже был),
+  `spec::DEFAULT_SLDIFF_MAX_STEPS` 5 000 000 / `DEFAULT_SLDIFF_TIMEOUT_MS`
+  5000 (используются `sldiff`), `parser::MAX_NESTING` 256; `src/spec.rs`
+  вырос 119 → 691 строк.
+* **A46-11**: `--llm --dump-spec` разрешён и побайтово совпадает с
+  `--dump-spec`; конфликты `--dump-spec` с файлом/`-o`/`-S`/`--check`/
+  оптимизациями сохранены; справка `-h` и `recommendation_for(E_CLI_CONFLICT)`
+  обновлены.
+* **Тесты**: новый `tests/e2e_stage47.rs` — 5 тестов (схема/порядок/
+  детерминизм; полнота 7 разделов; поведение: 6 целых + 8 f64 ок, 7 целых и
+  9 f64 → `E_SEMA_INVALID_DECLARATION`, вложенность 254 ок / 255 →
+  `E_PARSE_INVALID_FORM` с `details.depth="257"`, `SANDY_LD=/bin/false` →
+  `E_TOOL_FAILED` со `stage:"link"` и `stages:["assemble","link"]` в каталоге,
+  `avx2.foo` → `E_SEMA_UNSUPPORTED_INSTRUCTION`, `--bounds-check` выход за
+  буфер → код 101 и `PANIC`; согласованность с `SPEC.md`; `--llm --dump-spec`
+  и справка). Обновлены `e2e_stage35` (3), `e2e_stage43_diag` (3),
+  `e2e_stage44` (3, порядок 12+7, `stages`, `--llm --dump-spec`),
+  `e2e_stage45` (`facts.spec_version` 3), `e2e_stage46` (схема 3; A46-11
+  закрыт; хотфикс вложенности сохранён) без ослабления проверок; всего
+  **377 тестов, 59 suites** (372 интеграционных + 5 unit, 53 файла).
+* **Проверки**: `cargo fmt --check`; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`: 377 passed/0 failed/59 suites, 40/40 сборок, `check-elf.py` —
+  40/0, детерминизм `fastgrep`/`mlp_engine`, `sldiff` L1–L6 `ok=4 fail=0`,
+  `status.py --check`; sha256 27 `.asm` совпал с baseline `96772997…`
+  (кодоген, ABI и JSON-отчёт схемы 2 не менялись).
+* **Документы**: `SPEC.md` §10.1 (схема 3), §9.2 (`stages`), §10
+  (`--llm --dump-spec`); `STATUS.md` (facts `--write`: `spec_version` 3,
+  377 тестов, 53 файла), рукописные ограничения; `README.md`, `AGENTS.md`,
+  `docs/ci.md`, `docs/plans/stage-47.md` (итог), `ROADMAP-AI.md` (этап 47
+  закрыт, следующий — 48), `docs/plans/README.md`, `docs/audit-stage-46.md`
+  §5.1/§10 (A46-01, A46-11 закрыты; A46-09, A46-10 частично),
+  `scripts/status.py` (7 новых обязательных ключей манифеста).

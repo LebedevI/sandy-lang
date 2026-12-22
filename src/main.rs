@@ -74,9 +74,11 @@ sandyc — компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)
   --diagnostics=text|json  формат диагностики и отчёта сборки (по умолчанию text)
   --llm           машинный режим для LLM: JSON-отчёт схемы v2, то же, что
                   --diagnostics=json; совместим с --check, -S, -o и флагами
-                  оптимизаций, несовместим с --diagnostics=text и --dump-spec
-  --dump-spec     машинный манифест (spec_version 2): типы, операции, коды
-                  диагностик, каталоги диагностик и оптимизаций
+                  оптимизаций, несовместим с --diagnostics=text
+  --dump-spec     машинный манифест (spec_version 3): типы, операции с
+                  категориями, коды и каталог диагностик (со stages),
+                  оптимизации, грамматика, семантика, память, лимиты,
+                  автовекторизация, неподдерживаемое, capabilities
   -v              подробный вывод по этапам (только text-режим)
   --bounds-check  проверять границы всех обращений к памяти: переполнение буфера
                   даёт PANIC в stderr и код 101 вместо тихой порчи данных
@@ -206,12 +208,6 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         return Err(cli_diagnostic(
             DiagnosticCode::CliConflict,
             "`--llm` несовместим с `--diagnostics=text`: машинный режим всегда печатает JSON",
-        ));
-    }
-    if dump_spec && llm {
-        return Err(cli_diagnostic(
-            DiagnosticCode::CliConflict,
-            "`--dump-spec` несовместим с `--llm`",
         ));
     }
     if check && (asm_only || output.is_some()) {

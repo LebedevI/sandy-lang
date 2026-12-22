@@ -314,11 +314,6 @@ fn llm_mode_is_json_contract() {
             "E_CLI_CONFLICT",
             "cli_conflict",
         ),
-        (
-            vec!["--llm", "--dump-spec"],
-            "E_CLI_CONFLICT",
-            "cli_conflict",
-        ),
         (vec![path, "--llm", "--bogus"], "E_CLI_USAGE", "cli_usage"),
         (vec!["--llm"], "E_CLI_USAGE", "cli_usage"),
     ] {
@@ -333,6 +328,14 @@ fn llm_mode_is_json_contract() {
         assert!(diagnostic.get("span").is_null());
         assert!(!diagnostic.get("recommendation").string().is_empty());
     }
+
+    // Этап 47 (A46-11): --llm --dump-spec разрешён и печатает тот же манифест.
+    let plain = invoke(&dir, &["--dump-spec"]);
+    assert_eq!(plain.status.code(), Some(0));
+    let out = invoke(&dir, &["--llm", "--dump-spec"]);
+    assert_eq!(out.status.code(), Some(0), "код: {:?}", out.status.code());
+    assert!(out.stderr.is_empty());
+    assert_eq!(out.stdout, plain.stdout);
 
     // Ошибка исходника в --llm: код 1, тот же контракт одного JSON в stdout.
     let bad = write_source(&dir, "bad.sl", "(fn _start () void (sys.exit missing))\n");
@@ -819,13 +822,14 @@ fn dump_spec_v2_catalog() {
     );
     let (json, text) = parse_single_json(&first);
 
-    assert_eq!(json.get("spec_version").number(), 2);
+    assert_eq!(json.get("spec_version").number(), 3);
     assert_eq!(json.get("report_schema_version").number(), 2);
-    // Порядок полей манифеста зафиксирован (SPEC §10.1).
+    // Порядок полей манифеста зафиксирован (SPEC §10.1): 12 ключей схемы 2
+    // без изменений + 7 разделов схемы 3 в фиксированном порядке (этап 47).
     assert_in_order(
         &text,
         &[
-            "\"spec_version\":2",
+            "\"spec_version\":3",
             "\"report_schema_version\":2",
             "\"language\":\"SandyLang\"",
             "\"compiler_version\":",
@@ -837,6 +841,13 @@ fn dump_spec_v2_catalog() {
             "\"optimization_categories\":[",
             "\"optimization_reasons\":[",
             "\"optimization_catalog\":[",
+            "\"grammar\":",
+            "\"semantics\":",
+            "\"memory\":",
+            "\"limits\":",
+            "\"vectorization\":",
+            "\"unsupported\":",
+            "\"capabilities\":",
         ],
     );
     assert_eq!(json.get("types").array().len(), 11);
@@ -876,6 +887,9 @@ fn dump_spec_v2_catalog() {
         assert_eq!(entry.get("severity").string(), "error");
         assert_eq!(entry.get("stage").string(), code.stage().as_str());
         assert!(!entry.get("recommendation").string().is_empty());
+        let stages = entry.get("stages").array();
+        assert!(!stages.is_empty());
+        assert_eq!(stages[0].string(), code.stage().as_str());
         if !kinds.contains(&entry.get("kind").string()) {
             kinds.push(entry.get("kind").string());
         }
@@ -924,10 +938,11 @@ fn dump_spec_v2_catalog() {
         assert_eq!(entry.get("category").string(), reason.category().as_str());
     }
 
-    // Конфликты с --dump-spec: E_CLI_CONFLICT и код 2; с --llm/--diagnostics=json — JSON.
+    // Конфликты с --dump-spec: E_CLI_CONFLICT и код 2; с --diagnostics=json — JSON.
+    // Комбинация --dump-spec --llm с этапа 47 разрешена (A46-11) и проверена
+    // в llm_mode_is_json_contract.
     let file = write_source(&dir, "prog.sl", VALID_SRC);
     for (args, expect_json) in [
-        (vec!["--dump-spec", "--llm"], true),
         (vec!["--dump-spec", "--no-vec", "--diagnostics=json"], true),
         (vec!["--dump-spec", file.to_str().unwrap()], false),
     ] {

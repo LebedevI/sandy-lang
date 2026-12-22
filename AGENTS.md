@@ -58,9 +58,11 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
    компилятором.
 
 Машинные источники истины (дешевле и надёжнее чтения прозы):
-- `./target/release/sandyc --dump-spec` — версия, target и запрещённые
-  наборы инструкций, типы, 171 операция, 23 кода диагностик, каталоги
-  диагностик и оптимизаций;
+- `./target/release/sandyc --dump-spec` — манифест схемы 3: версия, target и
+  запрещённые наборы инструкций, типы, 171 операция с категориями, 23 кода и
+  каталог диагностик (со `stages`), каталоги оптимизаций, `grammar`,
+  `semantics`, `memory`, `limits`, `vectorization`, `unsupported`,
+  `capabilities`;
 - `./target/release/sandyc -h` — актуальный CLI;
 - `python3 scripts/status.py --check` — сверка `STATUS.md` с живыми фактами
   (`--write` обновляет генерируемые блоки).
@@ -91,7 +93,7 @@ cargo build --release
 ./target/release/sandyc prog.sl --llm --check      # то же, JSON-отчёт схемы 2
 ./target/release/sandyc prog.sl --llm              # полная сборка, JSON-отчёт с artifact
 ./target/release/sandyc prog.sl --diagnostics=json # то же без флага --llm
-./target/release/sandyc --dump-spec                # машинный манифест, схема 2
+./target/release/sandyc --dump-spec                # машинный манифест, схема 3
 ./target/release/sandyc -h                         # справка (stdout, код 0 в любом режиме)
 ```
 
@@ -106,8 +108,9 @@ cargo build --release
   JSON при этом не печатается. Код возврата собранной программы — значение
   `(sys.exit N)` (младшие 8 бит); при `--bounds-check` PANIC даёт 101.
 - Конфликты флагов (`E_CLI_CONFLICT`, код 2): `--check` несовместим с `-S` и
-  `-o`; `--dump-spec` — с `.sl`, `-o`, `-S`, `--check`, флагами оптимизаций и
-  `--llm`; `--llm` — с `--diagnostics=text` и `--dump-spec`.
+  `-o`; `--dump-spec` — с `.sl`, `-o`, `-S`, `--check` и флагами оптимизаций;
+  `--llm` — с `--diagnostics=text`. Комбинация `--llm --dump-spec` разрешена
+  (с этапа 47) и печатает тот же манифест.
 - `-S` игнорирует `-o` и кладёт `.asm` рядом с исходником. Артефакты
   (`.asm`, `.o`, ELF, `bench/vs_c/results.json`, `REPORT.md`) gitignored — не
   коммить их.
@@ -176,7 +179,9 @@ cargo build --release
   конструкцией; `inline fn` — не `_start`, не рекурсивна, ровно один `ret`
   последним, вызов недопустим в условии `while`, префиксы `__inl_`/`__vec_`
   зарезервированы; не более 6 целых и не более 8 векторно-float параметров на
-  функцию (ABI). Язык без замыканий, структур, generics, массивов и GC.
+  функцию (ABI); глубина вложенности форм/выражений ≤ 256
+  (`E_PARSE_INVALID_FORM` с `details.depth`/`max_depth`). Язык без замыканий,
+  структур, generics, массивов и GC.
 - **Автовекторизация** (`SPEC.md` §8.1): только element-wise / masked /
   reduction циклы над `f64`/`f32`, только верхнеуровневый `while`. Не
   векторизуются: целочисленные поэлементные циклы
@@ -206,8 +211,10 @@ cargo build --release
   или `null`), `details` (строковые значения, ключи отсортированы),
   `recommendation` (детерминированная подсказка из `code`+`details`).
   **Текст `message` не парсить** — используй `code`, `kind`, `details`,
-  `recommendation`; полный каталог кодов, `kind` и минимальный набор `details`
-  — `SPEC.md` §9.2 и `--dump-spec` → `diagnostic_catalog` (23 кода).
+  `recommendation`; полный каталог кодов, `kind`, минимальный набор `details`
+  и все возможные стадии `stages` — `SPEC.md` §9.2 и `--dump-spec` →
+  `diagnostic_catalog` (23 кода). Машинные правила языка/лимиты/память —
+  разделы `grammar`/`semantics`/`memory`/`limits` манифеста схемы 3.
 - Типовые группы: `E_CLI_USAGE`/`E_CLI_CONFLICT` (код возврата 2, проверь
   флаги), `E_IO` (файл/права), `E_LEX_*` (лексика), `E_PARSE_*` (синтаксис,
   `E_PARSE_UNKNOWN_TYPE`), `E_SEMA_*` (`unknown_name` — имя не объявлено или

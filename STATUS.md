@@ -13,7 +13,7 @@
 <!-- status:facts:begin -->
 - version: 3.0.0
 - target: linux/x86_64 (sandybridge; features: x86-64-v2, AVX, SSE4.2, AES-NI, PCLMULQDQ, POPCNT; forbidden: AVX2, FMA, BMI1, BMI2, AVX-512, VAES)
-- spec_version: 2
+- spec_version: 3
 - report_schema_version: 2
 - types: 11
 - operations: 171
@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 372 (integration: 367, unit: 5)
-- test_files: 52
+- tests: 377 (integration: 372, unit: 5)
+- test_files: 53
 - examples: 6
 - projects: 14
 - benchmarks: 7
 - src_files: 18
-- src_loc: 17179
+- src_loc: 17755
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -53,9 +53,11 @@
   `exit_group`.
 * Машинный интерфейс для LLM: `--llm` = `--diagnostics=json`, JSON-отчёт схемы 2
   (`schema_version` 2, диагностика с `code`/`kind`/`severity`/`stage`/`message`/
-  `span`/`details`/`recommendation`), манифест `--dump-spec` схемы 2
-  (`spec_version` 2, `report_schema_version` 2, каталоги диагностик и
-  оптимизаций), `-h`/`--help` всегда в stdout с кодом 0.
+  `span`/`details`/`recommendation`), манифест `--dump-spec` схемы 3
+  (`spec_version` 3, `report_schema_version` 2): 12 ключей схемы 2 + `grammar`,
+  `semantics`, `memory`, `limits`, `vectorization`, `unsupported`,
+  `capabilities`; `operations[].category`, `diagnostic_catalog[].stages`;
+  `--llm --dump-spec` разрешён; `-h`/`--help` всегда в stdout с кодом 0.
 * Объяснимость автовекторизации: заметки `optimizations` с точным `span`
   операции, `loop_span` цикла, категориями `applied`/`unsafe`/`unsupported`/
   `not_implemented` и стабильными причинами отказа.
@@ -105,8 +107,10 @@
   `docs/ai/*` не создан (этап 53); у компилятора нет лимита размера входа и
   таймаута, но глубина вложенности форм/выражений ограничена 256
   (`parser::MAX_NESTING`, превышение — `E_PARSE_INVALID_FORM` с
-  `details.depth`/`max_depth`, см. хотфикс 22.12.2026) — пробелы
-  `A46-01…A46-12` в [`docs/audit-stage-46.md`](docs/audit-stage-46.md).
+  `details.depth`/`max_depth`); машинная грамматика, правила sema, модель
+  памяти и лимиты экспортируются в `--dump-spec` схемы 3 (этап 47), JSON
+  Schema-артефакты и их валидатор — этапы 49/53 — пробелы `A46-01…A46-12`
+  в [`docs/audit-stage-46.md`](docs/audit-stage-46.md).
 
 ## Технический долг
 

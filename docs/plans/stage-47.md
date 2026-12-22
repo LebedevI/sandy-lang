@@ -1,6 +1,6 @@
 # Этап 47. Полная машиночитаемая спецификация языка
 
-Статус: **запланирован** (22.12.2026). Основание:
+Статус: **завершён 22.12.2026**. Основание:
 [`ROADMAP-AI.md`](ROADMAP-AI.md), этап 47; [`ARCH.md`](../../ARCH.md) §5;
 аудит этапа 46 — [`audit-stage-46.md`](../audit-stage-46.md) (пробелы
 `A46-01`, `A46-11`, частично `A46-09` и `A46-10`); предыдущий этап
@@ -255,3 +255,26 @@ Rust-структуры/перечисления компилятора; экс�
 - Обновлённые `SPEC.md`, `STATUS.md`, `README.md`, `AGENTS.md`, `docs/ci.md`,
   `docs/results.md`, `docs/audit-stage-46.md` §10, `ROADMAP-AI.md`,
   `docs/plans/README.md`.
+
+## Итог
+
+Этап выполнен 22.12.2026. `--dump-spec` переведён на схему 3 (`spec_version`
+3, `report_schema_version` 2; 37 209 Б, sha256
+`39a71c772ad24d6352c07d37dc6a828bb6ee98ea1bd045ba779e06031e6a88ec`, два
+прогона совпали): 12 ключей схемы 2 и их порядок сохранены, добавлены
+`grammar` (10 форм, лексика, резерв), `semantics` (18 правил, `conversions`),
+`memory` (модель, `bounds_check`, mmap 64), `limits` (вложенность 256,
+ABI 6/8, дефолты `slref`/`sldiff`), `vectorization` (12 причин),
+`unsupported`, `capabilities`; `operations[].category` (15 категорий),
+`diagnostic_catalog[].stages` (`assemble`+`link` у `E_TOOL_*`).
+`--llm --dump-spec` разрешён (A46-11). Константы лимитов вынесены в
+`sema`/`interp`/`codegen`/`spec`; `scripts/status.py` требует новые 7 ключей
+манифеста. Закрыты `A46-01`, `A46-11`, частично `A46-09`/`A46-10` (журнал —
+`docs/audit-stage-46.md` §10). `tests/e2e_stage47.rs` — 5 тестов, всего
+**377 тестов, 59 suites** (372 интеграционных + 5 unit, 53 файла);
+`scripts/ci.sh` — `CI OK` (40/40 сборок, ELF/ISA 0, детерминизм, `sldiff`
+L1–L6 `ok=4 fail=0`, `status.py --check`); `.asm` 27 исходников побайтово
+совпал с baseline `96772997…` (кодоген, ABI и отчёт схемы 2 не менялись).
+Документация обновлена: `SPEC.md` §10.1/§9.2/§10, `STATUS.md`, `README.md`,
+`AGENTS.md`, `docs/ci.md`, `docs/results.md`, `ROADMAP-AI.md`,
+`docs/plans/README.md`, `docs/audit-stage-46.md` §10.

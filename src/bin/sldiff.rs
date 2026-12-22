@@ -157,8 +157,8 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
             .unwrap_or_else(|| PathBuf::from("sandyc")),
         variants: (0..VARIANTS.len()).collect(),
         repro_dir: PathBuf::from("docs/repro/stage39"),
-        max_steps: 5_000_000,
-        timeout: Duration::from_millis(5000),
+        max_steps: sandyc::spec::DEFAULT_SLDIFF_MAX_STEPS,
+        timeout: Duration::from_millis(sandyc::spec::DEFAULT_SLDIFF_TIMEOUT_MS),
         inline_fns: true,
     };
     let mut repro_dir_opt: Option<PathBuf> = None;
