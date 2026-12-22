@@ -900,7 +900,8 @@
   cargo test` — **363 passed, 0 failed, 56 suites** (358 интеграционных +
   5 unit); `env -u DISPLAY ./scripts/ci.sh` — `CI OK`: 40/40 сборок,
   `check-elf.py` — 40 файлов/0 нарушений, детерминизм `fastgrep`/`mlp_engine`,
-  `sldiff` L1–L6 `seeds=4 ok=4 fail=0` на каждом уровне.
+  `sldiff` L1–L6 `seeds=4 ok=4 fail=0` на каждом уровне; GitHub Actions run
+  51065160532 (`b5f1c92`) — success за 1 мин 00 с.
 * **Неизменность кодогена**: `.asm` всех 27 исходников (`examples/`,
   `projects/`, `bench/vs_c/b1–b7`) побайтово совпал со сборкой `726a2c7`
   (`git worktree` + `cargo build --release`); текстовый режим и

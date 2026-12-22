@@ -400,5 +400,5 @@ recommendation`. `src/lexer.rs`, `src/parser.rs`, `src/sema.rs`, `src/main.rs`
 L1–L6 `seeds=4 ok=4 fail=0`; `CI OK`. `bench/vs_c/run_all.py` — 245.2 с,
 выводы 42 бинарников совпали, `check.py` — 7/7 в допуске (инструкции 1.000×,
 такты 1.001–1.019×). `.asm` 27 исходников (`examples/`, `projects/`,
-b1–b7) побайтово совпал с `726a2c7`. GitHub Actions по коммиту этапа —
-проверяется при публикации.
+b1–b7) побайтово совпал с `726a2c7`. GitHub Actions run 51065160532
+(`b5f1c92`) — success за 1 мин 00 с.

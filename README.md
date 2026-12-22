@@ -387,7 +387,8 @@ JSON-объект и код 2). Справка `-h`/`--help` печатаетс�
 (`examples/`, `projects/`, b1–b7) побайтово совпал с `726a2c7`.
 `tests/e2e_stage44.rs` — 6 тестов, всего 363 теста (358 интеграционных +
 5 unit), 56 suites; `scripts/ci.sh` — `CI OK` (40/40 сборок, ELF/ISA 0,
-детерминизм, `sldiff` L1–L6), `check.py` — 7/7 в допуске.
+детерминизм, `sldiff` L1–L6), `check.py` — 7/7 в допуске, GitHub Actions
+run 51065160532 (`b5f1c92`) — success.
 
 ## 3. Проекты и инструменты
 
