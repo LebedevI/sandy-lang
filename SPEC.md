@@ -120,6 +120,10 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
    не больше 8 векторных/плавающих (`f32`/`f64`/`vec4i`/`vec4f`/`vec8f`/
    `vec4d`) параметров на функцию. Проверяется на объявлении функции, а не
    только на вызове: иначе пролог молча пропустил бы параметры сверх лимита.
+9. **Лимит вложенности:** глубина вложенности форм/выражений ограничена 256
+   (`parser::MAX_NESTING`); превышение — `E_PARSE_INVALID_FORM` с
+   `details.depth` и `details.max_depth` (защита рекурсивного разбора, sema и
+   кодогена от переполнения стека на недоверенном входе).
 
 ---
 
@@ -1258,7 +1262,7 @@ ABI и syscall; идентичность пришлось бы хранить р
 | `E_LEX_INVALID_ESCAPE` | `lexical` | неизвестная escape-последовательность | `escape` |
 | `E_PARSE_UNEXPECTED_TOKEN` | `syntax` | неожиданный токен | `{}` |
 | `E_PARSE_UNKNOWN_TYPE` | `unknown_type` | неизвестное имя типа | `type` |
-| `E_PARSE_INVALID_FORM` | `syntax` | неверная форма | `{}` |
+| `E_PARSE_INVALID_FORM` | `syntax` | неверная форма | `{}`; при превышении вложенности — `depth`, `max_depth` |
 | `E_SEMA_UNKNOWN_NAME` | `unknown_name` | неизвестная переменная или функция | `name`, `namespace` (`variable`/`function`) |
 | `E_SEMA_DUPLICATE_NAME` | `duplicate_name` | повторное объявление | `name`, `namespace` |
 | `E_SEMA_TYPE_MISMATCH` | `type_mismatch` | несовпадение типов | builtin: `operation`, `argument`, `expected`, `actual`; вызов функции: `function`, `parameter`, `argument`, `expected`, `actual`; `let`/`set`/`ret`/условие: `context`, `expected`, `actual` (+ `name`/`function`) |

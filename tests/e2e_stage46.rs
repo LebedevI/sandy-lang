@@ -155,6 +155,54 @@ fn ai_cli_gaps_probed_on_live_binary() {
 }
 
 #[test]
+fn deep_nesting_is_rejected_without_crash() {
+    // Хотфикс A46-04: рекурсивный разбор не должен ронять процесс на
+    // недоверенном входе (50 000 вложенных вызовов раньше давали SIGABRT).
+    let dir = workdir("deep");
+    let deep = dir.join("deep.sl");
+    let n = 50_000usize;
+    let src = format!(
+        "(fn _start () void (let (x i64) {}1{}))",
+        "(i64.add 1 ".repeat(n),
+        ")".repeat(n)
+    );
+    std::fs::write(&deep, src).unwrap();
+    let out = run(&["--llm", "--check", deep.to_str().unwrap()]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "ожидался код 1 (диагностика), а не падение по сигналу"
+    );
+    assert!(out.stderr.is_empty(), "stderr должен быть пуст");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        count(&stdout, "\"code\":\"E_PARSE_INVALID_FORM\""),
+        1,
+        "{stdout}"
+    );
+    assert!(stdout.contains("\"max_depth\":\"256\""), "{stdout}");
+    assert!(stdout.contains("\"depth\":\""), "{stdout}");
+    assert!(stdout.contains("\"status\":\"error\""), "{stdout}");
+
+    // Умеренная вложенность (20 уровней) проходит без изменений.
+    let ok = dir.join("ok.sl");
+    let ok_src = format!(
+        "(fn _start () void (let (x i64) {}1{}))",
+        "(i64.add 1 ".repeat(20),
+        ")".repeat(20)
+    );
+    std::fs::write(&ok, ok_src).unwrap();
+    let out = run(&["--llm", "--check", ok.to_str().unwrap()]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "умеренная вложенность должна проходить"
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("\"status\":\"ok\""), "{stdout}");
+}
+
+#[test]
 fn stage46_docs_and_registry_closed() {
     let audit = read("docs/audit-stage-46.md");
     for id in 1..=12 {

@@ -14,14 +14,40 @@ use crate::lexer::{Tok, Token};
 
 pub type ParseError = Diagnostic;
 
+/// Предел вложенности выражений/форм: защищает рекурсивный разбор, sema и
+/// кодоген от переполнения стека на недоверенном входе (ARCH.md §12).
+pub const MAX_NESTING: usize = 256;
+
 pub struct Parser<'a> {
     toks: &'a [Token],
     pos: usize,
+    depth: usize,
+    depth_exceeded: bool,
 }
 
 impl<'a> Parser<'a> {
     pub fn new(toks: &'a [Token]) -> Self {
-        Parser { toks, pos: 0 }
+        Parser {
+            toks,
+            pos: 0,
+            depth: 0,
+            depth_exceeded: false,
+        }
+    }
+
+    fn too_deep<T>(&mut self) -> Result<T, ParseError> {
+        self.depth_exceeded = true;
+        let span = self.peek().span;
+        Err(Diagnostic::source(
+            DiagnosticCode::ParseInvalidForm,
+            Stage::Parse,
+            span,
+            format!(
+                "превышена максимальная глубина вложенности ({MAX_NESTING}): упростите выражение или разбейте функцию"
+            ),
+        )
+        .with_detail("depth", self.depth.to_string())
+        .with_detail("max_depth", MAX_NESTING.to_string()))
     }
 
     fn peek(&self) -> &Token {
@@ -105,6 +131,9 @@ impl<'a> Parser<'a> {
                 Ok(f) => fns.push(f),
                 Err(e) => {
                     errs.push(e);
+                    if self.depth_exceeded {
+                        break;
+                    }
                     self.recover_to_next_form();
                 }
             }
@@ -215,6 +244,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
+        self.depth += 1;
+        let res = if self.depth > MAX_NESTING {
+            self.too_deep()
+        } else {
+            self.parse_stmt_inner()
+        };
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_stmt_inner(&mut self) -> Result<Stmt, ParseError> {
         let span = self.expect_lparen("форме")?;
         let (head, _) = self.expect_ident("имя формы")?;
 
@@ -330,6 +370,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, ParseError> {
+        self.depth += 1;
+        let res = if self.depth > MAX_NESTING {
+            self.too_deep()
+        } else {
+            self.parse_expr_inner()
+        };
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_expr_inner(&mut self) -> Result<Expr, ParseError> {
         let t = self.peek().clone();
         match t.kind {
             Tok::Int(value) => {

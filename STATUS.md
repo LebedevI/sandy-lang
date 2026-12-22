@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 371 (integration: 366, unit: 5)
+- tests: 372 (integration: 367, unit: 5)
 - test_files: 52
 - examples: 6
 - projects: 14
 - benchmarks: 7
 - src_files: 18
-- src_loc: 17128
+- src_loc: 17179
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -103,8 +103,10 @@
   `SPEC.md`); команды `--llm --context`/`--verify`/`--explain`/
   `--dump-capabilities` и MCP не реализованы (этапы 48/50/51/52), каталог
   `docs/ai/*` не создан (этап 53); у компилятора нет лимита размера входа и
-  таймаута, глубоко вложенный вход роняет стек (пробелы `A46-01…A46-12`,
-  [`docs/audit-stage-46.md`](docs/audit-stage-46.md)).
+  таймаута, но глубина вложенности форм/выражений ограничена 256
+  (`parser::MAX_NESTING`, превышение — `E_PARSE_INVALID_FORM` с
+  `details.depth`/`max_depth`, см. хотфикс 22.12.2026) — пробелы
+  `A46-01…A46-12` в [`docs/audit-stage-46.md`](docs/audit-stage-46.md).
 
 ## Технический долг
 

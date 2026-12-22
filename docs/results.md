@@ -1030,3 +1030,20 @@
 * **GitHub Actions**: прогон закрытия этапа 46 — run 51096928621 (`459f4bb`,
   ровно 1 мин) — success; предыдущий docs-коммит `4fc087d` — run 51094005479
   success за 1 мин 13 с.
+## Хотфикс после этапа 46 — защита от переполнения стека на вложенности — 22.12.2026
+
+* **Причина (A46-04, часть)**: вход с 50 000 вложенных `(i64.add 1 …)` ронял
+  компилятор SIGABRT (код -6, переполнение стека) без диагностики.
+* **Исправление**: `src/parser.rs` — `MAX_NESTING = 256`, счётчик глубины в
+  `parse_stmt`/`parse_expr`; превышение даёт `E_PARSE_INVALID_FORM` с
+  `details.depth`/`details.max_depth` и останавливает разбор без каскада
+  ошибок. SPEC §4.1 п.9 и §9.2 обновлены; кодоген, ABI и JSON-схемы не
+  менялись.
+* **Регрессия**: `tests/e2e_stage46.rs::deep_nesting_is_rejected_without_crash`
+  (50 000 вложений — код 1, ровно одна диагностика `E_PARSE_INVALID_FORM`,
+  stderr пуст; 20 вложений — код 0); всего **372 теста, 58 suites**
+  (367 интеграционных + 5 unit, 52 файла тестов).
+* **Проверки**: `cargo fmt --check`, `env -u DISPLAY cargo test` — 372 passed,
+  0 failed, 58 suites; `env -u DISPLAY ./scripts/ci.sh` — `CI OK` (40/40 сборок,
+  ELF/ISA 0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`);
+  sha256 27 `.asm` совпал с baseline `96772997…` (кодоген не менялся).
