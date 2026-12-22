@@ -1027,3 +1027,6 @@
 * **Документы**: `docs/audit-stage-46.md`, `docs/plans/stage-46.md` (план и
   итог), `ROADMAP-AI.md` (этап 46 закрыт, следующий — 47), `docs/plans/README.md`,
   `docs/README.md`, `STATUS.md`, `README.md`, `docs/ci.md`.
+* **GitHub Actions**: прогон закрытия этапа 46 — run 51096928621 (`459f4bb`,
+  ровно 1 мин) — success; предыдущий docs-коммит `4fc087d` — run 51094005479
+  success за 1 мин 13 с.
