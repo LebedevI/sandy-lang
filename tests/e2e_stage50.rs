@@ -1014,7 +1014,17 @@ fn verify_native_timeout_memory_limit_and_repro() {
     let dir = workdir("native_limits");
     let tmp = workdir("native_limits_tmp");
     let tmp_s = tmp.to_str().unwrap();
-    let slow_src = "(fn _start () void\n  (let (i i64) 0)\n  (let (s i64) 1000000)\n  (while (i64.lt i 100000)\n    (set s (i64.div (i64.div (i64.div (i64.div s 3) 3) 3) 3))\n    (set i (i64.add i 1)))\n  (sys.exit 0))\n";
+    // Натив обязан не успевать за --timeout-ms 1 на любом раннере: 32
+    // вложенных i64.div на итерацию (модель тратит ~3 шага на итерацию, натив —
+    // ~32 idiv), поэтому порог не зависит от скорости CPU.
+    let mut expr = String::from("s");
+    for _ in 0..32 {
+        expr = format!("(i64.div {expr} 3)");
+    }
+    let slow_src = format!(
+        "(fn _start () void\n  (let (i i64) 0)\n  (let (s i64) 1000000)\n  (while (i64.lt i 20000)\n    (set s {expr})\n    (set i (i64.add i 1)))\n  (sys.exit 0))\n"
+    );
+    let slow_src = slow_src.as_str();
     let slow = write(&dir, "slow.sl", slow_src);
     let repro = dir.join("repro");
 
