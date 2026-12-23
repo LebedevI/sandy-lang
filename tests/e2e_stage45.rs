@@ -138,7 +138,7 @@ fn status_facts_match_live_truth() {
 
     assert_eq!(field(&facts, "version"), env!("CARGO_PKG_VERSION"));
     assert_eq!(field(&facts, "spec_version"), "3");
-    assert_eq!(field(&facts, "report_schema_version"), "2");
+    assert_eq!(field(&facts, "report_schema_version"), "3");
     for (key, expected) in [
         ("types", "11"),
         ("operations", "171"),

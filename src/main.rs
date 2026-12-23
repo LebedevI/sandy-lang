@@ -104,8 +104,16 @@ sandyc — компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)
   -h, --help      эта справка (stdout, код 0 в любом режиме)
 ";
 
-fn cli_diagnostic(code: DiagnosticCode, message: impl Into<String>) -> Diagnostic {
-    Diagnostic::new(code, Stage::Cli, None, message)
+fn cli_diagnostic_details(
+    code: DiagnosticCode,
+    message: impl Into<String>,
+    details: &[(&'static str, String)],
+) -> Diagnostic {
+    let mut diagnostic = Diagnostic::new(code, Stage::Cli, None, message);
+    for (key, value) in details {
+        diagnostic = diagnostic.with_detail(*key, value.clone());
+    }
+    diagnostic
 }
 
 fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
@@ -131,9 +139,13 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         let a = &args[index];
         let Some(a_text) = a.to_str() else {
             if input.is_some() {
-                return Err(cli_diagnostic(
+                return Err(cli_diagnostic_details(
                     DiagnosticCode::CliUsage,
                     "указано больше одного входного файла",
+                    &[
+                        ("reason", "extra_argument".to_string()),
+                        ("argument", a.to_string_lossy().into_owned()),
+                    ],
                 ));
             }
             input = Some(PathBuf::from(a));
@@ -153,9 +165,13 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--token-budget" => {
                 index += 1;
                 let Some(value) = args.get(index) else {
-                    return Err(cli_diagnostic(
+                    return Err(cli_diagnostic_details(
                         DiagnosticCode::CliUsage,
                         "после `--token-budget` требуется число",
+                        &[
+                            ("reason", "missing_value".to_string()),
+                            ("option", "--token-budget".to_string()),
+                        ],
                     ));
                 };
                 let parsed = value
@@ -166,9 +182,14 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
                             .contains(value)
                     });
                 let Some(budget) = parsed else {
-                    return Err(cli_diagnostic(
+                    return Err(cli_diagnostic_details(
                         DiagnosticCode::CliUsage,
                         "`--token-budget` ожидает целое число в диапазоне 256..=200000",
+                        &[
+                            ("reason", "invalid_value".to_string()),
+                            ("option", "--token-budget".to_string()),
+                            ("value", value.to_string_lossy().into_owned()),
+                        ],
                     ));
                 };
                 token_budget = Some(budget as u64);
@@ -180,9 +201,13 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             }
             "--diagnostics=json" => diagnostics = DiagnosticsMode::Json,
             "--diagnostics" => {
-                return Err(cli_diagnostic(
+                return Err(cli_diagnostic_details(
                     DiagnosticCode::CliUsage,
                     "после `--diagnostics=` требуется `text` или `json`",
+                    &[
+                        ("reason", "missing_value".to_string()),
+                        ("option", "--diagnostics".to_string()),
+                    ],
                 ));
             }
             "-v" | "--verbose" => verbose = true,
@@ -193,30 +218,47 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "-o" | "--output" => {
                 index += 1;
                 let Some(path) = args.get(index) else {
-                    return Err(cli_diagnostic(
+                    return Err(cli_diagnostic_details(
                         DiagnosticCode::CliUsage,
                         "после `-o` требуется путь",
+                        &[
+                            ("reason", "missing_value".to_string()),
+                            ("option", "-o".to_string()),
+                        ],
                     ));
                 };
                 output = Some(PathBuf::from(path));
             }
             other if other.starts_with("--diagnostics=") => {
-                return Err(cli_diagnostic(
+                return Err(cli_diagnostic_details(
                     DiagnosticCode::CliUsage,
                     "неизвестный формат диагностики: требуется `text` или `json`",
+                    &[
+                        ("reason", "invalid_value".to_string()),
+                        ("option", "--diagnostics".to_string()),
+                        ("value", other.to_string()),
+                    ],
                 ));
             }
             other if other.starts_with('-') && other.len() > 1 => {
-                return Err(cli_diagnostic(
+                return Err(cli_diagnostic_details(
                     DiagnosticCode::CliUsage,
                     format!("неизвестная опция `{other}`"),
+                    &[
+                        ("reason", "unknown_option".to_string()),
+                        ("option", other.to_string()),
+                    ],
                 ));
             }
             path => {
                 if input.is_some() {
-                    return Err(cli_diagnostic(
+                    return Err(cli_diagnostic_details(
                         DiagnosticCode::CliUsage,
                         "указано больше одного входного файла",
+                        &[
+                            ("reason", "extra_argument".to_string()),
+                            ("argument", path.to_string()),
+                        ],
                     ));
                 }
                 input = Some(PathBuf::from(path));
@@ -237,9 +279,34 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || context
             || dump_capabilities)
     {
-        return Err(cli_diagnostic(
+        let conflicts_with = if input.is_some() {
+            "input"
+        } else if output.is_some() {
+            "-o"
+        } else if asm_only {
+            "-S"
+        } else if check {
+            "--check"
+        } else if bounds_check {
+            "--bounds-check"
+        } else if no_inline {
+            "--no-inline"
+        } else if no_vec {
+            "--no-vec"
+        } else if vec_reduce {
+            "--vec-reduce"
+        } else if context {
+            "--context"
+        } else {
+            "--dump-capabilities"
+        };
+        return Err(cli_diagnostic_details(
             DiagnosticCode::CliConflict,
             "`--dump-spec` несовместим с входным файлом, `-o`, `-S`, `--check`, `--context`, `--dump-capabilities` и флагами оптимизаций",
+            &[
+                ("flag", "--dump-spec".to_string()),
+                ("conflicts_with", conflicts_with.to_string()),
+            ],
         ));
     }
     if dump_capabilities
@@ -253,9 +320,32 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || vec_reduce
             || context)
     {
-        return Err(cli_diagnostic(
+        let conflicts_with = if input.is_some() {
+            "input"
+        } else if output.is_some() {
+            "-o"
+        } else if asm_only {
+            "-S"
+        } else if check {
+            "--check"
+        } else if bounds_check {
+            "--bounds-check"
+        } else if no_inline {
+            "--no-inline"
+        } else if no_vec {
+            "--no-vec"
+        } else if vec_reduce {
+            "--vec-reduce"
+        } else {
+            "--context"
+        };
+        return Err(cli_diagnostic_details(
             DiagnosticCode::CliConflict,
             "`--dump-capabilities` несовместим с входным файлом, `--dump-spec`, `--context`, `-o`, `-S`, `--check`, `--bounds-check` и флагами оптимизаций",
+            &[
+                ("flag", "--dump-capabilities".to_string()),
+                ("conflicts_with", conflicts_with.to_string()),
+            ],
         ));
     }
     if context
@@ -267,33 +357,66 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || no_vec
             || vec_reduce)
     {
-        return Err(cli_diagnostic(
+        let conflicts_with = if output.is_some() {
+            "-o"
+        } else if asm_only {
+            "-S"
+        } else if check {
+            "--check"
+        } else if bounds_check {
+            "--bounds-check"
+        } else if no_inline {
+            "--no-inline"
+        } else if no_vec {
+            "--no-vec"
+        } else {
+            "--vec-reduce"
+        };
+        return Err(cli_diagnostic_details(
             DiagnosticCode::CliConflict,
             "`--context` несовместим с `--dump-spec`, `--dump-capabilities`, `-o`, `-S`, `--check`, `--bounds-check` и флагами оптимизаций",
+            &[
+                ("flag", "--context".to_string()),
+                ("conflicts_with", conflicts_with.to_string()),
+            ],
         ));
     }
     if token_budget.is_some() && !context {
-        return Err(cli_diagnostic(
+        return Err(cli_diagnostic_details(
             DiagnosticCode::CliUsage,
             "`--token-budget` допустим только вместе с `--context`",
+            &[
+                ("reason", "missing_context".to_string()),
+                ("option", "--token-budget".to_string()),
+            ],
         ));
     }
     if !dump_spec && !dump_capabilities && !context && input.is_none() {
-        return Err(cli_diagnostic(
+        return Err(cli_diagnostic_details(
             DiagnosticCode::CliUsage,
             "не указан входной файл `.sl`",
+            &[("reason", "missing_input".to_string())],
         ));
     }
     if llm && text_explicit {
-        return Err(cli_diagnostic(
+        return Err(cli_diagnostic_details(
             DiagnosticCode::CliConflict,
             "`--llm` несовместим с `--diagnostics=text`: машинный режим всегда печатает JSON",
+            &[
+                ("flag", "--llm".to_string()),
+                ("conflicts_with", "--diagnostics=text".to_string()),
+            ],
         ));
     }
     if check && (asm_only || output.is_some()) {
-        return Err(cli_diagnostic(
+        let conflicts_with = if asm_only { "-S" } else { "-o" };
+        return Err(cli_diagnostic_details(
             DiagnosticCode::CliConflict,
             "`--check` несовместим с `-S` и `-o`",
+            &[
+                ("flag", "--check".to_string()),
+                ("conflicts_with", conflicts_with.to_string()),
+            ],
         ));
     }
     if llm {
@@ -417,7 +540,9 @@ fn compile(opts: Options) -> CompileReport {
         Err(error) => {
             let message = format!("не удалось прочитать `{}`: {error}", input.display());
             report.fail(
-                Diagnostic::new(DiagnosticCode::Io, Stage::Io, None, &message),
+                Diagnostic::new(DiagnosticCode::Io, Stage::Io, None, &message)
+                    .with_detail("operation", "read")
+                    .with_detail("path", input.display().to_string()),
                 message,
             );
             return report;
@@ -526,7 +651,9 @@ fn compile(opts: Options) -> CompileReport {
     if let Err(error) = fs::write(&asm_path, &asm) {
         let message = format!("не удалось записать `{}`: {error}", asm_path.display());
         report.fail(
-            Diagnostic::new(DiagnosticCode::Io, Stage::Io, None, &message),
+            Diagnostic::new(DiagnosticCode::Io, Stage::Io, None, &message)
+                .with_detail("operation", "write")
+                .with_detail("path", asm_path.display().to_string()),
             message,
         );
         return report;
@@ -558,7 +685,8 @@ fn compile(opts: Options) -> CompileReport {
         let message = "не найден `nasm`. Установите его: `sudo pacman -S nasm` (или укажите путь в SANDY_NASM)";
         report.fail(
             Diagnostic::new(DiagnosticCode::ToolNotFound, Stage::Assemble, None, message)
-                .with_detail("tool", "nasm"),
+                .with_detail("tool", "nasm")
+                .with_detail("env", "SANDY_NASM"),
             message,
         );
         return report;
@@ -567,7 +695,8 @@ fn compile(opts: Options) -> CompileReport {
         let message = "не найден `ld` (binutils)";
         report.fail(
             Diagnostic::new(DiagnosticCode::ToolNotFound, Stage::Link, None, message)
-                .with_detail("tool", "ld"),
+                .with_detail("tool", "ld")
+                .with_detail("env", "SANDY_LD"),
             message,
         );
         return report;
@@ -584,7 +713,9 @@ fn compile(opts: Options) -> CompileReport {
             let message = format!("не удалось запустить nasm: {error}");
             report.fail(
                 Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Assemble, None, &message)
-                    .with_detail("tool", "nasm"),
+                    .with_detail("tool", "nasm")
+                    .with_detail("env", "SANDY_NASM")
+                    .with_detail("reason", "spawn_failed"),
                 message,
             );
             return report;
@@ -598,7 +729,9 @@ fn compile(opts: Options) -> CompileReport {
         report.tool_output = vec![stderr, stdout];
         let mut diagnostic =
             Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Assemble, None, message)
-                .with_detail("tool", "nasm");
+                .with_detail("tool", "nasm")
+                .with_detail("env", "SANDY_NASM")
+                .with_detail("reason", "nonzero_exit");
         if let Some(code) = out.status.code() {
             diagnostic = diagnostic.with_detail("exit_code", code.to_string());
         }
@@ -617,7 +750,9 @@ fn compile(opts: Options) -> CompileReport {
             let message = format!("не удалось запустить ld: {error}");
             report.fail(
                 Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Link, None, &message)
-                    .with_detail("tool", "ld"),
+                    .with_detail("tool", "ld")
+                    .with_detail("env", "SANDY_LD")
+                    .with_detail("reason", "spawn_failed"),
                 message,
             );
             return report;
@@ -631,7 +766,9 @@ fn compile(opts: Options) -> CompileReport {
         report.tool_output = vec![stderr];
         let mut diagnostic =
             Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Link, None, message)
-                .with_detail("tool", "ld");
+                .with_detail("tool", "ld")
+                .with_detail("env", "SANDY_LD")
+                .with_detail("reason", "nonzero_exit");
         if let Some(code) = out.status.code() {
             diagnostic = diagnostic.with_detail("exit_code", code.to_string());
         }

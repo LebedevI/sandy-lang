@@ -43,8 +43,15 @@ impl Json {
 
     fn number(&self) -> u64 {
         match self {
-            Json::Number(value) => *value,
-            _ => panic!("ожидалось JSON-число: {self:?}"),
+            Json::Number(n) => *n,
+            other => panic!("не число: {other:?}"),
+        }
+    }
+
+    fn bool(&self) -> bool {
+        match self {
+            Json::Bool(b) => *b,
+            other => panic!("не bool: {other:?}"),
         }
     }
 
@@ -282,7 +289,7 @@ fn llm_mode_is_json_contract() {
     let out = invoke(&dir, &[path, "--llm", "--check"]);
     assert_eq!(out.status.code(), Some(0));
     let (json, _) = parse_single_json(&out);
-    assert_eq!(json.get("schema_version").number(), 2);
+    assert_eq!(json.get("schema_version").number(), 3);
     assert_eq!(json.get("status").string(), "ok");
     assert!(json.get("artifact").is_null());
 
@@ -426,7 +433,15 @@ fn diagnostic_schema_v2_fields() {
             "\"span\":{\"line\":1,\"column\":1}",
             "\"details\":{\"character\":\"@\"}",
             "\"recommendation\":",
+            "\"suggestions\":[{\"kind\":\"remove_invalid_char\",\"description\":",
+            "\"safe\":false,\"certainty\":\"speculative\",\"example\":null}]",
         ],
+    );
+    assert_eq!(
+        diagnostic.get("suggestions").array()[0]
+            .get("kind")
+            .string(),
+        "remove_invalid_char"
     );
 
     // Синтаксис: неизвестный тип.
@@ -478,6 +493,16 @@ fn diagnostic_schema_v2_fields() {
     assert!(
         diagnostic.get("recommendation").string().contains("f"),
         "{text}"
+    );
+
+    assert!(!diagnostic.get("recommendation").string().is_empty());
+    assert_in_order(
+        &text,
+        &[
+            "\"code\":\"E_SEMA_TYPE_MISMATCH\"",
+            "\"recommendation\":",
+            "\"suggestions\":[{\"kind\":\"fix_type_mismatch\",",
+        ],
     );
 
     // Sema: неверная арность builtin и пользовательской функции.
@@ -588,7 +613,8 @@ fn diagnostic_schema_v2_fields() {
     assert_eq!(details.get("value").string(), "0");
     assert!(details.get("expected").string().contains('>'));
 
-    // IO: span null, details пуст (структурированных данных нет), рекомендация есть.
+    // IO: span null, структурированные details (operation/path), рекомендация
+    // и структурированное предложение check_path.
     let missing = dir.join("no-such-file.sl");
     let out = invoke(&dir, &[missing.to_str().unwrap(), "--llm", "--check"]);
     assert_eq!(out.status.code(), Some(1));
@@ -598,8 +624,22 @@ fn diagnostic_schema_v2_fields() {
     assert_eq!(diagnostic.get("kind").string(), "io");
     assert_eq!(diagnostic.get("stage").string(), "io");
     assert!(diagnostic.get("span").is_null());
-    assert!(matches!(diagnostic.get("details"), Json::Object(fields) if fields.is_empty()));
+    assert_eq!(diagnostic.get("details").get("operation").string(), "read");
+    assert!(
+        diagnostic
+            .get("details")
+            .get("path")
+            .string()
+            .ends_with("no-such-file.sl"),
+        "{:?}",
+        diagnostic.get("details").get("path")
+    );
     assert!(!diagnostic.get("recommendation").string().is_empty());
+    let suggestion = &diagnostic.get("suggestions").array()[0];
+    assert_eq!(suggestion.get("kind").string(), "check_path");
+    assert_eq!(suggestion.get("safe").bool(), false);
+    assert_eq!(suggestion.get("certainty").string(), "certain");
+    assert!(suggestion.get("example").is_null());
 
     // Tool: не найден nasm (PATH и HOME без инструментов) — span null, details.tool.
     let src = write_source(&dir, "tool.sl", VALID_SRC);
@@ -619,6 +659,7 @@ fn diagnostic_schema_v2_fields() {
     assert_eq!(diagnostic.get("kind").string(), "tool_not_found");
     assert_eq!(diagnostic.get("stage").string(), "assemble");
     assert_eq!(diagnostic.get("details").get("tool").string(), "nasm");
+    assert_eq!(diagnostic.get("details").get("env").string(), "SANDY_NASM");
     assert!(diagnostic.get("span").is_null());
     assert!(
         diagnostic
@@ -648,6 +689,11 @@ fn diagnostic_schema_v2_fields() {
     assert_eq!(diagnostic.get("code").string(), "E_TOOL_FAILED");
     assert_eq!(diagnostic.get("details").get("tool").string(), "nasm");
     assert_eq!(diagnostic.get("details").get("exit_code").string(), "3");
+    assert_eq!(
+        diagnostic.get("details").get("reason").string(),
+        "nonzero_exit"
+    );
+    assert_eq!(diagnostic.get("details").get("env").string(), "SANDY_NASM");
 }
 
 #[test]
@@ -720,6 +766,40 @@ fn recommendations_use_details_not_message() {
         );
         assert!(!entry.get("recommendation").string().is_empty());
     }
+
+    // Структурированные предложения зависят только от code + details,
+    // а не от текста message (схема отчёта 3, этап 49).
+    use sandyc::diagnostic::{Diagnostic, Stage};
+    let make = |message: &str| {
+        let mut diagnostic =
+            Diagnostic::new(DiagnosticCode::SemaTypeMismatch, Stage::Sema, None, message);
+        diagnostic
+            .details
+            .insert("operation", "i64.add".to_string());
+        diagnostic.details.insert("argument", "2".to_string());
+        diagnostic.details.insert("expected", "i64".to_string());
+        diagnostic.details.insert("actual", "f64".to_string());
+        diagnostic
+    };
+    let first = make("первое сообщение");
+    let second = make("совсем другой текст");
+    assert_eq!(first.suggestions(), second.suggestions());
+    assert_eq!(first.suggestions()[0].kind.as_str(), "fix_type_mismatch");
+    assert_eq!(first.suggestions()[0].certainty, "speculative");
+    assert_eq!(
+        first.suggestions()[0].example.as_deref(),
+        Some("(f64.to_i64 x)")
+    );
+
+    let mut empty = BTreeMap::new();
+    empty.insert("operation", "i64.ad".to_string());
+    let unknown =
+        sandyc::suggestions::suggestions_for(DiagnosticCode::SemaUnknownOperation, &empty);
+    assert_eq!(unknown[0].kind.as_str(), "use_known_operation");
+    assert_eq!(
+        unknown[0].example, None,
+        "без details.did_you_mean примера нет"
+    );
 }
 
 #[test]
@@ -733,7 +813,7 @@ fn report_v2_optimizations_and_determinism() {
     let out = invoke(&dir, &[path, "--llm", "-S"]);
     assert_eq!(out.status.code(), Some(0));
     let (json, text) = parse_single_json(&out);
-    assert_eq!(json.get("schema_version").number(), 2);
+    assert_eq!(json.get("schema_version").number(), 3);
     assert_eq!(
         json.get("artifact").string(),
         dir.join("b4.asm").to_str().unwrap()
@@ -823,14 +903,14 @@ fn dump_spec_v2_catalog() {
     let (json, text) = parse_single_json(&first);
 
     assert_eq!(json.get("spec_version").number(), 3);
-    assert_eq!(json.get("report_schema_version").number(), 2);
+    assert_eq!(json.get("report_schema_version").number(), 3);
     // Порядок полей манифеста зафиксирован (SPEC §10.1): 12 ключей схемы 2
     // без изменений + 7 разделов схемы 3 в фиксированном порядке (этап 47).
     assert_in_order(
         &text,
         &[
             "\"spec_version\":3",
-            "\"report_schema_version\":2",
+            "\"report_schema_version\":3",
             "\"language\":\"SandyLang\"",
             "\"compiler_version\":",
             "\"target\":",

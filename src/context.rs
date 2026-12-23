@@ -699,12 +699,11 @@ pub fn build(input: Option<&Path>, token_budget: u64) -> ContextReport {
             Err(error) => {
                 ok = false;
                 let message = format!("не удалось прочитать `{}`: {error}", path.display());
-                diagnostics.push(Diagnostic::new(
-                    DiagnosticCode::Io,
-                    Stage::Io,
-                    None,
-                    message,
-                ));
+                diagnostics.push(
+                    Diagnostic::new(DiagnosticCode::Io, Stage::Io, None, message)
+                        .with_detail("operation", "read")
+                        .with_detail("path", path.display().to_string()),
+                );
             }
             Ok(src) => {
                 let (source_ok, errors, source_info) = analyze(&src);

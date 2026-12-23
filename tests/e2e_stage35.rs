@@ -260,7 +260,7 @@ fn json_check_build_and_elf_preservation() {
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
         format!(
-            "{{\"schema_version\":2,\"status\":\"ok\",\"file\":\"{}\",\"artifact\":null,\"diagnostics\":[],\"optimizations\":[]}}\n",
+            "{{\"schema_version\":3,\"status\":\"ok\",\"file\":\"{}\",\"artifact\":null,\"diagnostics\":[],\"optimizations\":[]}}\n",
             file.display()
         )
     );
@@ -475,7 +475,7 @@ fn dump_spec_is_complete_sorted_and_deterministic() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     let json = JsonParser::new(std::str::from_utf8(&first.stdout).unwrap().trim()).parse();
     assert_eq!(json.get("spec_version").number(), 3);
-    assert_eq!(json.get("report_schema_version").number(), 2);
+    assert_eq!(json.get("report_schema_version").number(), 3);
     assert_eq!(
         json.get("compiler_version").string(),
         env!("CARGO_PKG_VERSION")

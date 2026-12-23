@@ -1191,7 +1191,7 @@ ABI и syscall; идентичность пришлось бы хранить р
 недостижимый код, `inline fn`, строковые литералы и запрещённые на Sandy Bridge
 инструкции.
 
-### 9.1. JSON-отчёт сборки, схема 2
+### 9.1. JSON-отчёт сборки, схема 3
 
 `--diagnostics=json` и `--llm` печатают в stdout ровно один JSON-объект и
 перевод строки; stderr пуст, verbose-строки и текстовая сводка подавляются.
@@ -1202,24 +1202,25 @@ ABI и syscall; идентичность пришлось бы хранить р
 Успешный `--check`:
 
 ```json
-{"schema_version":2,"status":"ok","file":"prog.sl","artifact":null,"diagnostics":[],"optimizations":[]}
+{"schema_version":3,"status":"ok","file":"prog.sl","artifact":null,"diagnostics":[],"optimizations":[]}
 ```
 
 Ошибка:
 
 ```json
-{"schema_version":2,"status":"error","file":"prog.sl","artifact":null,"diagnostics":[{"code":"E_SEMA_TYPE_MISMATCH","kind":"type_mismatch","severity":"error","stage":"sema","message":"...","span":{"line":3,"column":12},"details":{"actual":"vec8f","argument":"2","expected":"i64","operation":"i64.add"},"recommendation":"Исправьте аргумент 2 операции `i64.add`: ожидается тип `i64`, получен `vec8f`; неявных приведений в SandyLang нет."}],"optimizations":[]}
+{"schema_version":3,"status":"error","file":"prog.sl","artifact":null,"diagnostics":[{"code":"E_SEMA_TYPE_MISMATCH","kind":"type_mismatch","severity":"error","stage":"sema","message":"...","span":{"line":3,"column":12},"details":{"actual":"vec8f","argument":"2","expected":"i64","operation":"i64.add"},"recommendation":"Исправьте аргумент 2 операции `i64.add`: ожидается тип `i64`, получен `vec8f`; неявных приведений в SandyLang нет.","suggestions":[{"kind":"fix_type_mismatch","description":"Приведите аргумент 2 операции `i64.add` к `i64` (получен `vec8f`): явная конверсия (если она есть для этой пары типов) или исправление типа.","safe":false,"certainty":"speculative","example":null}]}],"optimizations":[]}
 ```
 
-* `schema_version` равен 2 (этап 44; v1 несовместимо расширена полями `kind`
-  и `recommendation`). Поля верхнего уровня и их порядок: `schema_version`,
-  `status`, `file`, `artifact`, `diagnostics`, `optimizations`.
+* `schema_version` равен 3 (этап 49; v1 — базовая схема, v2 этапа 44 добавила
+  `kind` и `recommendation`, v3 добавила `suggestions`). Поля верхнего уровня и
+  их порядок не менялись: `schema_version`, `status`, `file`, `artifact`,
+  `diagnostics`, `optimizations`.
 * `status` — `ok`/`error`; `artifact` — путь к `.asm` при `-S`, путь к ELF при
   обычной успешной сборке, иначе `null`.
 * `span` — `null` для CLI/IO и ошибок без исходной позиции, иначе
   `{"line":N,"column":M}` (1-based).
-* Диагностика v2 — поля в фиксированном порядке: `code`, `kind`, `severity`,
-  `stage`, `message`, `span`, `details`, `recommendation`.
+* Диагностика v3 — поля в фиксированном порядке: `code`, `kind`, `severity`,
+  `stage`, `message`, `span`, `details`, `recommendation`, `suggestions`.
   * `code` — стабильный код из §9.2; `kind` — семантический тип из закрытого
     перечисления (19 значений, таблица ниже); `severity` — перечисление,
     пока единственное значение `error`; `stage` — `cli`, `io`, `lex`,
@@ -1227,15 +1228,79 @@ ABI и syscall; идентичность пришлось бы хранить р
     имеют стадию конкретного инструмента: `assemble` для `nasm`, `link` для
     `ld`; в каталоге `--dump-spec` у них указана `assemble`).
   * `details` — объект машинного контекста; ключи отсортированы (`BTreeMap`),
-    значения — строки; минимальный набор ключей — в §9.2, если
-    структурированных данных нет — `{}`. Извлекать значения из `message`
-    запрещено.
+    значения — строки; минимальный набор ключей — в §9.2 (в v3 у всех 23
+    кодов он непустой). Извлекать значения из `message` запрещено.
+    `did_you_mean` (необязательный ключ у `E_PARSE_UNKNOWN_TYPE`,
+    `E_SEMA_UNKNOWN_NAME`, `E_SEMA_UNKNOWN_OPERATION`) — единственный
+    ближайший кандидат по расстоянию Левенштейна (по символам UTF-8) 1..=2;
+    при равенстве минимума или отсутствии кандидата ключа нет.
   * `recommendation` — непустая детерминированная строка, вычисляемая из
     `code` и структурированных `details` (`recommendation_for`), без чтения
     `message`. Для `E_SEMA_TYPE_MISMATCH` включает конкретные
     `operation`/`function`, `argument`, `expected`, `actual`; для пустых
     `details` совпадает с `recommendation` записи `diagnostic_catalog` в
     `--dump-spec`.
+  * `suggestions` — непустой массив (1–3 элемента, в v3 — для всех 23 кодов)
+    структурированных предложений исправления. Поля элемента и их порядок:
+    `kind`, `description`, `safe`, `certainty`, `example`.
+    - `kind` — стабильный идентификатор из закрытого перечня (21 значение):
+      `check_cli_arguments`, `check_path`, `remove_invalid_char`,
+      `fix_number_literal`, `close_string_literal`, `use_valid_escape`,
+      `fix_syntax`, `use_known_type`, `declare_name`, `rename_name`,
+      `rename_duplicate`, `fix_type_mismatch`, `adjust_arguments`,
+      `use_known_operation`, `use_supported_operation`, `fix_control_flow`,
+      `fix_inline_function`, `fix_declaration`, `fix_argument`,
+      `inspect_internal_error`, `check_toolchain`. Отображение `code → kind`:
+      CLI-коды → `check_cli_arguments`; `E_IO` → `check_path`; лексические →
+      соответствующие (`remove_invalid_char`, `fix_number_literal`,
+      `close_string_literal`, `use_valid_escape`); синтаксические →
+      `fix_syntax` (кроме `E_PARSE_UNKNOWN_TYPE` → `use_known_type`);
+      `E_SEMA_UNKNOWN_NAME` → `rename_name` при `did_you_mean`, иначе
+      `declare_name`; `E_SEMA_DUPLICATE_NAME` → `rename_duplicate`;
+      `E_SEMA_TYPE_MISMATCH` → `fix_type_mismatch`; `E_SEMA_ARITY_MISMATCH` →
+      `adjust_arguments`; `E_SEMA_UNKNOWN_OPERATION` → `use_known_operation`;
+      `E_SEMA_UNSUPPORTED_INSTRUCTION` → `use_supported_operation`;
+      `E_SEMA_INVALID_CONTROL_FLOW` → `fix_control_flow`;
+      `E_SEMA_INVALID_INLINE` → `fix_inline_function` (при
+      `reason=reserved_function_name` → `rename_name`);
+      `E_SEMA_INVALID_DECLARATION` → `fix_declaration`;
+      `E_SEMA_INVALID_ARGUMENT` → `fix_argument`; `E_CODEGEN` →
+      `inspect_internal_error`; `E_TOOL_*` → `check_toolchain`.
+    - `description` — непустая строка (≤ 300 байт), вычисляемая только из
+      `code` и `details` (`suggestions_for`); `message` и `span` не читаются.
+    - `safe` — `true` только для правки, не меняющей наблюдаемую семантику и
+      однозначно определяемой `code` + `details`: в v3 это
+      `fix_inline_function` для `reason` ∈ {`start_inline`, `worker_inline`,
+      `multiple_returns`, `uses_alloc_aligned`, `recursive`} (снятие
+      `inline`); в остальных случаях `false`.
+    - `certainty` — `"certain"` (действие однозначно следует из `code` +
+      `details`: `check_cli_arguments`, `check_path`, `close_string_literal`,
+      `declare_name`, `adjust_arguments`, `fix_control_flow`, `fix_argument`,
+      `check_toolchain` и `fix_inline_function` для `safe`-причин) или
+      `"speculative"` (выбор/эвристика, в т.ч. `fix_inline_function` для
+      `while_condition`).
+    - `example` — строка-подсказка (≤ 120 байт) или `null`; не обязана
+      компилироваться целиком, но упомянутые операции/типы обязаны
+      существовать (`BUILTIN_OPS`/типы §3). Правила: `fix_type_mismatch` —
+      `(<conv> x)` при наличии операции конверсии для пары `expected`/`actual`
+      (`f32.to_f64`, `f32.to_i64`, `f64.to_f32`, `f64.to_i64`, `i64.to_f32`,
+      `i64.to_f64`), иначе `null`; `rename_name`/`use_known_operation`/
+      `use_known_type` — `details.did_you_mean` или `null`; `declare_name` при
+      `namespace=function`, `name=_start` — `(fn _start () void (sys.exit 0))`;
+      остальные — `null`.
+    Предложения носят рекомендательный характер: компилятор никогда не
+    изменяет исходник, флага автоисправления (`--fix`) нет, небезопасные
+    правки не применяются автоматически, а `safe`-правка не гарантирует
+    корректность программы.
+* Каскады: на одну синтаксически битую форму верхнего уровня выдаётся ровно
+  одна диагностика (остаток формы пропускается до возврата баланса скобок);
+  ошибки типизации (неизвестная операция/имя) не считаются завершением потока
+  и не порождают ложный «недостижимый код»; недопустимое объявление
+  (переменная/параметр типа `void`/`!`, зарезервированное имя) не порождает
+  вторичных несовпадений типов. Независимые ошибки в разных операторах и
+  формах сохраняются; `(sys.exit 1.5) (ret)` даёт две диагностики
+  (`E_SEMA_TYPE_MISMATCH` и `E_SEMA_INVALID_CONTROL_FLOW`) — код после
+  `sys.exit` действительно недостижим.
 * `diagnostics` сохраняет порядок обнаружения. Для несовпадения типа аргумента
   builtin `details` содержит `operation`, 1-based `argument`, `expected`,
   `actual` (совместимо с этапом 35).
@@ -1246,36 +1311,36 @@ ABI и syscall; идентичность пришлось бы хранить р
   внутри цикла, `loop_span` — на `while`, `category` — на смысловую группу
   причины.
 * JSON escaping покрывает кавычки, обратную косую черту, `\n`, `\r`, `\t` и все
-  управляющие символы U+0000–U+001F (включая `recommendation` и значения
-  `details`). Unicode сохраняется как UTF-8.
+  управляющие символы U+0000–U+001F (включая `recommendation`, `description`
+  предложений, `example` и значения `details`). Unicode сохраняется как UTF-8.
 
 ### 9.2. Стабильные коды, `kind` и минимальный контекст
 
 | Код | `kind` | Стадия/значение | `details` |
 |---|---|---|---|
-| `E_CLI_USAGE` | `cli_usage` | неверный или отсутствующий аргумент CLI | `{}` |
-| `E_CLI_CONFLICT` | `cli_conflict` | несовместимые флаги | `{}` |
-| `E_IO` | `io` | чтение или запись файла | `{}` |
+| `E_CLI_USAGE` | `cli_usage` | неверный или отсутствующий аргумент CLI | `reason` (`unknown_option`/`missing_value`/`invalid_value`/`missing_input`/`extra_argument`/`missing_context`), `option` или `argument`, `value` при `invalid_value` |
+| `E_CLI_CONFLICT` | `cli_conflict` | несовместимые флаги | `flag`, `conflicts_with` |
+| `E_IO` | `io` | чтение или запись файла | `operation` (`read`/`write`), `path` |
 | `E_LEX_INVALID_CHAR` | `lexical` | недопустимый символ | `character` |
 | `E_LEX_INVALID_NUMBER` | `lexical` | неверный числовой литерал | `literal` |
-| `E_LEX_UNTERMINATED_STRING` | `lexical` | незакрытая строка | `{}` |
+| `E_LEX_UNTERMINATED_STRING` | `lexical` | незакрытая строка | `prefix` (первые ≤ 24 символа содержимого) |
 | `E_LEX_INVALID_ESCAPE` | `lexical` | неизвестная escape-последовательность | `escape` |
-| `E_PARSE_UNEXPECTED_TOKEN` | `syntax` | неожиданный токен | `{}` |
-| `E_PARSE_UNKNOWN_TYPE` | `unknown_type` | неизвестное имя типа | `type` |
-| `E_PARSE_INVALID_FORM` | `syntax` | неверная форма | `{}`; при превышении вложенности — `depth`, `max_depth` |
-| `E_SEMA_UNKNOWN_NAME` | `unknown_name` | неизвестная переменная или функция | `name`, `namespace` (`variable`/`function`) |
-| `E_SEMA_DUPLICATE_NAME` | `duplicate_name` | повторное объявление | `name`, `namespace` |
+| `E_PARSE_UNEXPECTED_TOKEN` | `syntax` | неожиданный токен | `expected` (тег ожидаемой конструкции: `fn_form`, `fn_keyword`, `fn_name`, `lparen`, `rparen`, `param`, `param_name`, `type`, `name`, `statement`, `form_head`, `expression`, `body_end`), `found_kind` (`lparen`/`rparen`/`ident`/`int`/`float`/`str`/`eof`), `found` (лексема или `eof`) |
+| `E_PARSE_UNKNOWN_TYPE` | `unknown_type` | неизвестное имя типа | `type`, при наличии `did_you_mean` |
+| `E_PARSE_INVALID_FORM` | `syntax` | неверная форма | `depth`, `max_depth` (превышение вложенности) |
+| `E_SEMA_UNKNOWN_NAME` | `unknown_name` | неизвестная переменная или функция | `name`, `namespace` (`variable`/`function`), при наличии `did_you_mean` |
+| `E_SEMA_DUPLICATE_NAME` | `duplicate_name` | повторное объявление | `name`, `namespace`, `first_line`, `first_column` |
 | `E_SEMA_TYPE_MISMATCH` | `type_mismatch` | несовпадение типов | builtin: `operation`, `argument`, `expected`, `actual`; вызов функции: `function`, `parameter`, `argument`, `expected`, `actual`; `let`/`set`/`ret`/условие: `context`, `expected`, `actual` (+ `name`/`function`) |
 | `E_SEMA_ARITY_MISMATCH` | `arity_mismatch` | неверное число аргументов | `operation` или `function`, `expected`, `actual` |
-| `E_SEMA_UNKNOWN_OPERATION` | `unknown_operation` | неизвестная операция | `operation` |
+| `E_SEMA_UNKNOWN_OPERATION` | `unknown_operation` | неизвестная операция | `operation`, при наличии `did_you_mean` |
 | `E_SEMA_UNSUPPORTED_INSTRUCTION` | `unsupported_instruction` | операция не поддерживается Sandy Bridge | `operation`, `feature` (`avx2`/`fma`/`bmi`/`avx512`) |
-| `E_SEMA_INVALID_CONTROL_FLOW` | `invalid_control_flow` | недопустимый поток управления | `{}` |
-| `E_SEMA_INVALID_INLINE` | `invalid_inline` | нарушение правил `inline fn` | `{}` |
-| `E_SEMA_INVALID_DECLARATION` | `invalid_declaration` | недопустимое объявление или ABI | `{}` |
-| `E_SEMA_INVALID_ARGUMENT` | `invalid_argument` | недопустимая форма/константа аргумента | `operation`, `argument`, при необходимости `value`/`expected` |
-| `E_CODEGEN` | `codegen` | ошибка генерации ассемблера | `{}` |
-| `E_TOOL_NOT_FOUND` | `tool_not_found` | не найден `nasm` или `ld` | `tool` (`nasm`/`ld`) |
-| `E_TOOL_FAILED` | `tool_failed` | ошибка запуска или ненулевой код инструмента | `tool`, `exit_code` при ненулевом коде |
+| `E_SEMA_INVALID_CONTROL_FLOW` | `invalid_control_flow` | недопустимый поток управления | `reason` (`unreachable_code`), `after_line`, `after_column` |
+| `E_SEMA_INVALID_INLINE` | `invalid_inline` | нарушение правил `inline fn` | `function`, `reason` (`start_inline`/`reserved_function_name`/`worker_inline`/`while_condition`/`multiple_returns`/`uses_alloc_aligned`/`recursive`) |
+| `E_SEMA_INVALID_DECLARATION` | `invalid_declaration` | недопустимое объявление или ABI | `reason` (`start_params`/`void_variable`/`reserved_variable_name`/`param_void_type`/`too_many_params`/`empty_function_body`/`missing_return`/`empty_if`/`empty_while`/`call_without_name`/`spawn_without_name`/`spawn_bad_worker`), `function`/`name` (субъект), `expected`/`actual`/`limit` где применимо |
+| `E_SEMA_INVALID_ARGUMENT` | `invalid_argument` | недопустимая форма/константа аргумента | `operation`, `argument`, `expected`, при необходимости `value` |
+| `E_CODEGEN` | `codegen` | ошибка генерации ассемблера | `reason` (`scratch_exhausted`/`no_slot`/`string_literal_required`/`unsupported_operation`/`unknown_float_op`/`unknown_vector_op`/`unknown_aes_op`/`spawn_requires_function_name`/`alloc_requires_constants`/`alloc_invalid_constants`/`call_requires_function_name`/`function_not_found`/`too_many_int_args`/`too_many_vec_args`), `operation`/`name` при наличии |
+| `E_TOOL_NOT_FOUND` | `tool_not_found` | не найден `nasm` или `ld` | `tool` (`nasm`/`ld`), `env` (`SANDY_NASM`/`SANDY_LD`) |
+| `E_TOOL_FAILED` | `tool_failed` | ошибка запуска или ненулевой код инструмента | `tool`, `env`, `reason` (`nonzero_exit`/`spawn_failed`), `exit_code` при ненулевом коде |
 
 Отображение `code → kind` зафиксировано: каждый из 23 кодов отображается ровно
 в один из 19 типов; категорий `applied`/`unsafe`/`unsupported`/
@@ -1296,7 +1361,7 @@ ABI и syscall; идентичность пришлось бы хранить р
 
 Поля заметки детерминированы и идут в этом порядке: `function`, `span`,
 `loop_span`, `pass`, `status`, `reason`, `category`. Поля заметки не менялись
-с этапа 43; в схеме отчёта 2 (этап 44) они те же, что и в схеме 1.
+с этапа 43; в схеме отчёта 3 (этап 49) они те же, что и в схеме 1.
 
 * `span` — **точная** позиция операции/выражения внутри цикла: для
   применённого преобразования — первая операция тела (`store.*`/`load.*`/
@@ -1354,7 +1419,7 @@ sandyc [--llm] --dump-capabilities
 | `-S` | только сгенерировать `.asm` |
 | `--check` | чтение → лексер → парсер → sema → выход; оптимизации, `.asm`, `.o`, ELF, `nasm` и `ld` не запускаются |
 | `--diagnostics=text\|json` | формат диагностики; по умолчанию `text` |
-| `--llm` | машинный режим для LLM: то же, что `--diagnostics=json` (схема отчёта 2); совместим с `--check`, `-S`, `-o`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--bounds-check`, `-v` (подавляется), `--dump-spec` (этап 47: печатает тот же манифест), `--context` (этап 48) и `--dump-capabilities` (этап 48); несовместим с `--diagnostics=text` |
+| `--llm` | машинный режим для LLM: то же, что `--diagnostics=json` (схема отчёта 3); совместим с `--check`, `-S`, `-o`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--bounds-check`, `-v` (подавляется), `--dump-spec` (этап 47: печатает тот же манифест), `--context` (этап 48) и `--dump-capabilities` (этап 48); несовместим с `--diagnostics=text` |
 | `--dump-spec` | экспортировать машинный манифест (схема 3) без входного `.sl`; `--llm --dump-spec` — то же самое |
 | `--context` | машинный контекст для LLM (схема 1, §10.2): глобальный без файла или глобальный + локальный по файлу; вывод всегда JSON, артефакты не создаются, `nasm`/`ld` не запускаются; конфликты — §10.2 |
 | `--token-budget N` | бюджет токенов контекста (только с `--context`): целое `256..=200000`, по умолчанию 4000; иначе `E_CLI_USAGE` |
@@ -1385,7 +1450,7 @@ NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без l
 печатает справку в stderr с кодом 2). В JSON-режиме
 (`--diagnostics=json`/`--llm`/`--context`/`--dump-capabilities`) stdout
 содержит только один JSON-объект, stderr пуст, ошибки CLI тоже печатаются
-JSON-объектом схемы 2 с кодом 2.
+JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabilities`) с кодом 2.
 
 ### 10.1. Машинная спецификация, схема 3
 
@@ -1396,7 +1461,7 @@ JSON-объектом схемы 2 с кодом 2.
 `diagnostic_catalog`, `optimization_categories`, `optimization_reasons`,
 `optimization_catalog`, — и затем 7 разделов схемы 3: `grammar`, `semantics`,
 `memory`, `limits`, `vectorization`, `unsupported`, `capabilities`.
-`spec_version` равен 3, `report_schema_version` — 2; версия компилятора
+`spec_version` равен 3, `report_schema_version` — 3; версия компилятора
 совпадает с `CARGO_PKG_VERSION`.
 
 `target` описывает Linux x86-64 Sandy Bridge, разрешённые `x86-64-v2`, `AVX`,
@@ -1462,7 +1527,7 @@ JSON-объектом схемы 2 с кодом 2.
 * `capabilities` — `compile`, `check`, `asm_only`, `dump_spec`, `llm_json`,
   `llm_dump_spec`, `bounds_check`, `auto_vectorization`, `inline` (все `true`),
   `context`, `dump_capabilities` (`true` с этапа 48), `verify`, `explain`,
-  `mcp`, `docs_ai` (`false` до этапов 50–53), `report_schema_version` (2),
+  `mcp`, `docs_ai` (`false` до этапов 50–53), `report_schema_version` (3),
   `model_levels` (`L1`–`L5`) и `generator_levels` (`L1`–`L6`).
 
 Старые 12 ключей, их порядок и поля существовавших объектов сохранены; новые
@@ -1492,8 +1557,11 @@ JSON-объектом схемы 2 с кодом 2.
 изменяется. Порядок полей верхнего уровня фиксирован: `schema_version` (1),
 `kind` (`"context"`), `spec_version` (3), `compiler_version`, `status`
 (`"ok"`/`"error"`), `scope`, `file`, `token_budget`, `estimated_tokens`,
-`truncated`, `truncated_sections`, `context`, `diagnostics` (массив диагностик
-схемы 2, пустой при успехе).
+`truncated`, `truncated_sections`, `context`, `diagnostics` (массив объектов
+диагностики текущей схемы отчёта — в v3 со `suggestions`, — пустой при
+успехе). Схема контекста остаётся `schema_version: 1`: добавление
+`suggestions` во вложенные диагностики аддитивно и описано версией схемы
+отчёта (§9.1).
 
 Объект `context` (порядок полей фиксирован):
 

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::ast::Span;
+use crate::suggestions::{Suggestion, suggestions_for};
 use crate::vectorize::OptimizationNote;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -508,6 +509,10 @@ impl Diagnostic {
     pub fn recommendation(&self) -> String {
         recommendation_for(self.code, &self.details)
     }
+
+    pub fn suggestions(&self) -> Vec<Suggestion> {
+        suggestions_for(self.code, &self.details)
+    }
 }
 
 impl std::fmt::Display for Diagnostic {
@@ -545,6 +550,27 @@ fn render_span(span: Option<Span>) -> String {
     }
 }
 
+fn render_suggestions(suggestions: &[Suggestion]) -> String {
+    suggestions
+        .iter()
+        .map(|suggestion| {
+            let example = match &suggestion.example {
+                Some(example) => format!("\"{}\"", escape_json(example)),
+                None => "null".into(),
+            };
+            format!(
+                "{{\"kind\":\"{}\",\"description\":\"{}\",\"safe\":{},\"certainty\":\"{}\",\"example\":{}}}",
+                suggestion.kind.as_str(),
+                escape_json(&suggestion.description),
+                suggestion.safe,
+                suggestion.certainty,
+                example
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn render_diagnostic(diagnostic: &Diagnostic) -> String {
     let details = diagnostic
         .details
@@ -552,8 +578,9 @@ fn render_diagnostic(diagnostic: &Diagnostic) -> String {
         .map(|(key, value)| format!("\"{}\":\"{}\"", key, escape_json(value)))
         .collect::<Vec<_>>()
         .join(",");
+    let suggestions = render_suggestions(&diagnostic.suggestions());
     format!(
-        "{{\"code\":\"{}\",\"kind\":\"{}\",\"severity\":\"{}\",\"stage\":\"{}\",\"message\":\"{}\",\"span\":{},\"details\":{{{}}},\"recommendation\":\"{}\"}}",
+        "{{\"code\":\"{}\",\"kind\":\"{}\",\"severity\":\"{}\",\"stage\":\"{}\",\"message\":\"{}\",\"span\":{},\"details\":{{{}}},\"recommendation\":\"{}\",\"suggestions\":[{}]}}",
         diagnostic.code.as_str(),
         diagnostic.kind().as_str(),
         diagnostic.severity().as_str(),
@@ -561,11 +588,12 @@ fn render_diagnostic(diagnostic: &Diagnostic) -> String {
         escape_json(&diagnostic.message),
         render_span(diagnostic.span),
         details,
-        escape_json(&diagnostic.recommendation())
+        escape_json(&diagnostic.recommendation()),
+        suggestions
     )
 }
 
-/// Массив диагностик схемы 2 (без внешних `[` `]`): переиспользуется отчётом
+/// Массив диагностик схемы 3 (без внешних `[` `]`): переиспользуется отчётом
 /// сборки и контекстом этапа 48, формат полей не меняется.
 pub fn render_diagnostics(diagnostics: &[Diagnostic]) -> String {
     diagnostics
@@ -599,7 +627,7 @@ pub fn render_report(
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"schema_version\":2,\"status\":\"{}\",\"file\":\"{}\",\"artifact\":{},\"diagnostics\":[{}],\"optimizations\":[{}]}}",
+        "{{\"schema_version\":3,\"status\":\"{}\",\"file\":\"{}\",\"artifact\":{},\"diagnostics\":[{}],\"optimizations\":[{}]}}",
         if diagnostics.is_empty() {
             "ok"
         } else {
@@ -689,7 +717,7 @@ mod tests {
     }
 
     #[test]
-    fn report_v2_field_order_and_recommendation_escaping() {
+    fn report_v3_field_order_and_recommendation_escaping() {
         let diagnostic = super::Diagnostic::new(
             DiagnosticCode::Io,
             super::Stage::Io,
@@ -697,7 +725,11 @@ mod tests {
             "не удалось \"прочитать\" файл",
         );
         let report = render_report("prog\"s.sl", None, &[diagnostic], &[]);
-        let prefix = "{\"schema_version\":2,\"status\":\"error\",\"file\":\"prog\\\"s.sl\",\"artifact\":null,\"diagnostics\":[{\"code\":\"E_IO\",\"kind\":\"io\",\"severity\":\"error\",\"stage\":\"io\",\"message\":\"не удалось \\\"прочитать\\\" файл\",\"span\":null,\"details\":{},\"recommendation\":\"";
+        let prefix = "{\"schema_version\":3,\"status\":\"error\",\"file\":\"prog\\\"s.sl\",\"artifact\":null,\"diagnostics\":[{\"code\":\"E_IO\",\"kind\":\"io\",\"severity\":\"error\",\"stage\":\"io\",\"message\":\"не удалось \\\"прочитать\\\" файл\",\"span\":null,\"details\":{},\"recommendation\":\"";
         assert!(report.starts_with(prefix), "{report}");
+        assert!(
+            report.contains("\"recommendation\":\"Проверьте путь и права доступа к файлу и повторите запуск.\",\"suggestions\":[{\"kind\":\"check_path\""),
+            "{report}"
+        );
     }
 }

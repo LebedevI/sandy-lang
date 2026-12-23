@@ -18,7 +18,7 @@ use crate::sema::{BUILTIN_OPS, BuiltinOp, MAX_INT_PARAMS, MAX_VEC_PARAMS};
 use crate::vectorize::{OptimizationCategory, OptimizationReason};
 
 pub const SPEC_VERSION: u32 = 3;
-pub const REPORT_SCHEMA_VERSION: u32 = 2;
+pub const REPORT_SCHEMA_VERSION: u32 = 3;
 
 /// Дефолты CLI-инструментов модели (используются `slref`/`sldiff` и экспортом).
 pub const DEFAULT_SLDIFF_MAX_STEPS: u64 = 5_000_000;

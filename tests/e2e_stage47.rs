@@ -320,7 +320,7 @@ fn dump_spec_v3_schema_and_determinism() {
         json.get("report_schema_version").number(),
         u64::from(REPORT_SCHEMA_VERSION)
     );
-    assert_eq!(json.get("report_schema_version").number(), 2);
+    assert_eq!(json.get("report_schema_version").number(), 3);
     assert_eq!(json.get("language").string(), "SandyLang");
     assert_eq!(
         json.get("compiler_version").string(),
@@ -333,7 +333,7 @@ fn dump_spec_v3_schema_and_determinism() {
         &first,
         &[
             "\"spec_version\":3",
-            "\"report_schema_version\":2",
+            "\"report_schema_version\":3",
             "\"language\":\"SandyLang\"",
             "\"compiler_version\":",
             "\"target\":",
@@ -709,7 +709,7 @@ fn dump_spec_v3_sections_complete() {
             "capabilities.{key} должен быть false"
         );
     }
-    assert_eq!(capabilities.get("report_schema_version").number(), 2);
+    assert_eq!(capabilities.get("report_schema_version").number(), 3);
     assert_eq!(capabilities.get("model_levels").strings().len(), 5);
     assert_eq!(capabilities.get("generator_levels").strings().len(), 6);
 }

@@ -795,7 +795,7 @@ fn context_token_budget_truncation() {
         );
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert_eq!(
-            stdout.matches("\"schema_version\":2").count(),
+            stdout.matches("\"schema_version\":3").count(),
             1,
             "{args:?}: {stdout}"
         );
@@ -956,7 +956,7 @@ fn dump_capabilities_matches_spec() {
             "\"dump_spec\":true",
             "\"llm_json\":true",
             "\"llm_dump_spec\":true",
-            "\"report_schema_version\":2",
+            "\"report_schema_version\":3",
             "\"context\":true",
             "\"verify\":false",
             "\"explain\":false",
@@ -1014,7 +1014,7 @@ fn context_cli_conflicts_and_help() {
         );
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert_eq!(
-            stdout.matches("\"schema_version\":2").count(),
+            stdout.matches("\"schema_version\":3").count(),
             1,
             "{args:?}: {stdout}"
         );
@@ -1097,9 +1097,10 @@ fn stage48_docs_and_registry_closed() {
     assert!(row.contains("Завершён"), "строка этапа 48: {row}");
 
     let roadmap = read("docs/plans/ROADMAP-AI.md");
+    // После закрытия этапа 49 первым следующим стал этап 50.
     assert!(
-        roadmap.contains("Первый следующий этап: **49**"),
-        "ROADMAP-AI: не указан следующий этап 49"
+        roadmap.contains("Первый следующий этап: **50**"),
+        "ROADMAP-AI: не указан следующий этап 50"
     );
     let start = roadmap
         .find("### Этап 48.")

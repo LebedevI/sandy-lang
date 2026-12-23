@@ -93,7 +93,7 @@ cargo build --release
 ./target/release/sandyc prog.sl -o out             # другой путь ELF
 ./target/release/sandyc prog.sl -S                 # только .asm рядом с исходником (.o/ELF не создаются)
 ./target/release/sandyc prog.sl --check            # только лексер/парсер/sema, без артефактов и оптимизаций
-./target/release/sandyc prog.sl --llm --check      # то же, JSON-отчёт схемы 2
+./target/release/sandyc prog.sl --llm --check      # то же, JSON-отчёт схемы 3
 ./target/release/sandyc prog.sl --llm              # полная сборка, JSON-отчёт с artifact
 ./target/release/sandyc prog.sl --diagnostics=json # то же без флага --llm
 ./target/release/sandyc --dump-spec                # машинный манифест, схема 3
@@ -215,7 +215,7 @@ cargo build --release
 ## 5. Как интерпретировать ошибки
 
 - Для агента — только машинный режим: `--llm` или `--diagnostics=json`. Он
-  печатает в stdout ровно один JSON-объект схемы 2 (`schema_version: 2`),
+  печатает в stdout ровно один JSON-объект схемы 3 (`schema_version: 3`),
   stderr пуст; ошибки CLI тоже приходят JSON-объектом (`file: ""`, код 2).
   Поля верхнего уровня в фиксированном порядке: `schema_version`, `status`
   (`ok`/`error`), `file`, `artifact` (путь к `.asm`/ELF или `null`),
@@ -223,13 +223,26 @@ cargo build --release
 - Каждая диагностика: `code` (стабильный `E_*`), `kind` (19 семантических
   типов), `severity` (`error`), `stage` (`cli`, `io`, `lex`, `parse`, `sema`,
   `codegen`, `assemble`, `link`), `message`, `span` (`{line, column}` 1-based
-  или `null`), `details` (строковые значения, ключи отсортированы),
-  `recommendation` (детерминированная подсказка из `code`+`details`).
+  или `null`), `details` (строковые значения, ключи отсортированы; в v3
+  непустые у всех 23 кодов), `recommendation` (детерминированная подсказка
+  из `code`+`details`), `suggestions` (1–3 структурированных предложения:
+  `kind`/`description`/`safe`/`certainty`/`example`, 21 вид, только
+  рекомендательные — исходник не меняется, `--fix` нет).
   **Текст `message` не парсить** — используй `code`, `kind`, `details`,
-  `recommendation`; полный каталог кодов, `kind`, минимальный набор `details`
-  и все возможные стадии `stages` — `SPEC.md` §9.2 и `--dump-spec` →
-  `diagnostic_catalog` (23 кода). Машинные правила языка/лимиты/память —
-  разделы `grammar`/`semantics`/`memory`/`limits` манифеста схемы 3.
+  `recommendation`, `suggestions`; полный каталог кодов, `kind`, `details`,
+  отображение `code → kind`/`suggestions` и все возможные стадии `stages` —
+  `SPEC.md` §9.1–§9.2 и `--dump-spec` → `diagnostic_catalog` (23 кода).
+  Машинные правила языка/лимиты/память — разделы
+  `grammar`/`semantics`/`memory`/`limits` манифеста схемы 3.
+- Полезные ключи `details`: `did_you_mean` (единственный ближайший кандидат
+  по Левенштейну ≤ 2 — для неизвестных типов/имён/операций), `reason`
+  (причина в `E_SEMA_INVALID_INLINE`/`E_SEMA_INVALID_DECLARATION`/`E_CODEGEN`/
+  `E_TOOL_FAILED`), `after_line`/`after_column` (недостижимый код),
+  `first_line`/`first_column` (дубликат имени), `expected`/`found_kind`/
+  `found` (синтаксис), `flag`/`conflicts_with` (CLI-конфликт),
+  `option`/`argument`/`value` (CLI), `operation`/`path` (IO), `env` (TOOL).
+  `suggestions[].safe=true` означает лишь допустимость правки без изменения
+  семантики (в v3 — только снятие `inline`), а не автоматическое применение.
 - Типовые группы: `E_CLI_USAGE`/`E_CLI_CONFLICT` (код возврата 2, проверь
   флаги), `E_IO` (файл/права), `E_LEX_*` (лексика), `E_PARSE_*` (синтаксис,
   `E_PARSE_UNKNOWN_TYPE`), `E_SEMA_*` (`unknown_name` — имя не объявлено или

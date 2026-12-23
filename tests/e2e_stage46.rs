@@ -43,7 +43,7 @@ fn dump_spec_baseline_is_schema_3_and_complete() {
     assert!(out.stderr.is_empty(), "stderr должен быть пуст");
     let spec = String::from_utf8(out.stdout).expect("--dump-spec не UTF-8");
 
-    assert!(spec.starts_with("{\"spec_version\":3,\"report_schema_version\":2,"));
+    assert!(spec.starts_with("{\"spec_version\":3,\"report_schema_version\":3,"));
     assert!(spec.contains("\"language\":\"SandyLang\""));
     assert!(spec.contains("\"compiler_version\":\""));
     for key in [
@@ -102,7 +102,7 @@ fn ai_cli_gaps_probed_on_live_binary() {
         assert_eq!(out.status.code(), Some(2), "флаг {flag}");
         assert!(out.stderr.is_empty(), "флаг {flag}: stderr не пуст");
         let stdout = String::from_utf8(out.stdout).unwrap();
-        assert_eq!(count(&stdout, "\"schema_version\":2"), 1, "флаг {flag}");
+        assert_eq!(count(&stdout, "\"schema_version\":3"), 1, "флаг {flag}");
         assert!(
             stdout.contains("\"code\":\"E_CLI_USAGE\""),
             "флаг {flag}: {stdout}"

@@ -14,7 +14,7 @@
 - version: 3.0.0
 - target: linux/x86_64 (sandybridge; features: x86-64-v2, AVX, SSE4.2, AES-NI, PCLMULQDQ, POPCNT; forbidden: AVX2, FMA, BMI1, BMI2, AVX-512, VAES)
 - spec_version: 3
-- report_schema_version: 2
+- report_schema_version: 3
 - types: 11
 - operations: 171
 - diagnostic_codes: 23
@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 384 (integration: 379, unit: 5)
-- test_files: 54
+- tests: 394 (integration: 386, unit: 8)
+- test_files: 55
 - examples: 6
 - projects: 14
 - benchmarks: 7
-- src_files: 19
-- src_loc: 18738
+- src_files: 20
+- src_loc: 20012
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -51,13 +51,26 @@
 * Многопоточность: `thread.spawn` (clone), атомарные операции `atomic.*`
   (выравнивание проверяется всегда), futex (wait/wake), `sys.exit` как
   `exit_group`.
-* Машинный интерфейс для LLM: `--llm` = `--diagnostics=json`, JSON-отчёт схемы 2
-  (`schema_version` 2, диагностика с `code`/`kind`/`severity`/`stage`/`message`/
-  `span`/`details`/`recommendation`), манифест `--dump-spec` схемы 3
-  (`spec_version` 3, `report_schema_version` 2): 12 ключей схемы 2 + `grammar`,
-  `semantics`, `memory`, `limits`, `vectorization`, `unsupported`,
-  `capabilities`; `operations[].category`, `diagnostic_catalog[].stages`;
-  `--llm --dump-spec` разрешён; `-h`/`--help` всегда в stdout с кодом 0.
+* Машинный интерфейс для LLM: `--llm` = `--diagnostics=json`, JSON-отчёт схемы 3
+  (`schema_version` 3: диагностика с `code`/`kind`/`severity`/`stage`/`message`/
+  `span`/`details`/`recommendation`/`suggestions` — `suggestions` с полями
+  `kind`/`description`/`safe`/`certainty`/`example`, 21 вид, 1–3 элемента,
+  вычисляются только из `code`+`details`; у всех 23 кодов непустые `details`),
+  манифест `--dump-spec` схемы 3 (`spec_version` 3, `report_schema_version` 3):
+  12 ключей схемы 2 + `grammar`, `semantics`, `memory`, `limits`,
+  `vectorization`, `unsupported`, `capabilities`; `operations[].category`,
+  `diagnostic_catalog[].stages`; `--llm --dump-spec` разрешён; `-h`/`--help`
+  всегда в stdout с кодом 0.
+* Структурированные диагностики и исправления (этап 49,
+  [`src/suggestions.rs`](src/suggestions.rs)): `suggestions` — только
+  рекомендательные (исходник не изменяется, флага `--fix` нет); `safe=true`
+  лишь для снятия `inline` (`fix_inline_function`), `certainty` —
+  `certain`/`speculative`; `did_you_mean` (Левенштейн ≤ 2, единственный
+  ближайший), `reason`-теги, `after_line`/`after_column`,
+  `first_line`/`first_column`, `found`/`found_kind`/`expected`, `env`;
+  каскады устранены (ошибки типизации не считают поток завершённым,
+  `void`/зарезервированные объявления без вторичных ошибок, одна
+  синтаксическая диагностика на битую форму).
 * Контекстная помощь для LLM (этап 48, [`src/context.rs`](src/context.rs)):
   `--llm --context [<файл.sl>] [--token-budget N]` — глобальный и локальный
   контекст схемы 1 (12 разделов `context`: `target`, `limits`, `grammar`,
@@ -122,8 +135,10 @@
   (`parser::MAX_NESTING`, превышение — `E_PARSE_INVALID_FORM` с
   `details.depth`/`max_depth`); машинная грамматика, правила sema, модель
   памяти и лимиты экспортируются в `--dump-spec` схемы 3 (этап 47), контекст и
-  `capabilities` — схемами 1 (этап 48); JSON Schema-артефакты и их валидатор —
-  этапы 49/53 — пробелы `A46-01…A46-12` в
+  `capabilities` — схемами 1 (этап 48), схема отчёта 3 — `suggestions` и
+  полные `details` (этап 49); предложения исправлений носят рекомендательный
+  характер (автоприменения нет, `safe` не гарантирует корректность);
+  JSON Schema-артефакты и их валидатор — этап 53 — пробелы `A46-01…A46-12` в
   [`docs/audit-stage-46.md`](docs/audit-stage-46.md).
 
 ## Технический долг
@@ -133,7 +148,7 @@
 | `A36-07` — явная модель эффектов инструкций и владения регистрами | Открыт, отложен | Точечные исправления этапов 37–38 достаточны; архитектурная переработка не оправдана текущими дефектами |
 | `A36-09` — сверка `SPEC.md` с кодом | Закрыт в этапе 45 | Сверены §7.1–7.2, §8.1, §9, §10, §11; расхождений с кодом и тестами не найдено, статус — `docs/audit-stage-36.md` §10 |
 | `b3_collatz` (O5, peeling) | Отрицательный результат | Алгоритм-специфично (peeling Collatz), в кодоген не принято |
-| `--explain-vectorization` | Отложен | Отдельный флаг не добавлялся: причины отказа уже в `optimizations` JSON-отчёта схемы 2 |
+| `--explain-vectorization` | Отложен | Отдельный флаг не добавлялся: причины отказа уже в `optimizations` JSON-отчёта схемы 3 |
 | MCP-сервер | Отложен | Только после стабилизации CLI/JSON и отдельного обоснования |
 | `tests/e2e_stage25.rs::self_bench_speeds_up` | Порог >35 GFLOPS | На целевом Sandy Bridge 53–56 GFLOPS, на шумном раннере возможен впритык; порог не снижается без падения |
 | `bench/vs_c` и расширенный `sldiff` вне CI | Осознанно | Нет гарантированного `perf stat` на GitHub-раннере; запускаются локально |
@@ -185,12 +200,11 @@ run 51084170120 (тег `v3.0.0`), run 51065416057 (`3a7c344`, этап 44).
 
 ## Ближайшие приоритеты
 
-1. Этапы 49–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
+1. Этапы 50–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
    (реестр пробелов `A46-01…A46-12` — в
-   [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): следующий — этап 49
-   (структурированные `suggestions` и `report_schema_version` 3), затем
-   верификация и безопасность (50), объяснимость (51), MCP (52), `docs/ai/*`
-   и итоговая приёмка (53).
+   [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): следующий — этап 50
+   (верификация программ и безопасность недоверенного ввода), затем
+   объяснимость (51), MCP (52), `docs/ai/*` и итоговая приёмка (53).
 2. `A36-07` — явная модель эффектов инструкций только при появлении
    подтверждённого класса ошибок, который точечные исправления не закрывают.
 3. Новые виды автовекторизации (целочисленные циклы, float→int) — только

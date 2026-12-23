@@ -1,6 +1,6 @@
 # Этап 49. Расширенные диагностики и структурированные исправления
 
-Статус: **запланирован 23.12.2026**. Основание:
+Статус: **завершён 23.12.2026**. Основание:
 [`ROADMAP-AI.md`](ROADMAP-AI.md), этап 49; [`ARCH.md`](../../ARCH.md) §7;
 аудит этапа 46 — [`audit-stage-46.md`](../audit-stage-46.md) (пробел `A46-05`,
 частично `A46-10`); политика схем — §7 отчёта; этап 44 (схема отчёта v2),
@@ -198,7 +198,7 @@
 | `E_LEX_INVALID_NUMBER` | `literal` | — | `src/lexer.rs` |
 | `E_LEX_UNTERMINATED_STRING` | `{}` | `prefix` (первые ≤ 24 символа содержимого литерала, UTF-8-безопасно) | `src/lexer.rs` |
 | `E_LEX_INVALID_ESCAPE` | `escape` | — | `src/lexer.rs` |
-| `E_PARSE_UNEXPECTED_TOKEN` | `{}` | `expected` (тег ожидаемой конструкции: `fn_form`, `fn_keyword`, `fn_name`, `lparen`, `rparen`, `param`, `param_name`, `type`, `statement`, `body_end`, `form_head`), `found_kind` (`lparen`/`rparen`/`ident`/`int`/`float`/`str`/`eof`), `found` (лексема или `eof`) | `src/parser.rs` (хелпер `unexpected`) |
+| `E_PARSE_UNEXPECTED_TOKEN` | `{}` | `expected` (тег ожидаемой конструкции: `fn_form`, `fn_keyword`, `fn_name`, `lparen`, `rparen`, `param`, `param_name`, `type`, `name`, `statement`, `form_head`, `expression`, `body_end`), `found_kind` (`lparen`/`rparen`/`ident`/`int`/`float`/`str`/`eof`), `found` (лексема или `eof`) | `src/parser.rs` (хелпер `unexpected`) |
 | `E_PARSE_UNKNOWN_TYPE` | `type` | `did_you_mean` (если есть единственный кандидат из 10 типов по расстоянию ≤ 2) | `src/parser.rs::expect_type` |
 | `E_PARSE_INVALID_FORM` | `depth`, `max_depth` | — | `src/parser.rs::too_deep` |
 | `E_SEMA_UNKNOWN_NAME` | `name`, `namespace` | `did_you_mean` (для `variable` — видимые в области имена, для `function` — имена функций; единственный кандидат с расстоянием ≤ 2; ничьи/отсутствие — ключа нет) | `src/sema.rs::lookup`, `user_call_ty` |
@@ -436,4 +436,48 @@
 
 ## Результат этапа
 
-Заполняется по факту завершения (сухие цифры — в `docs/results.md`).
+- Схема отчёта **3** (`report_schema_version: 3`, `REPORT_SCHEMA_VERSION`
+  в `src/spec.rs`): в диагностику в конец добавлен `suggestions` (1–3 элемента,
+  поля `kind`, `description`, `safe`, `certainty`, `example`), верхний уровень
+  и старые поля/порядок не менялись. Новый `src/suggestions.rs` (21 вид
+  `SuggestionKind`, `suggestions_for(code, details)`, `nearest`/
+  `nearest_operation`/`conversion_op` из `BUILTIN_OPS`/`Ty`), рендер в
+  `src/diagnostic.rs`; описание (`description`) и пример (`example`) не читают
+  `message`/`span`, исходник не изменяется, флага `--fix` нет.
+- Полные `details` для всех 23 кодов: `reason`-теги CLI/SEMA/CODEGEN/TOOL,
+  `option`/`argument`/`value`, `flag`/`conflicts_with`, `operation`/`path`,
+  `prefix` (строка), `expected`/`found_kind`/`found` (парсер), `did_you_mean`
+  (типы, имена, операции; Левенштейн ≤ 2, единственный ближайший),
+  `first_line`/`first_column`, `after_line`/`after_column`, `function`/
+  `name`/`limit`/`expected`/`actual`, `env`; значения — строки.
+- Каскады устранены: `Stmt::Expr` считает расхождением только `sys.exit` (а не
+  любой `Ty::Never` от ошибки типизации); `void`/зарезервированные
+  объявления не порождают вторичных несовпадений типов; парсер после ошибки
+  пропускает остаток формы по балансу скобок (одна диагностика на форму).
+  Независимые ошибки сохранены, `(sys.exit 1.5) (ret)` по-прежнему даёт 2
+  диагностики.
+- `--dump-spec`: `spec_version` 3, `report_schema_version` 3 в корне и в
+  `capabilities`, структура/порядок 12 + 7 ключей и каталоги (171/23/23) не
+  менялись; 37 145 Б, sha256
+  `f1a68f04dd5f00ddb4459ad72e723b7416b8bf0b3108bc303ae706d57aa9d06f`
+  (A/B со старым бинарником `0c387ee`: ровно две побайтовые замены `2`→`3` в
+  `report_schema_version`, размер тот же). `--context` остаётся схемой 1, его
+  `diagnostics` — объекты схемы 3.
+- `tests/e2e_stage49.rs` (7 тестов: форма v3 и детерминизм, все 23 кода и
+  21 вид `kind`, полнота `details` живыми пробами, семантика/детерминизм
+  `suggestions`, каскады, обратная совместимость/отсутствие `--fix`,
+  закрытие этапа) + явные обновления `e2e_stage35/43_diag/44/45/46/47/48`
+  под схему 3 без ослабления проверок. Всего **394 теста, 61 suite**
+  (386 интеграционных + 8 unit, 55 файлов тестов), `STATUS.md` facts
+  перегенерированы (`report_schema_version: 3`, `test_files` 55,
+  `src_files` 20, `src_loc` 20 012).
+- Проверки: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 394 passed, 0 failed, 61 suite;
+  `env -u DISPLAY ./scripts/ci.sh` — `CI OK` (40/40 сборок, ELF/ISA 0,
+  детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`); sha256
+  27 `.asm` — `96772997…` (кодоген, ABI, автовекторизация не менялись).
+- Документы: `SPEC.md` (§9, §9.1, §9.2, §9.3, §10, §10.1, §10.2), `STATUS.md`,
+  `README.md`, `AGENTS.md`, `docs/ci.md`, `docs/results.md`,
+  `docs/audit-stage-46.md` (§5.1/§10: `A46-05` закрыт; `A46-10` — частично),
+  `ROADMAP-AI.md` (этап 49 закрыт, следующий — 50), `docs/plans/README.md`,
+  `docs/plans/stage-49.md`.

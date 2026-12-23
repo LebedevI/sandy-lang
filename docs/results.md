@@ -1188,3 +1188,77 @@
   `docs/plans/stage-48.md` (итог).
 * **GitHub Actions**: прогон этапа 48 — run 51347812355 (`63446b9`) — success
   (обязательные проверки, `CI OK`).
+
+## Этап 49 — расширенные диагностики и структурированные исправления — 23.12.2026
+
+* **Схема отчёта 3**: `report_schema_version` 2 → 3 (корень `--dump-spec` и
+  `capabilities.report_schema_version`), `schema_version: 3` во всех отчётах
+  `--llm`/`--diagnostics=json` (включая ошибки CLI с кодом 2); верхний
+  уровень и старые поля диагностики/их порядок не менялись; в конец
+  диагностики добавлен `suggestions` — `code`, `kind`, `severity`, `stage`,
+  `message`, `span`, `details`, `recommendation`, `suggestions`.
+* **`suggestions`** (новый `src/suggestions.rs`, 772 строки): 21 вид
+  `SuggestionKind`; объект предложения — `kind`, `description` (≤ 300 байт),
+  `safe`, `certainty` (`certain`/`speculative`), `example` (строка ≤ 120 байт
+  или `null`); `suggestions_for(code, details)` — чистая функция, `message` и
+  `span` не читает; 1–3 предложения на диагностику, непусто для всех 23
+  кодов; `safe=true` только у `fix_inline_function` для `start_inline`/
+  `worker_inline`/`multiple_returns`/`uses_alloc_aligned`/`recursive` (снятие
+  `inline`), остальные `false`; `fix_type_mismatch` даёт пример
+  `(<conv> x)` по операции конверсии из `BUILTIN_OPS` (`f64.to_i64` для
+  `f64`→`i64`, для пары без конверсии — `null`); `rename_name`/
+  `use_known_operation`/`use_known_type` — `details.did_you_mean` или `null`;
+  `declare_name` без `_start` — `(fn _start () void (sys.exit 0))`
+  (компилируется, проверено `--llm --check` — код 0). Исходник не изменяется,
+  флага `--fix` нет.
+* **Полные `details` у всех 23 кодов** (было 9 с `{}`): CLI — `reason`
+  (`unknown_option`/`missing_value`/`invalid_value`/`missing_input`/
+  `extra_argument`/`missing_context`), `option`/`argument`/`value`; конфликты —
+  `flag`/`conflicts_with`; IO — `operation`/`path`; строка — `prefix`;
+  парсер — `expected` (13 тегов), `found_kind`, `found`; неизвестные
+  типы/имена/операции — `did_you_mean` (Левенштейн по символам ≤ 2,
+  единственный ближайший; ничья/нет → ключа нет); дубликаты —
+  `first_line`/`first_column`; недостижимый код — `reason`/`after_line`/
+  `after_column`; `E_SEMA_INVALID_INLINE` — `function` + `reason` (7
+  значений); `E_SEMA_INVALID_DECLARATION` — `reason` (12 значений) + `function`/
+  `name`/`expected`/`actual`/`limit`; `E_CODEGEN` — `reason` (14 значений) +
+  `operation`/`name`; `E_TOOL_*` — `env` и `reason` (`nonzero_exit`/
+  `spawn_failed`).
+* **Каскады**: sema — `Stmt::Expr` считает завершением потока только
+  `sys.exit` (не любой `Ty::Never` от ошибки типизации); `void`/`!`-переменные
+  и параметры, зарезервированные имена не дают вторичных несовпадений типов;
+  parser — после ошибки пропуск остатка формы по балансу скобок (одна
+  диагностика на битую форму). Живые пробы: `unknown.op`/`call missing` в
+  позиции оператора — 1 диагностика (было 2); `(let (x void) 1)` — 1 (было
+  2); битый `inline fn` в теле — 1 (было 3); `badtype` в сигнатуре — 1 (было
+  2); две независимые ошибки в разных операторах — 2; две битые формы
+  верхнего уровня — 2; `(sys.exit 1.5) (ret)` — 2 (сохранено осознанно).
+* **Манифест**: структура/порядок 12 + 7 ключей, `spec_version` 3, каталоги
+  (171/23/23) сохранены; 37 145 Б, sha256
+  `f1a68f04dd5f00ddb4459ad72e723b7416b8bf0b3108bc303ae706d57aa9d06f`;
+  A/B со старым бинарником `0c387ee`: ровно 2 побайтовые замены `2`→`3`
+  (позиции 42 и 32 034), размер тот же. `--context`/`--dump-capabilities`
+  остаются схемой 1 (вложенные `diagnostics` — объекты схемы 3).
+* **Тесты**: новый `tests/e2e_stage49.rs` — 7 тестов (форма v3 и детерминизм;
+  все 23 кода / 21 вид `kind` / `safe`/`certainty`/`example`; полнота
+  `details` живыми пробами; семантика и детерминизм `suggestions`;
+  устранение каскадов; обратная совместимость, отсутствие `--fix`,
+  неизменность исходника; закрытие этапа в реестрах); обновлены
+  `e2e_stage35` (2 теста), `e2e_stage43_diag` (1), `e2e_stage44` (4),
+  `e2e_stage45` (счётчики через `status.py --write`), `e2e_stage46` (2),
+  `e2e_stage47` (2), `e2e_stage48` (3) под схему 3 без ослабления проверок;
+  unit-тесты `suggestions.rs` (+3). Всего **394 теста, 61 suite**
+  (386 интеграционных + 8 unit, 55 файлов тестов); `STATUS.md` facts:
+  `report_schema_version: 3`, `test_files` 55, `src_files` 20,
+  `src_loc` 20 012.
+* **Проверки**: `cargo fmt --check`; `cargo build --release`;
+  `env -u DISPLAY cargo test` — 394 passed, 0 failed, 61 suite;
+  `env -u DISPLAY ./scripts/ci.sh` — `CI OK` (40/40 сборок, `check-elf.py`
+  40/0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`);
+  sha256 27 `.asm` — `96772997…` (кодоген, ABI, автовекторизация и
+  `optimizations` не менялись).
+* **Документы**: `SPEC.md` (§9, §9.1, §9.2, §9.3, §10, §10.1, §10.2),
+  `STATUS.md`, `README.md`, `AGENTS.md`, `docs/ci.md`, `docs/README.md`,
+  `docs/audit-stage-46.md` (§5.1/§10: A46-05 закрыт, A46-10 частично),
+  `docs/plans/ROADMAP-AI.md` (этап 49 закрыт, следующий — 50),
+  `docs/plans/README.md`, `docs/plans/stage-49.md` (итог).

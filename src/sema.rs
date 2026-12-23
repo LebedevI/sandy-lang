@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Expr, FnDef, Program, Span, Stmt, Ty};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Stage};
+use crate::suggestions::{nearest, nearest_operation};
 
 pub type SemaError = Diagnostic;
 
@@ -788,9 +789,9 @@ fn hint_unsupported(op: &str) -> Option<(&'static str, &'static str)> {
 pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
     let mut errs = Vec::new();
 
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut seen: BTreeMap<&str, Span> = BTreeMap::new();
     for f in &prog.fns {
-        if !seen.insert(f.name.as_str()) {
+        if let Some(first) = seen.get(f.name.as_str()).copied() {
             errs.push(
                 sema_error(
                     DiagnosticCode::SemaDuplicateName,
@@ -798,11 +799,15 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
                     f.span,
                 )
                 .with_detail("name", f.name.as_str())
-                .with_detail("namespace", "function"),
+                .with_detail("namespace", "function")
+                .with_detail("first_line", first.line.to_string())
+                .with_detail("first_column", first.col.to_string()),
             );
+        } else {
+            seen.insert(f.name.as_str(), f.span);
         }
     }
-    if !seen.contains("_start") {
+    if !seen.contains_key("_start") {
         errs.push(
             sema_error(
                 DiagnosticCode::SemaUnknownName,
@@ -816,20 +821,28 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
 
     for f in &prog.fns {
         if f.inline && f.name == "_start" {
-            errs.push(sema_error(
-                DiagnosticCode::SemaInvalidInline,
-                "`_start` нельзя объявить как `inline fn`: точка входа вызывается ядром, а не из кода",
-                f.span,
-            ));
+            errs.push(
+                sema_error(
+                    DiagnosticCode::SemaInvalidInline,
+                    "`_start` нельзя объявить как `inline fn`: точка входа вызывается ядром, а не из кода",
+                    f.span,
+                )
+                .with_detail("function", "_start")
+                .with_detail("reason", "start_inline"),
+            );
         }
         if f.name == "_start" {
             if !f.params.is_empty() {
-                errs.push(sema_error(
-                    DiagnosticCode::SemaInvalidDeclaration,
-                    "`_start` не может иметь параметров: ядро передаёт argc/argv в стеке \
+                errs.push(
+                    sema_error(
+                        DiagnosticCode::SemaInvalidDeclaration,
+                        "`_start` не может иметь параметров: ядро передаёт argc/argv в стеке \
                           и никаких регистров не заполняет",
-                    f.span,
-                ));
+                        f.span,
+                    )
+                    .with_detail("function", "_start")
+                    .with_detail("reason", "start_params"),
+                );
             }
             if f.ret != Ty::Void {
                 errs.push(
@@ -850,11 +863,15 @@ pub fn check(prog: &Program) -> Result<(), Vec<SemaError>> {
             }
         }
         if f.name.starts_with("__inl_") {
-            errs.push(sema_error(
-                DiagnosticCode::SemaInvalidInline,
-                "имена, начинающиеся с `__inl_`, зарезервированы за встраиванием функций",
-                f.span,
-            ));
+            errs.push(
+                sema_error(
+                    DiagnosticCode::SemaInvalidInline,
+                    "имена, начинающиеся с `__inl_`, зарезервированы за встраиванием функций",
+                    f.span,
+                )
+                .with_detail("function", f.name.as_str())
+                .with_detail("reason", "reserved_function_name"),
+            );
         }
     }
 
@@ -876,20 +893,13 @@ struct FnCtx<'a> {
     /// Стек областей видимости: параметры + каждый блок.
     scopes: Vec<BTreeMap<String, Ty>>,
     /// Все имена в функции: затенение запрещено, чтобы слоты в кадре
-    /// однозначно соответствовали именам.
-    names: BTreeSet<String>,
+    /// однозначно соответствовали именам. Значение — span объявления
+    /// (для `first_line`/`first_column` в диагностике дубликата).
+    names: BTreeMap<String, Span>,
     errs: Vec<SemaError>,
 }
 
 impl<'a> FnCtx<'a> {
-    fn error(&mut self, msg: impl Into<String>, span: Span) {
-        self.error_code(DiagnosticCode::SemaInvalidDeclaration, msg, span);
-    }
-
-    fn error_code(&mut self, code: DiagnosticCode, msg: impl Into<String>, span: Span) {
-        self.errs.push(sema_error(code, msg, span));
-    }
-
     fn error_with_details(
         &mut self,
         code: DiagnosticCode,
@@ -910,29 +920,49 @@ impl<'a> FnCtx<'a> {
                 return Some(*t);
             }
         }
+        let mut details = vec![
+            ("name", name.to_string()),
+            ("namespace", "variable".to_string()),
+        ];
+        let visible: Vec<String> = self
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.keys().cloned())
+            .collect();
+        let refs: Vec<&str> = visible.iter().map(String::as_str).collect();
+        if let Some(candidate) = nearest(&refs, name) {
+            details.push(("did_you_mean", candidate.to_string()));
+        }
         self.error_with_details(
             DiagnosticCode::SemaUnknownName,
             format!("переменная `{name}` не объявлена"),
             span,
-            &[
-                ("name", name.to_string()),
-                ("namespace", "variable".to_string()),
-            ],
+            &details,
         );
         None
     }
 
     fn declare(&mut self, name: &str, ty: Ty, span: Span) {
         if name.starts_with("__inl_") || name.starts_with("__vec_") {
-            self.error(
+            self.error_with_details(
+                DiagnosticCode::SemaInvalidDeclaration,
                 format!(
                     "имя `{name}` зарезервировано: префиксы `__inl_` и `__vec_` используются компилятором"
                 ),
                 span,
+                &[
+                    ("reason", "reserved_variable_name".to_string()),
+                    ("name", name.to_string()),
+                ],
             );
+            // Не даём имени порождать вторичные диагностики при использовании.
+            self.names.insert(name.to_string(), span);
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.insert(name.to_string(), Ty::Never);
+            }
             return;
         }
-        if !self.names.insert(name.to_string()) {
+        if let Some(first) = self.names.get(name).copied() {
             self.error_with_details(
                 DiagnosticCode::SemaDuplicateName,
                 format!("переменная `{name}` уже объявлена в этой функции"),
@@ -940,10 +970,13 @@ impl<'a> FnCtx<'a> {
                 &[
                     ("name", name.to_string()),
                     ("namespace", "variable".to_string()),
+                    ("first_line", first.line.to_string()),
+                    ("first_column", first.col.to_string()),
                 ],
             );
             return;
         }
+        self.names.insert(name.to_string(), span);
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_string(), ty);
         }
@@ -981,10 +1014,13 @@ impl<'a> FnCtx<'a> {
                         ("feature", feature.to_string()),
                     ],
                 ),
-                None => (
-                    DiagnosticCode::SemaUnknownOperation,
-                    vec![("operation", op.to_string())],
-                ),
+                None => {
+                    let mut details = vec![("operation", op.to_string())];
+                    if let Some(candidate) = nearest_operation(op) {
+                        details.push(("did_you_mean", candidate));
+                    }
+                    (DiagnosticCode::SemaUnknownOperation, details)
+                }
             };
             self.error_with_details(code, msg, span, &details);
             return Ty::Never;
@@ -1124,25 +1160,37 @@ impl<'a> FnCtx<'a> {
 
     fn user_call_ty(&mut self, args: &[Expr], span: Span) -> Ty {
         let Some(first) = args.first() else {
-            self.error("`call` требует имя функции первым аргументом", span);
+            self.error_with_details(
+                DiagnosticCode::SemaInvalidDeclaration,
+                "`call` требует имя функции первым аргументом",
+                span,
+                &[("reason", "call_without_name".to_string())],
+            );
             return Ty::Never;
         };
         let Expr::Ident { name, span: nspan } = first else {
-            self.error(
+            self.error_with_details(
+                DiagnosticCode::SemaInvalidDeclaration,
                 "первый аргумент `call` должен быть именем функции",
                 first.span(),
+                &[("reason", "call_without_name".to_string())],
             );
             return Ty::Never;
         };
         let Some(callee) = self.fns.get(name.as_str()) else {
+            let mut details = vec![
+                ("name", name.to_string()),
+                ("namespace", "function".to_string()),
+            ];
+            let names: Vec<&str> = self.fns.keys().copied().collect();
+            if let Some(candidate) = nearest(&names, name) {
+                details.push(("did_you_mean", candidate.to_string()));
+            }
             self.error_with_details(
                 DiagnosticCode::SemaUnknownName,
                 format!("функция `{name}` не найдена"),
                 *nspan,
-                &[
-                    ("name", name.to_string()),
-                    ("namespace", "function".to_string()),
-                ],
+                &details,
             );
             return Ty::Never;
         };
@@ -1202,32 +1250,49 @@ impl<'a> FnCtx<'a> {
     /// `(fn имя ((arg ptr)) void ...)`.
     fn spawn_ty(&mut self, args: &[Expr], span: Span) -> Ty {
         let Some(first) = args.first() else {
-            self.error("`thread.spawn` требует имя функции-воркера", span);
+            self.error_with_details(
+                DiagnosticCode::SemaInvalidDeclaration,
+                "`thread.spawn` требует имя функции-воркера",
+                span,
+                &[("reason", "spawn_without_name".to_string())],
+            );
             return Ty::Never;
         };
         let Expr::Ident { name, span: nspan } = first else {
-            self.error(
+            self.error_with_details(
+                DiagnosticCode::SemaInvalidDeclaration,
                 "первый аргумент `thread.spawn` должен быть именем функции",
                 first.span(),
+                &[("reason", "spawn_without_name".to_string())],
             );
             return Ty::Never;
         };
         let Some(callee) = self.fns.get(name.as_str()) else {
+            let mut details = vec![
+                ("name", name.to_string()),
+                ("namespace", "function".to_string()),
+            ];
+            let names: Vec<&str> = self.fns.keys().copied().collect();
+            if let Some(candidate) = nearest(&names, name) {
+                details.push(("did_you_mean", candidate.to_string()));
+            }
             self.error_with_details(
                 DiagnosticCode::SemaUnknownName,
                 format!("функция `{name}` не найдена"),
                 *nspan,
-                &[
-                    ("name", name.to_string()),
-                    ("namespace", "function".to_string()),
-                ],
+                &details,
             );
             return Ty::Never;
         };
         if callee.params.len() != 1 || callee.params[0].ty != Ty::Ptr || callee.ret != Ty::Void {
-            self.error(
+            self.error_with_details(
+                DiagnosticCode::SemaInvalidDeclaration,
                 format!("воркер `{name}` должен иметь вид `(fn {name} ((arg ptr)) void ...)`"),
                 *nspan,
+                &[
+                    ("reason", "spawn_bad_worker".to_string()),
+                    ("function", name.to_string()),
+                ],
             );
         }
         if callee.inline {
@@ -1236,13 +1301,17 @@ impl<'a> FnCtx<'a> {
             // объектном файле нет. `thread.spawn` берёт адрес воркера
             // (`lea rax, [rel name]`), и nasm падал бы с «symbol not defined» —
             // диагностика должна быть на этапе анализа, а не ассемблера.
-            self.error_code(
+            self.error_with_details(
                 DiagnosticCode::SemaInvalidInline,
                 format!(
                     "воркер `{name}` не может быть `inline fn`: тело такой функции \
                      встраивается в место вызова, и адреса `{name}` в бинарнике нет"
                 ),
                 *nspan,
+                &[
+                    ("function", name.to_string()),
+                    ("reason", "worker_inline".to_string()),
+                ],
             );
         }
         if args.len() != 3 {
@@ -1294,10 +1363,15 @@ impl<'a> FnCtx<'a> {
 
         for s in body {
             if let Some(prev) = diverged_at {
-                self.error_code(
+                self.error_with_details(
                     DiagnosticCode::SemaInvalidControlFlow,
                     format!("недостижимый код: после позиции {prev} выполнение уже завершено"),
                     s.span(),
+                    &[
+                        ("reason", "unreachable_code".to_string()),
+                        ("after_line", prev.line.to_string()),
+                        ("after_column", prev.col.to_string()),
+                    ],
                 );
             } else if self.check_stmt(s) {
                 diverged_at = Some(s.span());
@@ -1318,7 +1392,21 @@ impl<'a> FnCtx<'a> {
                 span,
             } => {
                 if matches!(ty, Ty::Void | Ty::Never) {
-                    self.error(format!("нельзя объявить переменную типа `{ty}`"), *span);
+                    self.error_with_details(
+                        DiagnosticCode::SemaInvalidDeclaration,
+                        format!("нельзя объявить переменную типа `{ty}`"),
+                        *span,
+                        &[
+                            ("reason", "void_variable".to_string()),
+                            ("name", name.clone()),
+                        ],
+                    );
+                    // Проверяем инициализатор на независимые ошибки, но не
+                    // сравниваем типы и объявляем имя с типом `!`, чтобы
+                    // не порождать вторичные диагностики при использовании.
+                    let _ = self.expr_ty(value);
+                    self.declare(name, Ty::Never, *span);
+                    return false;
                 }
                 let vty = self.expr_ty(value);
                 if vty != Ty::Never && vty != *ty {
@@ -1439,27 +1527,50 @@ impl<'a> FnCtx<'a> {
                     None => false,
                 };
                 if then_body.is_empty() && else_body.is_none() {
-                    self.error("пустая форма `if`: нет ни одной ветви", *span);
+                    self.error_with_details(
+                        DiagnosticCode::SemaInvalidDeclaration,
+                        "пустая форма `if`: нет ни одной ветви",
+                        *span,
+                        &[("reason", "empty_if".to_string())],
+                    );
                 }
                 then_div && else_div && else_body.is_some()
             }
             Stmt::While { cond, body, span } => {
                 self.check_cond(cond, "while");
                 if expr_has_inline_call(cond, self.fns) {
-                    self.error_code(
+                    let callee = first_inline_callee(cond, self.fns)
+                        .unwrap_or_else(|| self.fname.to_string());
+                    self.error_with_details(
                         DiagnosticCode::SemaInvalidInline,
                         "вызов `inline fn` в условии `while` не поддерживается: вынесите его в тело цикла",
                         cond.span(),
+                        &[
+                            ("function", callee),
+                            ("reason", "while_condition".to_string()),
+                        ],
                     );
                 }
                 if body.is_empty() {
-                    self.error("пустое тело `while`", *span);
+                    self.error_with_details(
+                        DiagnosticCode::SemaInvalidDeclaration,
+                        "пустое тело `while`",
+                        *span,
+                        &[("reason", "empty_while".to_string())],
+                    );
                 }
                 self.check_block(body);
                 // `while` с заведомо ненулевым условием не завершается штатно.
                 matches!(cond, Expr::Int { value, .. } if *value != 0)
             }
-            Stmt::Expr(e) => self.expr_ty(e) == Ty::Never,
+            Stmt::Expr(e) => {
+                let ty = self.expr_ty(e);
+                // `Ty::Never` — признак настоящего завершения потока только
+                // для расходящихся форм; ошибки типизации (неизвестная
+                // операция/имя) тоже возвращают `Never`, но не должны
+                // порождать ложную «недостижимый код» (этап 49).
+                ty == Ty::Never && expr_diverges(e)
+            }
         }
     }
 
@@ -1499,18 +1610,25 @@ fn check_fn(f: &FnDef, table: &BTreeMap<&str, &FnDef>, all_errs: &mut Vec<SemaEr
         ret: f.ret,
         fns: table,
         scopes: vec![BTreeMap::new()],
-        names: BTreeSet::new(),
+        names: BTreeMap::new(),
         errs: Vec::new(),
     };
 
     for p in &f.params {
         if matches!(p.ty, Ty::Void | Ty::Never) {
-            ctx.error(
+            ctx.error_with_details(
+                DiagnosticCode::SemaInvalidDeclaration,
                 format!("параметр `{}` не может иметь тип `{}`", p.name, p.ty),
                 p.span,
+                &[
+                    ("reason", "param_void_type".to_string()),
+                    ("name", p.name.clone()),
+                ],
             );
+            ctx.declare(&p.name, Ty::Never, p.span);
+        } else {
+            ctx.declare(&p.name, p.ty, p.span);
         }
-        ctx.declare(&p.name, p.ty, p.span);
     }
 
     // System V AMD64: 6 целочисленных регистров и 8 XMM. Кодоген раздаёт
@@ -1520,7 +1638,8 @@ fn check_fn(f: &FnDef, table: &BTreeMap<&str, &FnDef>, all_errs: &mut Vec<SemaEr
     let ints = f.params.iter().filter(|p| abi_is_int(p.ty)).count();
     let vecs = f.params.len() - ints;
     if ints > MAX_INT_PARAMS {
-        ctx.error(
+        ctx.error_with_details(
+            DiagnosticCode::SemaInvalidDeclaration,
             format!(
                 "у функции `{}` {ints} целочисленных параметров, а System V AMD64 передаёт \
                  только 6 (rdi, rsi, rdx, rcx, r8, r9): передавай базовый указатель и считай \
@@ -1528,21 +1647,42 @@ fn check_fn(f: &FnDef, table: &BTreeMap<&str, &FnDef>, all_errs: &mut Vec<SemaEr
                 f.name
             ),
             f.span,
+            &[
+                ("reason", "too_many_params".to_string()),
+                ("function", f.name.clone()),
+                ("limit", MAX_INT_PARAMS.to_string()),
+                ("actual", ints.to_string()),
+            ],
         );
     }
     if vecs > MAX_VEC_PARAMS {
-        ctx.error(
+        ctx.error_with_details(
+            DiagnosticCode::SemaInvalidDeclaration,
             format!(
                 "у функции `{}` {vecs} векторных/плавающих параметров, а System V AMD64 \
                  передаёт только 8 (xmm0–xmm7)",
                 f.name
             ),
             f.span,
+            &[
+                ("reason", "too_many_params".to_string()),
+                ("function", f.name.clone()),
+                ("limit", MAX_VEC_PARAMS.to_string()),
+                ("actual", vecs.to_string()),
+            ],
         );
     }
 
     if f.body.is_empty() {
-        ctx.error(format!("функция `{}` имеет пустое тело", f.name), f.span);
+        ctx.error_with_details(
+            DiagnosticCode::SemaInvalidDeclaration,
+            format!("функция `{}` имеет пустое тело", f.name),
+            f.span,
+            &[
+                ("reason", "empty_function_body".to_string()),
+                ("function", f.name.clone()),
+            ],
+        );
     }
 
     let diverts = ctx.check_block(&f.body);
@@ -1550,12 +1690,18 @@ fn check_fn(f: &FnDef, table: &BTreeMap<&str, &FnDef>, all_errs: &mut Vec<SemaEr
     // Функция с не-void типом обязана закончиться `ret` или расходящимся
     // вызовом (sys.exit / бесконечный цикл).
     if f.ret != Ty::Void && !diverts {
-        ctx.error(
+        ctx.error_with_details(
+            DiagnosticCode::SemaInvalidDeclaration,
             format!(
                 "функция `{}` возвращает `{}`, но не заканчивается на `ret`",
                 f.name, f.ret
             ),
             f.span,
+            &[
+                ("reason", "missing_return".to_string()),
+                ("function", f.name.clone()),
+                ("expected", f.ret.name().to_string()),
+            ],
         );
     }
 
@@ -1563,6 +1709,29 @@ fn check_fn(f: &FnDef, table: &BTreeMap<&str, &FnDef>, all_errs: &mut Vec<SemaEr
 }
 
 // ---------- проверки `inline fn` ----------
+
+/// Расходящаяся форма (завершает поток): только `sys.exit` (`Ty::Never`).
+/// Ошибки типизации тоже возвращают `Ty::Never`, но поток не завершают.
+fn expr_diverges(e: &Expr) -> bool {
+    matches!(e, Expr::Call { op, .. } if op == "sys.exit")
+}
+
+/// Имя первой inline-функции, вызываемой в выражении (для диагностик).
+fn first_inline_callee(e: &Expr, table: &BTreeMap<&str, &FnDef>) -> Option<String> {
+    match e {
+        Expr::Call { op, args, .. } => {
+            if op == "call" {
+                if let Some(Expr::Ident { name, .. }) = args.first() {
+                    if table.get(name.as_str()).is_some_and(|f| f.inline) {
+                        return Some(name.clone());
+                    }
+                }
+            }
+            args.iter().find_map(|a| first_inline_callee(a, table))
+        }
+        _ => None,
+    }
+}
 
 /// Есть ли в выражении вызов inline-функции (на любой глубине).
 fn expr_has_inline_call(e: &Expr, table: &BTreeMap<&str, &FnDef>) -> bool {
@@ -1702,14 +1871,18 @@ fn check_inline_rules(fns: &[FnDef], table: &BTreeMap<&str, &FnDef>, errs: &mut 
         collect_rets(&f.body, &mut rets);
         let last_is_ret = matches!(f.body.last(), Some(Stmt::Ret { .. }));
         if rets.len() > 1 || (!rets.is_empty() && !last_is_ret) {
-            errs.push(sema_error(
-                DiagnosticCode::SemaInvalidInline,
-                format!(
-                    "`inline fn {}`: поддерживается только один `ret` — последним оператором тела (ранние возвраты из `if`/`while` пока не инлайнятся)",
-                    f.name
-                ),
-                rets[0],
-            ));
+            errs.push(
+                sema_error(
+                    DiagnosticCode::SemaInvalidInline,
+                    format!(
+                        "`inline fn {}`: поддерживается только один `ret` — последним оператором тела (ранние возвраты из `if`/`while` пока не инлайнятся)",
+                        f.name
+                    ),
+                    rets[0],
+                )
+                .with_detail("function", f.name.as_str())
+                .with_detail("reason", "multiple_returns"),
+            );
         }
     }
 
@@ -1718,14 +1891,18 @@ fn check_inline_rules(fns: &[FnDef], table: &BTreeMap<&str, &FnDef>, errs: &mut 
     // два вызова начали бы пользоваться разными буферами.
     for f in fns.iter().filter(|f| f.inline) {
         if fn_uses_alloc(&f.body) {
-            errs.push(sema_error(
-                DiagnosticCode::SemaInvalidInline,
-                format!(
-                    "`inline fn {}` содержит `alloc_aligned`: статический буфер должен быть один на функцию, встраивание размножило бы его; объявите функцию обычной `fn`",
-                    f.name
-                ),
-                f.span,
-            ));
+            errs.push(
+                sema_error(
+                    DiagnosticCode::SemaInvalidInline,
+                    format!(
+                        "`inline fn {}` содержит `alloc_aligned`: статический буфер должен быть один на функцию, встраивание размножило бы его; объявите функцию обычной `fn`",
+                        f.name
+                    ),
+                    f.span,
+                )
+                .with_detail("function", f.name.as_str())
+                .with_detail("reason", "uses_alloc_aligned"),
+            );
         }
     }
 
@@ -1735,14 +1912,18 @@ fn check_inline_rules(fns: &[FnDef], table: &BTreeMap<&str, &FnDef>, errs: &mut 
         let mut seen: BTreeSet<String> = BTreeSet::new();
         seen.insert(f.name.clone());
         if reaches(&f.name, &f.name, table, &mut seen) {
-            errs.push(sema_error(
-                DiagnosticCode::SemaInvalidInline,
-                format!(
-                    "`inline fn {}` рекурсивна: встраивание такой функции невозможно",
-                    f.name
-                ),
-                f.span,
-            ));
+            errs.push(
+                sema_error(
+                    DiagnosticCode::SemaInvalidInline,
+                    format!(
+                        "`inline fn {}` рекурсивна: встраивание такой функции невозможно",
+                        f.name
+                    ),
+                    f.span,
+                )
+                .with_detail("function", f.name.as_str())
+                .with_detail("reason", "recursive"),
+            );
         }
     }
 }

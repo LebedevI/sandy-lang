@@ -27,6 +27,15 @@ fn codegen_error(message: impl Into<String>, span: Span) -> CodegenError {
     Diagnostic::source(DiagnosticCode::Codegen, Stage::Codegen, span, message)
 }
 
+/// Диагностика кодогенерации с машинной причиной (этап 49, схема отчёта 3).
+fn codegen_error_reason(
+    reason: &'static str,
+    message: impl Into<String>,
+    span: Span,
+) -> CodegenError {
+    codegen_error(message, span).with_detail("reason", reason)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cls {
     Int,
@@ -1683,7 +1692,8 @@ impl Codegen {
 
     fn alloc_or(&mut self, ty: Ty, span: Span) -> Result<usize, CodegenError> {
         self.alloc(ty).ok_or_else(|| {
-            codegen_error(
+            codegen_error_reason(
+                "scratch_exhausted",
                 "выражение слишком сложное: исчерпан пул скретч-регистров",
                 span,
             )
@@ -2939,7 +2949,12 @@ impl Codegen {
                 match self.slots.get(name).copied() {
                     Some((off, sty)) => self.load_slot(off, sty, dst),
                     None => {
-                        return Err(codegen_error(format!("нет слота для `{name}`"), *span));
+                        return Err(codegen_error_reason(
+                            "no_slot",
+                            format!("нет слота для `{name}`"),
+                            *span,
+                        )
+                        .with_detail("name", name.as_str()));
                     }
                 }
             }
@@ -3140,7 +3155,12 @@ impl Codegen {
             }
             "str.ptr" => {
                 let Expr::Str { value, .. } = &args[0] else {
-                    return Err(codegen_error("`str.ptr` требует строковый литерал", span));
+                    return Err(codegen_error_reason(
+                        "string_literal_required",
+                        "`str.ptr` требует строковый литерал",
+                        span,
+                    )
+                    .with_detail("operation", "str.ptr"));
                 };
                 let label = self.intern_str(value);
                 let rd = self.rn(Ty::Ptr, dst);
@@ -3150,7 +3170,12 @@ impl Codegen {
             }
             "str.len" => {
                 let Expr::Str { value, .. } = &args[0] else {
-                    return Err(codegen_error("`str.len` требует строковый литерал", span));
+                    return Err(codegen_error_reason(
+                        "string_literal_required",
+                        "`str.len` требует строковый литерал",
+                        span,
+                    )
+                    .with_detail("operation", "str.len"));
                 };
                 let rd = self.rn(Ty::I64, dst);
                 self.comment("(str.len)");
@@ -3457,10 +3482,12 @@ impl Codegen {
                 Ok(())
             }
 
-            other => Err(codegen_error(
+            other => Err(codegen_error_reason(
+                "unsupported_operation",
                 format!("генерация для операции `{other}` не реализована"),
                 span,
-            )),
+            )
+            .with_detail("operation", other)),
         }
     }
 
@@ -3797,10 +3824,12 @@ impl Codegen {
             "mul" => format!("vmul{sfx}"),
             "div" => format!("vdiv{sfx}"),
             other => {
-                return Err(codegen_error(
+                return Err(codegen_error_reason(
+                    "unknown_float_op",
                     format!("неизвестная вещественная операция `{other}`"),
                     Span::default(),
-                ));
+                )
+                .with_detail("operation", other));
             }
         };
 
@@ -3930,13 +3959,15 @@ impl Codegen {
         let mnem = match vec_mnemonic(op, ty) {
             Some(m) => m,
             None => {
-                return Err(codegen_error(
+                return Err(codegen_error_reason(
+                    "unknown_vector_op",
                     format!(
                         "неизвестная векторная операция `{}`",
                         op.split('.').nth(1).unwrap_or("")
                     ),
                     Span::default(),
-                ));
+                )
+                .with_detail("operation", op));
             }
         };
 
@@ -4063,10 +4094,12 @@ impl Codegen {
             "aes.dec" => "aesdec",
             "aes.dec_last" => "aesdeclast",
             other => {
-                return Err(codegen_error(
+                return Err(codegen_error_reason(
+                    "unknown_aes_op",
                     format!("неизвестная AES-операция `{other}`"),
                     Span::default(),
-                ));
+                )
+                .with_detail("operation", other));
             }
         };
         self.eval(state, dst, Ty::Vec4i)?;
@@ -4269,10 +4302,12 @@ impl Codegen {
     /// `print.str`: литерал уже в `.rodata`, пишем его одним syscall.
     fn print_str(&mut self, arg: &Expr, dst: usize) -> Result<(), CodegenError> {
         let Expr::Str { value, .. } = arg else {
-            return Err(codegen_error(
+            return Err(codegen_error_reason(
+                "string_literal_required",
                 "`print.str` требует строковый литерал",
                 arg.span(),
-            ));
+            )
+            .with_detail("operation", "print.str"));
         };
         let label = self.intern_str(value);
         let len = value.len();
@@ -4493,7 +4528,8 @@ impl Codegen {
     /// же стеке — ребёнок к ним не обращается (у него свой стек).
     fn gen_spawn(&mut self, args: &[Expr], span: Span, dst: usize) -> Result<(), CodegenError> {
         let Expr::Ident { name, .. } = &args[0] else {
-            return Err(codegen_error(
+            return Err(codegen_error_reason(
+                "spawn_requires_function_name",
                 "первый аргумент `thread.spawn` должен быть именем функции",
                 span,
             ));
@@ -4840,7 +4876,8 @@ impl Codegen {
             Expr::Int { value: align, .. },
         ) = (&args[0], &args[1])
         else {
-            return Err(codegen_error(
+            return Err(codegen_error_reason(
+                "alloc_requires_constants",
                 "`alloc_aligned` принимает только целые константы",
                 span,
             ));
@@ -4848,7 +4885,8 @@ impl Codegen {
         let size = *size as usize;
         let align = *align as usize;
         if size == 0 || align == 0 || align & (align - 1) != 0 || size < align {
-            return Err(codegen_error(
+            return Err(codegen_error_reason(
+                "alloc_invalid_constants",
                 "`alloc_aligned`: размер > 0, выравнивание — степень двойки, размер ≥ выравнивания",
                 *sspan,
             ));
@@ -5425,13 +5463,19 @@ impl Codegen {
         rty: Ty,
     ) -> Result<(), CodegenError> {
         let Some(Expr::Ident { name, .. }) = args.first() else {
-            return Err(codegen_error(
+            return Err(codegen_error_reason(
+                "call_requires_function_name",
                 "первый аргумент `call` должен быть именем функции",
                 span,
             ));
         };
         let Some((params, _ret)) = self.fns.get(name).cloned() else {
-            return Err(codegen_error(format!("функция `{name}` не найдена"), span));
+            return Err(codegen_error_reason(
+                "function_not_found",
+                format!("функция `{name}` не найдена"),
+                span,
+            )
+            .with_detail("name", name.as_str()));
         };
 
         self.comment(&format!("(call {name} ...)"));
@@ -5484,7 +5528,8 @@ impl Codegen {
             match cls_of(*t) {
                 Cls::Int => {
                     if ints >= ARG_REGS.len() {
-                        return Err(codegen_error(
+                        return Err(codegen_error_reason(
+                            "too_many_int_args",
                             "слишком много целочисленных аргументов (максимум 6)",
                             span,
                         ));
@@ -5494,7 +5539,8 @@ impl Codegen {
                 }
                 Cls::Float | Cls::Vec => {
                     if vecs >= XMM_REGS.len() {
-                        return Err(codegen_error(
+                        return Err(codegen_error_reason(
+                            "too_many_vec_args",
                             "слишком много векторных аргументов (максимум 8)",
                             span,
                         ));

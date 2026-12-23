@@ -517,7 +517,7 @@ fn json_report_shape_and_dump_spec_v2() {
     let (out, notes, text) = compile(&dir, "raw", src, &[]);
     assert!(out.status.success());
     assert_eq!(notes.len(), 1);
-    assert!(text.starts_with("{\"schema_version\":2,"), "{text}");
+    assert!(text.starts_with("{\"schema_version\":3,"), "{text}");
     assert!(
         text.contains(
             "\"span\":{\"line\":5,\"column\":5},\"loop_span\":{\"line\":4,\"column\":3},\"pass\":\"vectorize\",\"status\":\"rejected\",\"reason\":\"possible_alias\",\"category\":\"unsafe\""
@@ -525,8 +525,8 @@ fn json_report_shape_and_dump_spec_v2() {
         "порядок и состав полей заметки изменились без согласования схемы: {text}"
     );
 
-    // --dump-spec: spec_version 3 и report_schema_version 2, причины — 10 старых
-    // + 2 новых, категории перечислены явно (схема 3 — этап 47).
+    // --dump-spec: spec_version 3 и report_schema_version 3, причины — 10 старых
+    // + 2 новых, категории перечислены явно (схема 3 — этап 47, отчёт — этап 49).
     let spec = Command::new(BIN)
         .arg("--dump-spec")
         .output()
@@ -535,7 +535,7 @@ fn json_report_shape_and_dump_spec_v2() {
     assert!(spec.stderr.is_empty());
     let text = String::from_utf8(spec.stdout).unwrap();
     assert!(
-        text.starts_with("{\"spec_version\":3,\"report_schema_version\":2,"),
+        text.starts_with("{\"spec_version\":3,\"report_schema_version\":3,"),
         "{text}"
     );
     assert!(

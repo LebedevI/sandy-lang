@@ -160,12 +160,16 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                         span: start,
                     });
                 } else {
-                    errs.push(Diagnostic::source(
-                        DiagnosticCode::LexUnterminatedString,
-                        Stage::Lex,
-                        start,
-                        "незакрытая строка: нет закрывающей `\"`",
-                    ));
+                    let prefix: String = value.chars().take(24).collect();
+                    errs.push(
+                        Diagnostic::source(
+                            DiagnosticCode::LexUnterminatedString,
+                            Stage::Lex,
+                            start,
+                            "незакрытая строка: нет закрывающей `\"`",
+                        )
+                        .with_detail("prefix", prefix),
+                    );
                 }
             }
             _ => {

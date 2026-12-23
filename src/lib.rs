@@ -22,4 +22,5 @@ pub mod sema;
 pub mod simd;
 pub mod slgen;
 pub mod spec;
+pub mod suggestions;
 pub mod vectorize;
