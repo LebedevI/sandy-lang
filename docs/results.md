@@ -1262,3 +1262,5 @@
   `docs/audit-stage-46.md` (§5.1/§10: A46-05 закрыт, A46-10 частично),
   `docs/plans/ROADMAP-AI.md` (этап 49 закрыт, следующий — 50),
   `docs/plans/README.md`, `docs/plans/stage-49.md` (итог).
+* **GitHub Actions**: прогон этапа 49 — run 51354226288 (`5f9309e`) — success
+  (обязательные проверки, `CI OK`).
