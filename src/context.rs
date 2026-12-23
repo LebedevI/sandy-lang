@@ -9,11 +9,11 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::fs;
 use std::path::Path;
 
 use crate::ast::{Expr, Program, Span, Stmt};
-use crate::diagnostic::{Diagnostic, DiagnosticCode, Stage, escape_json, render_diagnostics};
+use crate::diagnostic::{Diagnostic, DiagnosticCode, escape_json, render_diagnostics};
+use crate::limits::read_source_limited;
 use crate::sema::{BUILTIN_OPS, check};
 use crate::{lexer, parser, spec};
 
@@ -695,15 +695,10 @@ pub fn build(input: Option<&Path>, token_budget: u64) -> ContextReport {
 
     if let Some(path) = input {
         file = Some(path.to_string_lossy().into_owned());
-        match fs::read_to_string(path) {
-            Err(error) => {
+        match read_source_limited(path) {
+            Err(diagnostic) => {
                 ok = false;
-                let message = format!("не удалось прочитать `{}`: {error}", path.display());
-                diagnostics.push(
-                    Diagnostic::new(DiagnosticCode::Io, Stage::Io, None, message)
-                        .with_detail("operation", "read")
-                        .with_detail("path", path.display().to_string()),
-                );
+                diagnostics.push(diagnostic);
             }
             Ok(src) => {
                 let (source_ok, errors, source_info) = analyze(&src);

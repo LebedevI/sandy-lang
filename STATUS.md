@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 405 (integration: 397, unit: 8)
-- test_files: 57
+- tests: 425 (integration: 410, unit: 15)
+- test_files: 58
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 20
-- src_loc: 20232
+- src_files: 22
+- src_loc: 22596
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -83,6 +83,25 @@
   компилятора (`spec`/`sema`/`lexer`/`parser`/`ast`/`diagnostic`),
   неизвестные операции помечаются в `unknown_operations`, артефакты не
   создаются.
+* Верификация и безопасность недоверенного ввода (этап 50,
+  [`src/verify.rs`](src/verify.rs), [`src/limits.rs`](src/limits.rs)):
+  `sandyc <файл.sl> --llm --verify [--allow-exec]` — один JSON-объект схемы 1
+  (`schema_version: 1`, `kind: "verification"`) со статусами `verified`/
+  `mismatch`/`unsupported`/`nondeterministic`/`denied`/`timeout`/`limit`/
+  `error`; сравнение эталонной модели L1–L5 с нативным ELF по
+  `exit_status`/`stdout`/`stderr` (`full_equivalence: false`,
+  `memory_effects: not_compared`), `coverage` (уровни, операции,
+  `nondeterministic`/`external_effects`/`unsupported` с позициями),
+  `differences` с `offset`/`line`/`column`/preview, `repro` при
+  расхождении/таймауте/лимите (`--repro-dir`). Политика по умолчанию
+  запретительная (`--allow-exec` — компиляция/запуск ELF под `setrlimit`,
+  таймаутом, приватным `TempDir` 0700 и `env_clear`; не песочница ОС);
+  лимиты изменяются флагами `--compile-timeout-ms`, `--compile-memory-bytes`,
+  `--timeout-ms`, `--memory-bytes`, `--max-steps`, `--max-output-bytes`;
+  жёсткий лимит входа 2 МиБ действует всегда (`E_IO` с `details.reason` ∈
+  `too_large`/`invalid_utf8`/`not_found`/`permission_denied`/`io_error`);
+  `sldiff` переведён на общие примитивы `verify` без изменения CLI и
+  протокола; `interp::Outcome::OutputLimit` и `Options::max_output_bytes`.
 * Объяснимость автовекторизации: заметки `optimizations` с точным `span`
   операции, `loop_span` цикла, категориями `applied`/`unsafe`/`unsupported`/
   `not_implemented` и стабильными причинами отказа.
@@ -94,7 +113,7 @@
   snake, X11-окно) и сравнительный стенд с GCC `bench/vs_c` (одна команда
   `python3 bench/vs_c/run_all.py`).
 * Обязательный CI: `scripts/ci.sh` локально и `.github/workflows/ci.yml` в
-  GitHub Actions — fmt, build, `cargo test`, 40/40 сборок проектов и примеров,
+  GitHub Actions — fmt, build, `cargo test`, 44/44 сборок проектов и примеров,
   ELF/ISA, детерминизм, ограниченный `sldiff` L1–L6, `status.py --check`.
 
 ## Известные ограничения
@@ -126,20 +145,37 @@
   точность редукций с `--vec-reduce` не гарантируется (меняется порядок
   округления float).
 * **Диагностика и AI-интерфейс:** предупреждений (warnings) нет — только
-  ошибки; команды `--llm --verify`/`--llm --explain` и MCP не реализованы
-  (этапы 50/51/52), каталог `docs/ai/*` не создан (этап 53); `--context`
+  ошибки; команды `--llm --explain` и MCP не реализованы
+  (этапы 51/52), каталог `docs/ai/*` не создан (этап 53); `--context`
   возвращает срез по бюджету токенов (при 4000 по умолчанию полный
   `operations`/`diagnostics_catalog`/`examples` усекаются, полный набор —
-  `--token-budget 200000`); у компилятора нет лимита размера входа и
-  таймаута, но глубина вложенности форм/выражений ограничена 256
-  (`parser::MAX_NESTING`, превышение — `E_PARSE_INVALID_FORM` с
-  `details.depth`/`max_depth`); машинная грамматика, правила sema, модель
+  `--token-budget 200000`); у компилятора нет таймаута и лимита памяти
+  (обычная сборка не замедляется), но есть жёсткий лимит размера входа 2 МиБ
+  (`src/limits.rs`, всегда, `E_IO.reason: "too_large"`) и предел вложенности 256
+  (`parser::MAX_NESTING`, `E_PARSE_INVALID_FORM` с `details.depth`/
+  `max_depth`); таймауты/лимиты памяти применяются только в дочерних
+  процессах верификатора; машинная грамматика, правила sema, модель
   памяти и лимиты экспортируются в `--dump-spec` схемы 3 (этап 47), контекст и
   `capabilities` — схемами 1 (этап 48), схема отчёта 3 — `suggestions` и
-  полные `details` (этап 49); предложения исправлений носят рекомендательный
-  характер (автоприменения нет, `safe` не гарантирует корректность);
-  JSON Schema-артефакты и их валидатор — этап 53 — пробелы `A46-01…A46-12` в
-  [`docs/audit-stage-46.md`](docs/audit-stage-46.md).
+  полные `details` (этап 49), отчёт верификации — схемой 1
+  `kind: "verification"` (этап 50); предложения исправлений носят
+  рекомендательный характер (автоприменения нет, `safe` не гарантирует
+  корректность); JSON Schema-артефакты и их валидатор — этап 53 — пробелы
+  `A46-01…A46-12` в [`docs/audit-stage-46.md`](docs/audit-stage-46.md).
+* **Верификация (`--llm --verify`):** `--allow-exec` — осознанное согласие
+  запускать сгенерированный ELF в ограниченной среде, а не OS-песочница
+  (seccomp/namespaces/контейнеры не используются); модель покрывает L1–L5
+  (L6 — только генератор `slgen`/`sldiff`), вне модели остаются `time.*`,
+  `cpu.*`, `thread.spawn`, `sys.futex_*`, файловые/сетевые syscall'ы и
+  `avx.rsqrt_ps` (статусы `nondeterministic`/`unsupported`); память и побочные
+  эффекты не наблюдаются (`memory_effects: not_compared`,
+  `full_equivalence: false`); `verified` означает совпадение только
+  `exit_status`/`stdout`/`stderr`; произвольные аргументы программы
+  не поддерживаются (`argv[0] = "prog"`); под `--memory-bytes` сигналы
+  SIGSEGV/SIGKILL/SIGABRT/`ENOMEM` при `spawn` классифицируются как
+  `native_memory_limit`; `--repro-dir` пишет файлы только при
+  `mismatch`/`timeout`/`limit` с участием натива и не перезаписывает
+  существующие имена (суффиксы `.1`..`.99`).
 
 ## Технический долг
 
@@ -200,11 +236,11 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
 
 ## Ближайшие приоритеты
 
-1. Этапы 50–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
+1. Этапы 51–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
    (реестр пробелов `A46-01…A46-12` — в
-   [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): следующий — этап 50
-   (верификация программ и безопасность недоверенного ввода), затем
-   объяснимость (51), MCP (52), `docs/ai/*` и итоговая приёмка (53).
+   [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): следующий — этап 51
+   (объяснимость оптимизаций), затем MCP (52), `docs/ai/*` и итоговая
+   приёмка (53).
 2. `A36-07` — явная модель эффектов инструкций только при появлении
    подтверждённого класса ошибок, который точечные исправления не закрывают.
 3. Новые виды автовекторизации (целочисленные циклы, float→int) — только

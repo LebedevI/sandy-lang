@@ -41,6 +41,13 @@ impl Json {
         }
     }
 
+    fn keys(&self) -> Vec<&str> {
+        match self {
+            Json::Object(fields) => fields.keys().map(String::as_str).collect(),
+            _ => panic!("ожидался JSON-объект (keys)"),
+        }
+    }
+
     fn string(&self) -> &str {
         match self {
             Json::String(value) => value,
@@ -596,8 +603,13 @@ fn dump_spec_v3_sections_complete() {
     let compiler = limits.get("compiler");
     assert_eq!(compiler.get("nesting_depth").number(), MAX_NESTING as u64);
     assert_eq!(compiler.get("nesting_depth").number(), 256);
-    assert!(compiler.get("source_bytes").is_null());
-    assert!(!compiler.get("source_bytes_note").string().is_empty());
+    assert_eq!(compiler.get("source_bytes").number(), 2_097_152);
+    assert!(
+        !compiler
+            .get("source_bytes_note")
+            .string()
+            .contains("A46-04")
+    );
     let abi = limits.get("abi");
     assert_eq!(
         abi.get("max_integer_params").number(),
@@ -631,6 +643,41 @@ fn dump_spec_v3_sections_complete() {
         model.get("sldiff_default_timeout_ms").number(),
         DEFAULT_SLDIFF_TIMEOUT_MS
     );
+    // limits.verification (этап 50): 8 ключей дефолтов верификатора.
+    let verification = limits.get("verification");
+    assert_eq!(
+        verification.get("compile_timeout_ms").number(),
+        sandyc::spec::VERIFY_COMPILE_TIMEOUT_MS_DEFAULT
+    );
+    assert_eq!(
+        verification.get("compile_memory_bytes").number(),
+        sandyc::spec::VERIFY_COMPILE_MEMORY_BYTES_DEFAULT
+    );
+    assert_eq!(
+        verification.get("run_timeout_ms").number(),
+        sandyc::spec::VERIFY_TIMEOUT_MS_DEFAULT
+    );
+    assert_eq!(
+        verification.get("run_memory_bytes").number(),
+        sandyc::spec::VERIFY_MEMORY_BYTES_DEFAULT
+    );
+    assert_eq!(
+        verification.get("model_max_steps").number(),
+        sandyc::spec::VERIFY_MAX_STEPS_DEFAULT
+    );
+    assert_eq!(
+        verification.get("model_max_output_bytes").number(),
+        sandyc::spec::VERIFY_MAX_OUTPUT_BYTES_DEFAULT
+    );
+    assert_eq!(
+        verification.get("model_memory_bytes").number(),
+        sandyc::memory::MAX_MEMORY
+    );
+    assert_eq!(
+        verification.get("source_bytes").number(),
+        sandyc::limits::MAX_SOURCE_BYTES
+    );
+    assert_eq!(verification.keys().len(), 8);
 
     // vectorization
     let vectorization = json.get("vectorization");
@@ -670,7 +717,10 @@ fn dump_spec_v3_sections_complete() {
     assert!(!unsupported.get("vector_types").strings().is_empty());
     assert!(!unsupported.get("function_rules").strings().is_empty());
     let ai_commands = unsupported.get("ai_commands").strings();
-    assert!(ai_commands.iter().any(|cmd| cmd.starts_with("--verify")));
+    assert!(
+        !ai_commands.iter().any(|cmd| cmd.starts_with("--verify")),
+        "этап 50 реализовал --verify: {ai_commands:?}"
+    );
     assert!(
         !ai_commands.iter().any(|cmd| cmd.starts_with("--context")),
         "этап 48 реализовал --context: {ai_commands:?}"
@@ -703,12 +753,16 @@ fn dump_spec_v3_sections_complete() {
             "capabilities.{key} должен быть true"
         );
     }
-    for key in ["verify", "explain", "mcp", "docs_ai"] {
+    for key in ["explain", "mcp", "docs_ai"] {
         assert!(
             !capabilities.get(key).bool(),
             "capabilities.{key} должен быть false"
         );
     }
+    assert!(
+        capabilities.get("verify").bool(),
+        "этап 50: capabilities.verify должен быть true"
+    );
     assert_eq!(capabilities.get("report_schema_version").number(), 3);
     assert_eq!(capabilities.get("model_levels").strings().len(), 5);
     assert_eq!(capabilities.get("generator_levels").strings().len(), 6);

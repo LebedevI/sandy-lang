@@ -1,6 +1,6 @@
 # Этап 50. Верификация программ и безопасность недоверенного ввода
 
-Статус: **запланирован 23.12.2026**. Основание:
+Статус: **завершён 23.12.2026**. Основание:
 [`ROADMAP-AI.md`](ROADMAP-AI.md), этап 50; [`ARCH.md`](../../ARCH.md) §8
 (Program Verification) и §12 (Security and Reliability); аудит этапа 46 —
 [`audit-stage-46.md`](../audit-stage-46.md) (пробелы `A46-03`, `A46-04`);
@@ -659,3 +659,91 @@
   `docs/plans/README.md`, `stage-50.md`) обновлена; этап закоммичен и
   запушен, GitHub Actions — success; план этапа 51 не создаётся в этом
   коммите.
+
+## Результат этапа
+
+**Этап завершён 23.12.2026.** Реализовано всё, что запланировано:
+
+* `src/limits.rs` (303 строки): `MAX_SOURCE_BYTES` 2 097 152,
+  `read_source_limited` (`E_IO` с `details.reason` ∈ `too_large`/
+  `invalid_utf8`/`not_found`/`permission_denied`/`io_error`, `limit` для
+  `too_large`, чтение не более `лимит+1` байт), `TempDir` (0700, RAII),
+  `safe_stem`, `write_new` (`create_new`, суффиксы `.1`..`.99`, отказ на
+  `/`, `\`, `..`, NUL); интегрировано в `main.rs::compile`, `context.rs`,
+  `slref.rs`.
+* `src/interp.rs`/`src/memory.rs`: `Options::max_output_bytes` (0 — без
+  лимита), `with_max_output_bytes`, `Outcome::OutputLimit`; `MAX_MEMORY`
+  публичная (268 435 456), экспортируется в `limits.verification.
+  model_memory_bytes`.
+* `src/verify.rs` (1 731 строка): `Verdict`/`RunOutcome`/`RunLimits`,
+  `run_elf_limited` (`setrlimit` RLIMIT_AS/CPU/FSIZE/CORE, wall-таймаут,
+  `argv[0]="prog"`, `env_clear`, cwd — TempDir, опрос 1 мс, kill+wait,
+  классификация SIGXFSZ/SIGXCPU/сигналов под RLIMIT_AS), `run_model_limited`,
+  `outcome_to_run`, `compare_observables` (offset/line/column, preview 120
+  байт ASCII-escape, `memory_effects: not_compared`), `collect_coverage`
+  (L1–L5, списки `nondeterministic`/`external_effects`/`unsupported`),
+  `VerifyLimits`, `ExecutePolicy`, `run_verify` — отчёт схемы 1
+  (`VERIFY_SCHEMA_VERSION = 1`, `kind: "verification"`), порядок полей и все
+  статусы/причины по плану, `repro` (`--repro-dir`, `<stem>.sl` +
+  `<stem>.report.txt`), временные пути из отчёта вычищаются (`<temp>`).
+* `sldiff` переведён на `sandyc::verify` (`run_elf_limited` с `memory_bytes:
+  0, max_output_bytes: 0`, `run_model_limited(max_steps, 0)`,
+  `compare_observables` + прежние тексты сообщений); CLI, дефолты, формат
+  вывода и repro-протокол не изменились (CI L1–L6 `ok=4 fail=0`).
+* CLI (`src/main.rs`): `--verify`, `--allow-exec`, `--compile-timeout-ms`,
+  `--compile-memory-bytes`, `--timeout-ms`, `--memory-bytes`, `--max-steps`,
+  `--max-output-bytes`, `--repro-dir`; конфликты `E_CLI_CONFLICT` (flag
+  `--verify`), `E_CLI_USAGE` (`verify_requires_json_mode`, `requires_verify`,
+  `invalid_value`); справка обновлена и исправлена строка «схемы v2» →
+  «схемы 3».
+* `src/spec.rs`: `limits.compiler.source_bytes` 2097152 (примечание без
+  `A46-04`), `limits.verification` (8 ключей), `capabilities.verify` true,
+  `unsupported.ai_commands` без `--verify (этап 50)`; `spec_version` 3 и
+  `report_schema_version` 3 сохранены; `--dump-spec` 37 371 Б, sha256
+  `8a546eb9936ff7efc689849f517ee9b797982a3737ff5655657b2504a7c2c6d1`.
+* `scripts/ci.sh`: шаг 10 «Верификация эталона (`--llm --verify`)» — смоук на
+  `examples/exit42.sl` (TMPDIR — приватный `target/ci-work/verify-tmp`),
+  проверка кода 0, одного JSON-объекта схемы 1 `status: "verified"`, пустого
+  stderr и отсутствия временных каталогов.
+* Тесты: `tests/e2e_stage50.rs` (13 тестов), unit-тесты `src/limits.rs` (5) и
+  `src/interp.rs` (2); обновлены `e2e_stage46` (список отсутствующих команд
+  без `--verify`), `e2e_stage47` (`source_bytes` 2097152, `limits.
+  verification` 8 ключей, `ai_commands` без `--verify`), `e2e_stage48`
+  (`verify: true`, порядок полей, следующий этап 51), `e2e_stage49`
+  (`E_IO.details.reason`). Всего **425 passed, 0 failed, 64 suites**
+  (410 интеграционных + 15 unit, 58 файлов тестов); `status.py --write`
+  (`tests: 425`, `test_files: 58`, `src_files: 22`, `src_loc: 22596`).
+* Кодоген/ABI/автовекторизация/грамматика/`optimizations` не менялись:
+  `.asm` 27 базовых исходников побайтово совпал со сборкой HEAD до
+  изменений (сводный sha256 `38866c225f8e3329232fbffe6dd1368abf8665e1f6b55718b1c7345da6161656`; эталон
+  `96772997…` из плана относился к старой версии `projects/snake/snake.sl`
+  до коммита `d64a618`); `CI OK` (44/44 сборки,
+  `check-elf` 44/0, детерминизм, `sldiff` L1–L6, verify-smoke); GitHub
+  Actions — success (см. `docs/results.md` и `STATUS.md`).
+* Документация: `SPEC.md` (§9.2, §10, §10.1–10.4, §13.3–13.6), `STATUS.md`,
+  `README.md`, `AGENTS.md`, `docs/ci.md`, `docs/README.md`,
+  `docs/results.md`, `docs/audit-stage-46.md` (A46-03/A46-04 закрыты,
+  A46-10 частично), `ROADMAP-AI.md` (этап 50 закрыт, следующий — 51),
+  `docs/plans/README.md`.
+
+**Отклонения от плана (сверено с реальным репозиторием):**
+
+* `examples/exit42.sl` содержит `i64.add` и, по правилу «L1 — скалярные/
+  арифметические операции», даёт `levels_used: ["L1","L2"]` (в плане было
+  ожидание `["L2"]`, несовместимое с правилом и с `02_while_sum.sl`); в
+  тестах зафиксированы фактические уровни. Примеров `memory_roundtrip` и
+  `vec8f_loop` в `examples/` нет (это имена встроенных примеров `--context`);
+  вместо них проверяются `exit42`, `02_while_sum`, `03_vec8f` и
+  `demo_report` (L1–L4, непустой stdout).
+* Дочерний компилятор получает не полностью пустое окружение: `env_clear()`
+  плюс минимальные `PATH`/`HOME` и `SANDY_NASM`/`SANDY_LD` — иначе `sandyc` не
+  находит `nasm`/`ld` (в плане `env_clear()` без исключений).
+* `native.error.preview` дополнительно санитизируется (путь TempDir →
+  `<temp>`) — иначе абсолютный временный путь из JSON-отчёта компилятора
+  нарушал бы детерминизм отчёта.
+* `--verify` конфликтует и с `--strip` (в списке плана его не было);
+  `compile_failed` в тесте управляется `SANDY_NASM=/bin/false` (реального
+  сбоя кодогенерации в текущем компиляторе нет).
+* Лимит `--memory-bytes` на большом статическом буфере классифицируется как
+  `native_memory_limit` по `ENOMEM` при `spawn` или сигналу SIGSEGV/SIGKILL/
+  SIGABRT под `RLIMIT_AS`; без лимита сигналы остаются расхождением.

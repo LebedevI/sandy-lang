@@ -289,9 +289,21 @@ pub fn recommendation_for(
         DiagnosticCode::CliConflict => {
             "Уберите несовместимые флаги: `--check` несовместим с `-S` и `-o`; `--dump-spec` — с входным файлом, `-o`, `-S`, `--check` и флагами оптимизаций; `--llm` — с `--diagnostics=text`.".into()
         }
-        DiagnosticCode::Io => {
-            "Проверьте путь и права доступа к файлу и повторите запуск.".into()
-        }
+        DiagnosticCode::Io => match detail(details, "reason") {
+            Some("too_large") => match detail(details, "limit") {
+                Some(limit) => format!(
+                    "Файл больше лимита {limit} байт: уменьшите исходник `.sl` (жёсткий предел размера входа)."
+                ),
+                None => "Файл больше допустимого лимита: уменьшите исходник `.sl`.".into(),
+            },
+            Some("invalid_utf8") => {
+                "Файл не является корректным UTF-8: перекодируйте исходник в UTF-8 и повторите запуск."
+                    .into()
+            }
+            Some("not_found") => "Файл не найден: проверьте путь к исходнику.".into(),
+            Some("permission_denied") => "Нет прав на чтение файла: проверьте права доступа.".into(),
+            _ => "Проверьте путь и права доступа к файлу и повторите запуск.".into(),
+        },
         DiagnosticCode::LexInvalidChar => match detail(details, "character") {
             Some(ch) => format!(
                 "Удалите или замените недопустимый символ `{ch}`: вне строк и комментариев разрешены скобки, идентификаторы, числа и `;`-комментарии."

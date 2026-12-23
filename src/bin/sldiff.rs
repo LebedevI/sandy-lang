@@ -20,13 +20,13 @@
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
 
-use sandyc::interp::{Options as ModelOptions, Outcome, run_program};
 use sandyc::slgen::{Options as GenOptions, generate};
+use sandyc::verify::{
+    RunLimits, RunOutcome, compare_observables, outcome_to_run, run_elf_limited, run_model_limited,
+};
 use sandyc::{lexer, parser, sema};
 
 const USAGE: &str = "\
@@ -55,29 +55,6 @@ sldiff — дифференциальный стенд SandyLang (этап 39, L
 Коды возврата: 0 — расхождений нет, 1 — найдены расхождения/ошибки,
 2 — ошибка CLI.
 ";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Verdict {
-    Exit(i32),
-    Signal(i32),
-    Timeout,
-}
-
-impl Verdict {
-    fn describe(self) -> String {
-        match self {
-            Verdict::Exit(c) => format!("exit {c}"),
-            Verdict::Signal(s) => format!("signal {s}"),
-            Verdict::Timeout => "timeout".to_string(),
-        }
-    }
-}
-
-struct RunOutcome {
-    verdict: Verdict,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
 
 struct Variant {
     name: &'static str,
@@ -119,7 +96,7 @@ struct Config {
     variants: Vec<usize>,
     repro_dir: PathBuf,
     max_steps: u64,
-    timeout: Duration,
+    timeout_ms: u64,
     inline_fns: bool,
 }
 
@@ -158,7 +135,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         variants: (0..VARIANTS.len()).collect(),
         repro_dir: PathBuf::from("docs/repro/stage39"),
         max_steps: sandyc::spec::DEFAULT_SLDIFF_MAX_STEPS,
-        timeout: Duration::from_millis(sandyc::spec::DEFAULT_SLDIFF_TIMEOUT_MS),
+        timeout_ms: sandyc::spec::DEFAULT_SLDIFF_TIMEOUT_MS,
         inline_fns: true,
     };
     let mut repro_dir_opt: Option<PathBuf> = None;
@@ -235,7 +212,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                     .ok()
                     .filter(|&n| n > 0)
                     .ok_or_else(|| format!("некорректный --timeout-ms `{v}`"))?;
-                cfg.timeout = Duration::from_millis(ms);
+                cfg.timeout_ms = ms;
                 i += 1;
             }
             "--no-inline-fns" => cfg.inline_fns = false,
@@ -251,78 +228,32 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     Ok(cfg)
 }
 
-/// Запустить ELF с таймаутом; вывод — через файлы (без дедлока пайпов).
-fn run_elf(exe: &Path, workdir: &Path, timeout: Duration) -> Result<RunOutcome, String> {
-    let out_path = workdir.join("run.out");
-    let err_path = workdir.join("run.err");
-    let out_file =
-        fs::File::create(&out_path).map_err(|e| format!("создание файла вывода: {e}"))?;
-    let err_file =
-        fs::File::create(&err_path).map_err(|e| format!("создание файла ошибок: {e}"))?;
-    let mut child = Command::new(exe)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(out_file))
-        .stderr(Stdio::from(err_file))
-        .spawn()
-        .map_err(|e| format!("запуск `{}`: {e}", exe.display()))?;
-    let started = Instant::now();
-    let status = loop {
-        match child
-            .try_wait()
-            .map_err(|e| format!("ожидание процесса: {e}"))?
-        {
-            Some(status) => break Some(status),
-            None => {
-                if started.elapsed() > timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-    };
-    let stdout = fs::read(&out_path).unwrap_or_default();
-    let stderr = fs::read(&err_path).unwrap_or_default();
-    let verdict = match status {
-        None => Verdict::Timeout,
-        Some(status) => match status.code() {
-            Some(code) => Verdict::Exit(code),
-            None => Verdict::Signal(status.signal().unwrap_or(-1)),
-        },
-    };
-    Ok(RunOutcome {
-        verdict,
-        stdout,
-        stderr,
-    })
-}
-
 /// Сравнить ожидание модели с фактическим запуском нативного ELF.
+/// Логика сравнения — общая (`sandyc::verify::compare_observables`); здесь
+/// только прежние тексты сообщений стенда.
 fn compare(expected: &RunOutcome, actual: &RunOutcome) -> Result<(), String> {
-    if expected.verdict != actual.verdict {
-        return Err(format!(
+    let comparison = compare_observables(expected, actual);
+    let Some(diff) = comparison.differences.first() else {
+        return Ok(());
+    };
+    match diff.observable {
+        "exit_status" => Err(format!(
             "исход: модель {}, натив {}",
             expected.verdict.describe(),
             actual.verdict.describe()
-        ));
-    }
-    if expected.stdout != actual.stdout {
-        return Err(format!(
+        )),
+        "stdout" => Err(format!(
             "stdout отличается: модель {} байт, натив {} байт (первые различия: {:?} vs {:?})",
             expected.stdout.len(),
             actual.stdout.len(),
             preview(&expected.stdout),
             preview(&actual.stdout)
-        ));
-    }
-    if !actual.stderr.is_empty() {
-        return Err(format!(
+        )),
+        _ => Err(format!(
             "неожиданный stderr нативного ELF: {:?}",
             String::from_utf8_lossy(&actual.stderr)
-        ));
+        )),
     }
-    Ok(())
 }
 
 fn preview(bytes: &[u8]) -> String {
@@ -372,19 +303,8 @@ fn run_model(src: &str, max_steps: u64) -> Result<RunOutcome, String> {
                 .join("; ")
         ));
     }
-    let result = run_program(&prog, ModelOptions::new(max_steps));
-    let verdict = match &result.outcome {
-        Outcome::Exit(code) => Verdict::Exit(*code),
-        Outcome::Trap(_) => Verdict::Signal(8), // SIGFPE
-        Outcome::StepLimit => return Err("модель: превышен лимит шагов".to_string()),
-        Outcome::Unsupported(m) => return Err(format!("модель: вне эталонной модели: {m}")),
-        Outcome::Undefined(m) => return Err(format!("модель: неопределённый исход: {m}")),
-    };
-    Ok(RunOutcome {
-        verdict,
-        stdout: result.stdout,
-        stderr: result.stderr,
-    })
+    let result = run_model_limited(&prog, max_steps, 0, &[]);
+    outcome_to_run(&result)
 }
 
 /// Итог по одному seed: генерация + проверка исходника.
@@ -454,7 +374,15 @@ fn check_source(cfg: &Config, src: &str, workdir: &Path) -> Vec<String> {
             outcomes.push(None);
             continue;
         }
-        let run = match run_elf(&exe, workdir, cfg.timeout) {
+        let run = match run_elf_limited(
+            &exe,
+            workdir,
+            &RunLimits {
+                timeout_ms: cfg.timeout_ms,
+                memory_bytes: 0,
+                max_output_bytes: 0,
+            },
+        ) {
             Ok(r) => r,
             Err(e) => {
                 problems.push(format!("вариант {}: {e}", variant.name));

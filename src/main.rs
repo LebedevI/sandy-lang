@@ -8,7 +8,7 @@ use std::process::Command;
 
 use sandyc::diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
 use sandyc::vectorize::OptimizationNote;
-use sandyc::{codegen, context, inline, lexer, parser, sema, spec, vectorize};
+use sandyc::{codegen, context, inline, lexer, limits, parser, sema, spec, vectorize, verify};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiagnosticsMode {
@@ -32,6 +32,15 @@ struct Options {
     no_vec: bool,
     vec_reduce: bool,
     strip: bool,
+    verify: bool,
+    allow_exec: bool,
+    compile_timeout_ms: Option<u64>,
+    compile_memory_bytes: Option<u64>,
+    timeout_ms: Option<u64>,
+    memory_bytes: Option<u64>,
+    max_steps: Option<u64>,
+    max_output_bytes: Option<u64>,
+    repro_dir: Option<PathBuf>,
 }
 
 struct CompileReport {
@@ -68,6 +77,9 @@ sandyc — компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)
   sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--bounds-check] [--check]
   sandyc <файл.sl> [--diagnostics=text|json]
   sandyc <файл.sl> --llm [--check] [-S] [-o <исполняемый>]
+  sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR]
+         [--compile-timeout-ms N] [--compile-memory-bytes N]
+         [--timeout-ms N] [--memory-bytes N] [--max-steps N] [--max-output-bytes N]
   sandyc --dump-spec
   sandyc --llm --context [<файл.sl>] [--token-budget N]
   sandyc [--llm] --dump-capabilities
@@ -78,9 +90,9 @@ sandyc — компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)
   --check         только лексер, парсер и sema; не создавать артефакты и не
                   запускать оптимизации, nasm и ld (несовместимо с -S и -o)
   --diagnostics=text|json  формат диагностики и отчёта сборки (по умолчанию text)
-  --llm           машинный режим для LLM: JSON-отчёт схемы v2, то же, что
-                  --diagnostics=json; совместим с --check, -S, -o и флагами
-                  оптимизаций, несовместим с --diagnostics=text
+  --llm           машинный режим для LLM: JSON-отчёт схемы 3, то же, что
+                  --diagnostics=json; совместим с --check, -S, -o, --verify и
+                  флагами оптимизаций, несовместим с --diagnostics=text
   --dump-spec     машинный манифест (spec_version 3): типы, операции с
                   категориями, коды и каталог диагностик (со stages),
                   оптимизации, грамматика, семантика, память, лимиты,
@@ -94,6 +106,26 @@ sandyc — компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)
                   в диапазоне 256..=200000, по умолчанию 4000
   --dump-capabilities  машинный ответ возможностей (схема v1), совпадает с
                   capabilities из --dump-spec; допустим с --llm и без него
+  --verify        верификация программы (только в JSON-режиме --llm или
+                  --diagnostics=json): сборка ELF, сравнение с эталонной
+                  моделью L1–L5 по exit_status/stdout/stderr; отчёт схемы 1
+                  (kind: verification), код 0 только при status=verified;
+                  нативный ELF компилируется и запускается только с --allow-exec
+  --allow-exec    осознанное разрешение компилировать и запускать нативный ELF
+                  в ограниченной среде (rlimit, таймаут, cwd — временный
+                  каталог, env_clear, stdin null); по умолчанию исполнение
+                  запрещено (status=denied); это не песочница ОС
+  --compile-timeout-ms N   таймаут компиляции в верификаторе (1..=600000, по
+                  умолчанию 10000)
+  --compile-memory-bytes N лимит памяти компиляции (1..=8589934592, по
+                  умолчанию 536870912)
+  --timeout-ms N  таймаут запуска ELF (1..=600000, по умолчанию 5000)
+  --memory-bytes N  лимит памяти ELF (1..=8589934592, по умолчанию 268435456)
+  --max-steps N   предел шагов модели (1..=1000000000, по умолчанию 5000000)
+  --max-output-bytes N  лимит вывода модели и ELF (1..=67108864, по
+                  умолчанию 1048576)
+  --repro-dir DIR каталог для сохранения исходника и отчёта при mismatch/
+                  timeout/limit (только с --verify)
   -v              подробный вывод по этапам (только text-режим)
   --bounds-check  проверять границы всех обращений к памяти: переполнение буфера
                   даёт PANIC в stderr и код 101 вместо тихой порчи данных
@@ -121,6 +153,41 @@ fn cli_diagnostic_details(
     diagnostic
 }
 
+fn parse_limit_value(
+    args: &[OsString],
+    index: usize,
+    option: &str,
+    min: u64,
+    max: u64,
+) -> Result<u64, Diagnostic> {
+    let Some(value) = args.get(index) else {
+        return Err(cli_diagnostic_details(
+            DiagnosticCode::CliUsage,
+            format!("после `{option}` требуется число"),
+            &[
+                ("reason", "missing_value".to_string()),
+                ("option", option.to_string()),
+            ],
+        ));
+    };
+    let parsed = value
+        .to_str()
+        .and_then(|text| text.parse::<u64>().ok())
+        .filter(|value| (min..=max).contains(value));
+    match parsed {
+        Some(parsed) => Ok(parsed),
+        None => Err(cli_diagnostic_details(
+            DiagnosticCode::CliUsage,
+            format!("`{option}` ожидает целое число в диапазоне {min}..={max}"),
+            &[
+                ("reason", "invalid_value".to_string()),
+                ("option", option.to_string()),
+                ("value", value.to_string_lossy().into_owned()),
+            ],
+        )),
+    }
+}
+
 fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
@@ -139,6 +206,15 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
     let mut no_vec = false;
     let mut vec_reduce = false;
     let mut strip = false;
+    let mut verify = false;
+    let mut allow_exec = false;
+    let mut compile_timeout_ms: Option<u64> = None;
+    let mut compile_memory_bytes: Option<u64> = None;
+    let mut timeout_ms: Option<u64> = None;
+    let mut memory_bytes: Option<u64> = None;
+    let mut max_steps: Option<u64> = None;
+    let mut max_output_bytes: Option<u64> = None;
+    let mut repro_dir: Option<PathBuf> = None;
 
     let mut index = 0;
     while index < args.len() {
@@ -222,6 +298,82 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--no-vec" => no_vec = true,
             "--vec-reduce" => vec_reduce = true,
             "--strip" => strip = true,
+            "--verify" => verify = true,
+            "--allow-exec" => allow_exec = true,
+            "--compile-timeout-ms" => {
+                index += 1;
+                compile_timeout_ms = Some(parse_limit_value(
+                    args,
+                    index,
+                    "--compile-timeout-ms",
+                    spec::VERIFY_COMPILE_TIMEOUT_MS_MIN,
+                    spec::VERIFY_COMPILE_TIMEOUT_MS_MAX,
+                )?);
+            }
+            "--compile-memory-bytes" => {
+                index += 1;
+                compile_memory_bytes = Some(parse_limit_value(
+                    args,
+                    index,
+                    "--compile-memory-bytes",
+                    spec::VERIFY_MEMORY_BYTES_MIN,
+                    spec::VERIFY_MEMORY_BYTES_MAX,
+                )?);
+            }
+            "--timeout-ms" => {
+                index += 1;
+                timeout_ms = Some(parse_limit_value(
+                    args,
+                    index,
+                    "--timeout-ms",
+                    spec::VERIFY_TIMEOUT_MS_MIN,
+                    spec::VERIFY_TIMEOUT_MS_MAX,
+                )?);
+            }
+            "--memory-bytes" => {
+                index += 1;
+                memory_bytes = Some(parse_limit_value(
+                    args,
+                    index,
+                    "--memory-bytes",
+                    spec::VERIFY_MEMORY_BYTES_MIN,
+                    spec::VERIFY_MEMORY_BYTES_MAX,
+                )?);
+            }
+            "--max-steps" => {
+                index += 1;
+                max_steps = Some(parse_limit_value(
+                    args,
+                    index,
+                    "--max-steps",
+                    spec::VERIFY_MAX_STEPS_MIN,
+                    spec::VERIFY_MAX_STEPS_MAX,
+                )?);
+            }
+            "--max-output-bytes" => {
+                index += 1;
+                max_output_bytes = Some(parse_limit_value(
+                    args,
+                    index,
+                    "--max-output-bytes",
+                    spec::VERIFY_MAX_OUTPUT_BYTES_MIN,
+                    spec::VERIFY_MAX_OUTPUT_BYTES_MAX,
+                )?);
+            }
+            "--repro-dir" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(cli_diagnostic_details(
+                        DiagnosticCode::CliUsage,
+                        "после `--repro-dir` требуется путь",
+                        &[
+                            ("reason", "missing_value".to_string()),
+                            ("option", "--repro-dir".to_string()),
+                        ],
+                    ));
+                };
+                repro_dir = Some(PathBuf::from(value));
+            }
             "-o" | "--output" => {
                 index += 1;
                 let Some(path) = args.get(index) else {
@@ -274,6 +426,88 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         index += 1;
     }
 
+    if verify {
+        let json_mode = llm || diagnostics == DiagnosticsMode::Json;
+        let conflict = if output.is_some() {
+            Some("-o")
+        } else if asm_only {
+            Some("-S")
+        } else if check {
+            Some("--check")
+        } else if dump_spec {
+            Some("--dump-spec")
+        } else if context {
+            Some("--context")
+        } else if dump_capabilities {
+            Some("--dump-capabilities")
+        } else if token_budget.is_some() {
+            Some("--token-budget")
+        } else if verbose {
+            Some("-v")
+        } else if bounds_check {
+            Some("--bounds-check")
+        } else if no_inline {
+            Some("--no-inline")
+        } else if no_vec {
+            Some("--no-vec")
+        } else if vec_reduce {
+            Some("--vec-reduce")
+        } else if strip {
+            Some("--strip")
+        } else {
+            None
+        };
+        if let Some(other) = conflict {
+            return Err(cli_diagnostic_details(
+                DiagnosticCode::CliConflict,
+                format!("`--verify` несовместим с `{other}`"),
+                &[
+                    ("flag", "--verify".to_string()),
+                    ("conflicts_with", other.to_string()),
+                ],
+            ));
+        }
+        if !json_mode {
+            return Err(cli_diagnostic_details(
+                DiagnosticCode::CliUsage,
+                "`--verify` допустим только в JSON-режиме (`--llm` или `--diagnostics=json`)",
+                &[
+                    ("reason", "verify_requires_json_mode".to_string()),
+                    ("option", "--verify".to_string()),
+                ],
+            ));
+        }
+    } else {
+        let stray = if allow_exec {
+            Some("--allow-exec")
+        } else if compile_timeout_ms.is_some() {
+            Some("--compile-timeout-ms")
+        } else if compile_memory_bytes.is_some() {
+            Some("--compile-memory-bytes")
+        } else if timeout_ms.is_some() {
+            Some("--timeout-ms")
+        } else if memory_bytes.is_some() {
+            Some("--memory-bytes")
+        } else if max_steps.is_some() {
+            Some("--max-steps")
+        } else if max_output_bytes.is_some() {
+            Some("--max-output-bytes")
+        } else if repro_dir.is_some() {
+            Some("--repro-dir")
+        } else {
+            None
+        };
+        if let Some(option) = stray {
+            return Err(cli_diagnostic_details(
+                DiagnosticCode::CliUsage,
+                format!("`{option}` допустим только вместе с `--verify`"),
+                &[
+                    ("reason", "requires_verify".to_string()),
+                    ("option", option.to_string()),
+                ],
+            ));
+        }
+    }
     if dump_spec
         && (input.is_some()
             || output.is_some()
@@ -455,6 +689,15 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         no_vec,
         vec_reduce,
         strip,
+        verify,
+        allow_exec,
+        compile_timeout_ms,
+        compile_memory_bytes,
+        timeout_ms,
+        memory_bytes,
+        max_steps,
+        max_output_bytes,
+        repro_dir,
     })
 }
 
@@ -507,6 +750,38 @@ fn main() {
         }
         return;
     }
+    if opts.verify {
+        let input = opts.input.clone().expect("входной файл проверен в CLI");
+        let verify_limits = verify::VerifyLimits {
+            compile_timeout_ms: opts
+                .compile_timeout_ms
+                .unwrap_or(spec::VERIFY_COMPILE_TIMEOUT_MS_DEFAULT),
+            compile_memory_bytes: opts
+                .compile_memory_bytes
+                .unwrap_or(spec::VERIFY_COMPILE_MEMORY_BYTES_DEFAULT),
+            run_timeout_ms: opts.timeout_ms.unwrap_or(spec::VERIFY_TIMEOUT_MS_DEFAULT),
+            run_memory_bytes: opts
+                .memory_bytes
+                .unwrap_or(spec::VERIFY_MEMORY_BYTES_DEFAULT),
+            max_steps: opts.max_steps.unwrap_or(spec::VERIFY_MAX_STEPS_DEFAULT),
+            max_output_bytes: opts
+                .max_output_bytes
+                .unwrap_or(spec::VERIFY_MAX_OUTPUT_BYTES_DEFAULT),
+        };
+        let (json, code) = verify::run_verify(
+            &input,
+            &verify_limits,
+            verify::ExecutePolicy {
+                allow_exec: opts.allow_exec,
+            },
+            opts.repro_dir.as_deref(),
+        );
+        println!("{json}");
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return;
+    }
 
     let diagnostics = opts.diagnostics;
     let report = compile(opts);
@@ -552,16 +827,11 @@ fn compile(opts: Options) -> CompileReport {
     let mut report = CompileReport::new(src_name.clone());
     let verbose = opts.verbose && opts.diagnostics == DiagnosticsMode::Text;
 
-    let src = match fs::read_to_string(&input) {
+    let src = match limits::read_source_limited(&input) {
         Ok(src) => src,
-        Err(error) => {
-            let message = format!("не удалось прочитать `{}`: {error}", input.display());
-            report.fail(
-                Diagnostic::new(DiagnosticCode::Io, Stage::Io, None, &message)
-                    .with_detail("operation", "read")
-                    .with_detail("path", input.display().to_string()),
-                message,
-            );
+        Err(diagnostic) => {
+            let message = diagnostic.message.clone();
+            report.fail(diagnostic, message);
             return report;
         }
     };

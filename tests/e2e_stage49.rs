@@ -329,6 +329,7 @@ fn canonical_details(code: DiagnosticCode) -> (BTreeMap<&'static str, String>, &
         DiagnosticCode::Io => {
             d.insert("operation", "read".into());
             d.insert("path", "x.sl".into());
+            d.insert("reason", "not_found".into());
             "check_path"
         }
         DiagnosticCode::LexInvalidChar => {
@@ -947,6 +948,7 @@ fn details_completeness_live() {
     let d = &json.get("diagnostics").array()[0];
     assert_eq!(d.get("code").string(), "E_IO");
     assert_eq!(d.get("details").get("operation").string(), "read");
+    assert_eq!(d.get("details").get("reason").string(), "not_found");
     assert!(
         d.get("details")
             .get("path")

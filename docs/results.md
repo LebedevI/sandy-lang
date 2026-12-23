@@ -1368,3 +1368,66 @@
   `docs/plans/stage-54.md` (статус «в работе», E54-01 закрыт),
   `docs/plans/ROADMAP-AI.md` (E54-01 `[x]`), `docs/plans/README.md`,
   `README.md` (счётчики тестов).
+
+## Этап 50 — верификация программ и безопасность недоверенного ввода — 23.12.2026
+
+* **Схема верификации**: `sandyc <файл.sl> --llm --verify [--allow-exec]` —
+  один JSON-объект схемы 1 (`schema_version: 1`, `kind: "verification"`,
+  `spec_version: 3`) с фиксированным порядком полей `schema_version`, `kind`,
+  `spec_version`, `compiler_version`, `status`, `reason`, `file`, `policy`,
+  `limits`, `coverage`, `model`, `native`, `comparison`, `diagnostics`,
+  `repro`; коды 0 (`verified`)/1 (любой другой статус)/2 (CLI). Статусы:
+  `verified`, `mismatch`, `unsupported`, `nondeterministic`, `denied`,
+  `timeout`, `limit`, `error`; `comparison.full_equivalence: false`,
+  `scope: ["exit_status","stdout","stderr"]`, `memory_effects: not_compared`.
+* **Политика**: по умолчанию исполнение запрещено (`status: "denied"`,
+  `reason: "execution_denied"`, натив не компилируется и не запускается);
+  `--allow-exec` — компиляция/запуск в ограниченной среде (`setrlimit`
+  `RLIMIT_AS`/`CPU`/`FSIZE`/`CORE=0`, wall-таймаут, `cwd` — приватный
+  `TempDir` 0700 с RAII-удалением, `env_clear` + минимальные
+  `PATH`/`HOME`/`SANDY_NASM`/`SANDY_LD`, stdin null, `argv[0] = "prog"`); это
+  не песочница ОС.
+* **Лимиты**: вход 2 097 152 Б (всегда, `E_IO` с `details.reason` ∈
+  `too_large`/`invalid_utf8`/`not_found`/`permission_denied`/`io_error`,
+  `limit` 2097152, чтение не более `лимит+1` байт); верификатор — компиляция
+  10 000 мс / 536 870 912 Б, ELF 5 000 мс / 268 435 456 Б / 1 048 576 Б
+  вывода, модель 5 000 000 шагов / 1 048 576 Б вывода / `memory::MAX_MEMORY`
+  268 435 456 Б; все меняются флагами в диапазонах из `--dump-spec`.
+* **Код**: новые `src/limits.rs` (301 строка: `read_source_limited`,
+  `TempDir`, `safe_stem`, `write_new`) и `src/verify.rs` (1 745 строк:
+  `run_elf_limited`, `run_model_limited`, `outcome_to_run`,
+  `compare_observables`, `collect_coverage`, `VerifyLimits`, `ExecutePolicy`,
+  `run_verify`); `interp::Options::max_output_bytes` и
+  `Outcome::OutputLimit`; `memory::MAX_MEMORY` публичная; `sldiff` переведён
+  на общие примитивы `verify` без изменения CLI/дефолтов/вывода/repro;
+  `slref` и `--context` читают вход через `read_source_limited`.
+* **`--dump-spec`** (схема 3 сохранена): `limits.compiler.source_bytes`
+  2097152 (примечание без `A46-04`), `limits.verification` — 8 ключей,
+  `capabilities.verify` `true`, `unsupported.ai_commands` без
+  `--verify (этап 50)`; **37 371 Б**, sha256
+  `8a546eb9936ff7efc689849f517ee9b797982a3737ff5655657b2504a7c2c6d1`
+  (baseline 37 145 Б `f1a68f04…`); `operations` 171, `types` 11,
+  `diagnostic_catalog` 23 без изменений.
+* **Тесты**: `tests/e2e_stage50.rs` — 13 тестов (схема/порядок/детерминизм на
+  `exit42`/`02_while_sum`/`03_vec8f`/`demo_report`; отказ политики; unsupported
+  `avx.rsqrt_ps` и undefined `i64.ctz 0`; nondeterministic `time.now_ns`/
+  `thread.spawn` и external `sys.open`; ошибки источника и лимит 2 МиБ;
+  лимиты модели; лимиты компиляции и `compile_failed`; таймаут/лимит памяти
+  натива и repro; unit-тест `compare_observables`; CLI-конфликты и диапазоны;
+  `--dump-spec`/`--dump-capabilities`/`--context`; экранирование JSON на
+  «враждебных» путях; закрытие этапа в реестрах), unit-тесты
+  `src/limits.rs` (5) и `src/interp.rs` (2). Всего `cargo test` —
+  **425 passed, 0 failed, 64 suites** (410 интеграционных + 15 unit,
+  58 файлов тестов); `status.py --write` (`tests: 425`, `test_files: 58`,
+  `src_files: 22`, `src_loc: 22596`).
+* **Кодоген/ABI**: не менялись — `.asm` 27 базовых исходников (без новых
+  `snake_10x10_ai`) побайтово совпал со сборкой компилятором HEAD до изменений
+  и дал сводный sha256 `38866c225f8e3329232fbffe6dd1368abf8665e1f6b55718b1c7345da6161656`; прежний эталон
+  `96772997…` относился к версии `projects/snake/snake.sl` до коммита `d64a618`.
+* **CI**: `scripts/ci.sh` — 10-й шаг «Верификация эталона (`--llm --verify`)»:
+  `examples/exit42.sl --llm --verify --allow-exec` (TMPDIR — приватный
+  каталог), ровно один JSON-объект схемы 1, `status: "verified"`, пустой
+  stderr, временные каталоги удалены; локальный прогон — `CI OK` (425 тестов,
+  44/44 сборки, ELF/ISA 0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`).
+* **Закрыто**: `A46-03`, `A46-04`; частично `A46-10` (контракт отчёта
+  верификации схемы 1 валидируется тестами; формальные JSON Schema — этап 53).

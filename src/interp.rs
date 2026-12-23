@@ -356,6 +356,9 @@ pub struct Options {
     pub max_steps: u64,
     /// Аргументы программы (argv[1..]); argv[0] в модели — `"prog"`.
     pub args: Vec<String>,
+    /// Предел суммарного вывода в stdout в байтах; 0 — без ограничения
+    /// (этап 50, используется верификатором).
+    pub max_output_bytes: u64,
 }
 
 impl Options {
@@ -363,7 +366,14 @@ impl Options {
         Self {
             max_steps,
             args: Vec::new(),
+            max_output_bytes: 0,
         }
+    }
+
+    /// Задать предел вывода модели (0 — без ограничения).
+    pub fn with_max_output_bytes(mut self, bytes: u64) -> Self {
+        self.max_output_bytes = bytes;
+        self
     }
 }
 
@@ -389,6 +399,8 @@ pub enum Outcome {
     Trap(Trap),
     /// Превышен `max_steps`.
     StepLimit,
+    /// Превышен предел вывода в stdout (`max_output_bytes`, этап 50).
+    OutputLimit,
     /// Операция или конструкция вне эталонной модели L1–L5.
     Unsupported(String),
     /// Исход не определён семантикой (например, `_start` без `sys.exit`).
@@ -410,6 +422,7 @@ pub struct RunResult {
 enum Err {
     Trap(Trap),
     StepLimit,
+    OutputLimit,
     Unsupported(String),
     Undefined(String),
     Exit(i32),
@@ -426,6 +439,7 @@ struct Interp<'a> {
     stderr: Vec<u8>,
     steps: u64,
     max_steps: u64,
+    max_output_bytes: u64,
     depth: usize,
     memory: Memory,
     args: Vec<String>,
@@ -445,6 +459,7 @@ pub fn run_program(prog: &Program, opts: Options) -> RunResult {
         stderr: Vec::new(),
         steps: 0,
         max_steps: opts.max_steps,
+        max_output_bytes: opts.max_output_bytes,
         depth: 0,
         memory: Memory::new(),
         args: opts.args,
@@ -461,6 +476,7 @@ pub fn run_program(prog: &Program, opts: Options) -> RunResult {
                 Err(Err::Exit(code)) => Outcome::Exit(code),
                 Err(Err::Trap(t)) => Outcome::Trap(t),
                 Err(Err::StepLimit) => Outcome::StepLimit,
+                Err(Err::OutputLimit) => Outcome::OutputLimit,
                 Err(Err::Unsupported(m)) => Outcome::Unsupported(m),
                 Err(Err::Undefined(m)) => Outcome::Undefined(m),
             }
@@ -480,6 +496,19 @@ impl<'a> Interp<'a> {
         if self.steps > self.max_steps {
             return Err(Err::StepLimit);
         }
+        Ok(())
+    }
+
+    /// Записать байты в stdout с учётом предела `max_output_bytes` (0 — без
+    /// ограничения): при превышении вывод не дописывается, возвращается
+    /// `OutputLimit`.
+    fn emit_stdout(&mut self, bytes: &[u8]) -> Result<(), Err> {
+        if self.max_output_bytes != 0
+            && self.stdout.len() as u64 + bytes.len() as u64 > self.max_output_bytes
+        {
+            return Err(Err::OutputLimit);
+        }
+        self.stdout.extend_from_slice(bytes);
         Ok(())
     }
 
@@ -604,17 +633,17 @@ impl<'a> Interp<'a> {
             }
             "print.i64" => {
                 let v = self.eval_i64_arg(op, args, 0, frame)?;
-                self.stdout.extend_from_slice(&format_i64(v));
+                self.emit_stdout(&format_i64(v))?;
                 return Ok(SlotValue::Void);
             }
             "print.hex64" => {
                 let v = self.eval_i64_arg(op, args, 0, frame)?;
-                self.stdout.extend_from_slice(&format_hex64(v));
+                self.emit_stdout(&format_hex64(v))?;
                 return Ok(SlotValue::Void);
             }
             "print.f64" => {
                 let v = self.eval_f64_arg(op, args, 0, frame)?;
-                self.stdout.extend_from_slice(&format_f64(v));
+                self.emit_stdout(&format_f64(v))?;
                 return Ok(SlotValue::Void);
             }
             "print.str" => {
@@ -625,7 +654,7 @@ impl<'a> Interp<'a> {
                         "print.str требует строковый литерал (как кодоген)".to_string(),
                     ));
                 };
-                self.stdout.extend_from_slice(value.as_bytes());
+                self.emit_stdout(value.as_bytes())?;
                 return Ok(SlotValue::Void);
             }
             "str.len" => {
@@ -1159,4 +1188,38 @@ fn i32x4_to_bytes(v: [i32; 4]) -> [u8; 16] {
         out[i * 4..i * 4 + 4].copy_from_slice(&lane.to_le_bytes());
     }
     out
+}
+
+#[cfg(test)]
+mod output_limit_tests {
+    use super::{Options, Outcome, RunResult, run_program};
+    use crate::{lexer, parser, sema};
+
+    const LOOP_SRC: &str = "(fn _start () void\
+        (let (i i64) 0)\
+        (while (i64.lt i 1000) (print.i64 i) (set i (i64.add i 1)))\
+        (sys.exit 0))\n";
+
+    fn run(src: &str, opts: Options) -> RunResult {
+        let tokens = lexer::tokenize(src).expect("лексер");
+        let prog = parser::parse(&tokens).expect("парсер");
+        sema::check(&prog).expect("sema");
+        run_program(&prog, opts)
+    }
+
+    #[test]
+    fn model_output_limit_stops_before_max_steps() {
+        let result = run(LOOP_SRC, Options::new(1_000_000).with_max_output_bytes(16));
+        assert_eq!(result.outcome, Outcome::OutputLimit);
+        assert!(result.steps < 1_000_000, "шагов: {}", result.steps);
+        assert!(result.stdout.len() <= 16, "вывод: {}", result.stdout.len());
+    }
+
+    #[test]
+    fn model_without_output_limit_keeps_previous_behavior() {
+        let result = run(LOOP_SRC, Options::new(1_000_000));
+        assert_eq!(result.outcome, Outcome::Exit(0));
+        assert!(result.stdout.len() > 16);
+        assert_eq!(Options::new(10).max_output_bytes, 0);
+    }
 }

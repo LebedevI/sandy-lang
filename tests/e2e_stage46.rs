@@ -96,8 +96,9 @@ fn ai_cli_gaps_probed_on_live_binary() {
 
     // A46-02/03/06/07: предложенные ARCH.md команды пока отсутствуют — ровно
     // один JSON-объект, код 2, stderr пуст, E_CLI_USAGE. Этап 48 закрыл
-    // `--context` и `--dump-capabilities` (их проверки — в `e2e_stage48`).
-    for flag in ["--verify", "--explain", "--compile"] {
+    // `--context` и `--dump-capabilities` (их проверки — в `e2e_stage48`),
+    // этап 50 — `--verify` (проверки — в `e2e_stage50`).
+    for flag in ["--explain", "--compile"] {
         let out = run(&["--llm", flag, example_arg]);
         assert_eq!(out.status.code(), Some(2), "флаг {flag}");
         assert!(out.stderr.is_empty(), "флаг {flag}: stderr не пуст");

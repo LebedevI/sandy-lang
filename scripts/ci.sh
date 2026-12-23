@@ -8,7 +8,9 @@
 #   структуры ELF и ISA Sandy Bridge (scripts/check-elf.py);
 #   8) детерминизм .asm и ELF (scripts/check-determinism.sh);
 #   9) ограниченный differential-прогон sldiff L1–L6 с сохранением repro в
-#   target/ci-repro. Расширенный прогон — отдельно: scripts/diff-fuzz.sh.
+#   target/ci-repro; 10) быстрый смоук верификации `--llm --verify` на
+#   эталоне (схема 1, status=verified, без временных каталогов). Расширенный
+#   прогон — отдельно: scripts/diff-fuzz.sh.
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 cd "$(dirname "$0")/.."
@@ -95,5 +97,44 @@ for level in 1 2 3 4 5 6; do
     exit "$rc"
   fi
 done
+
+say "Верификация эталона (--llm --verify)"
+VERIFY_TMP="$WORK/verify-tmp"
+rm -rf "$VERIFY_TMP"
+mkdir -p "$VERIFY_TMP"
+verify_out="$WORK/verify.json"
+if ! TMPDIR="$VERIFY_TMP" "$SANDYC" examples/exit42.sl --llm --verify --allow-exec \
+  >"$verify_out" 2>"$WORK/verify.err"; then
+  echo "ci: --llm --verify завершился с ошибкой" >&2
+  cat "$WORK/verify.err" >&2 || true
+  exit 1
+fi
+if [ -s "$WORK/verify.err" ]; then
+  echo "ci: --llm --verify написал в stderr" >&2
+  exit 1
+fi
+if [ "$(wc -l < "$verify_out")" -ne 1 ]; then
+  echo "ci: --llm --verify должен печатать ровно один JSON-объект одной строкой" >&2
+  exit 1
+fi
+python3 - "$verify_out" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], "rb") as fh:
+    raw = fh.read()
+assert raw.endswith(b"\n") and raw.count(b"\n") == 1, "ожидался один перевод строки"
+obj = json.loads(raw)
+assert obj["schema_version"] == 1, obj.get("schema_version")
+assert obj["kind"] == "verification", obj.get("kind")
+assert obj["status"] == "verified", obj.get("status")
+assert obj["reason"] is None, obj.get("reason")
+assert obj["comparison"]["full_equivalence"] is False
+PY
+if [ -n "$(ls -A "$VERIFY_TMP")" ]; then
+  echo "ci: после --llm --verify остались временные каталоги: $(ls -A "$VERIFY_TMP")" >&2
+  exit 1
+fi
+echo "верификация эталона: verified, схема 1"
 
 say "CI OK"

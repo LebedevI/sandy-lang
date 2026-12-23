@@ -13,6 +13,8 @@ use crate::ast::Ty;
 use crate::codegen::MMAP_CAP;
 use crate::diagnostic::{DiagnosticCode, escape_json, recommendation_for};
 use crate::interp::{DEFAULT_MAX_STEPS, MAX_CALL_DEPTH};
+use crate::limits::MAX_SOURCE_BYTES;
+use crate::memory::MAX_MEMORY;
 use crate::parser::MAX_NESTING;
 use crate::sema::{BUILTIN_OPS, BuiltinOp, MAX_INT_PARAMS, MAX_VEC_PARAMS};
 use crate::vectorize::{OptimizationCategory, OptimizationReason};
@@ -23,6 +25,29 @@ pub const REPORT_SCHEMA_VERSION: u32 = 3;
 /// Дефолты CLI-инструментов модели (используются `slref`/`sldiff` и экспортом).
 pub const DEFAULT_SLDIFF_MAX_STEPS: u64 = 5_000_000;
 pub const DEFAULT_SLDIFF_TIMEOUT_MS: u64 = 5000;
+
+/// Дефолты и диапазоны лимитов верификатора (`--llm --verify`, этап 50).
+pub const VERIFY_COMPILE_TIMEOUT_MS_DEFAULT: u64 = 10_000;
+pub const VERIFY_COMPILE_TIMEOUT_MS_MIN: u64 = 1;
+pub const VERIFY_COMPILE_TIMEOUT_MS_MAX: u64 = 600_000;
+pub const VERIFY_COMPILE_MEMORY_BYTES_DEFAULT: u64 = 536_870_912;
+pub const VERIFY_MEMORY_BYTES_DEFAULT: u64 = 268_435_456;
+pub const VERIFY_MEMORY_BYTES_MIN: u64 = 1;
+pub const VERIFY_MEMORY_BYTES_MAX: u64 = 8_589_934_592;
+pub const VERIFY_TIMEOUT_MS_DEFAULT: u64 = 5_000;
+pub const VERIFY_TIMEOUT_MS_MIN: u64 = 1;
+pub const VERIFY_TIMEOUT_MS_MAX: u64 = 600_000;
+pub const VERIFY_MAX_STEPS_DEFAULT: u64 = 5_000_000;
+pub const VERIFY_MAX_STEPS_MIN: u64 = 1;
+pub const VERIFY_MAX_STEPS_MAX: u64 = 1_000_000_000;
+pub const VERIFY_MAX_OUTPUT_BYTES_DEFAULT: u64 = 1_048_576;
+pub const VERIFY_MAX_OUTPUT_BYTES_MIN: u64 = 1;
+pub const VERIFY_MAX_OUTPUT_BYTES_MAX: u64 = 67_108_864;
+
+/// Уровни эталонной модели и генератора (единый источник для `capabilities`
+/// и отчёта верификации).
+pub const MODEL_LEVELS: &[&str] = &["L1", "L2", "L3", "L4", "L5"];
+pub const GENERATOR_LEVELS: &[&str] = &["L1", "L2", "L3", "L4", "L5", "L6"];
 
 const TYPES: &[Ty] = &[
     Ty::Void,
@@ -591,8 +616,8 @@ pub(crate) fn memory_json() -> String {
 
 pub(crate) fn limits_json() -> String {
     format!(
-        "{{\"compiler\":{{\"source_bytes\":null,\"source_bytes_note\":{},\"nesting_depth\":{}}},\"abi\":{{\"max_integer_params\":{},\"max_vector_float_params\":{}}},\"runtime\":{{\"mmap_table_entries\":{},\"atomic_alignment_bytes\":8,\"futex_alignment_bytes\":4}},\"model\":{{\"slref_default_max_steps\":{},\"slref_max_call_depth\":{},\"sldiff_default_max_steps\":{},\"sldiff_default_timeout_ms\":{}}}}}",
-        jstr("не ограничен компилятором (пробел A46-04, этап 50)"),
+        "{{\"compiler\":{{\"source_bytes\":{MAX_SOURCE_BYTES},\"source_bytes_note\":{},\"nesting_depth\":{}}},\"abi\":{{\"max_integer_params\":{},\"max_vector_float_params\":{}}},\"runtime\":{{\"mmap_table_entries\":{},\"atomic_alignment_bytes\":8,\"futex_alignment_bytes\":4}},\"model\":{{\"slref_default_max_steps\":{},\"slref_max_call_depth\":{},\"sldiff_default_max_steps\":{},\"sldiff_default_timeout_ms\":{}}},\"verification\":{}}}",
+        jstr("жёсткий лимит размера входного `.sl` (всегда, этап 50)"),
         MAX_NESTING,
         MAX_INT_PARAMS,
         MAX_VEC_PARAMS,
@@ -600,7 +625,23 @@ pub(crate) fn limits_json() -> String {
         DEFAULT_MAX_STEPS,
         MAX_CALL_DEPTH,
         DEFAULT_SLDIFF_MAX_STEPS,
-        DEFAULT_SLDIFF_TIMEOUT_MS
+        DEFAULT_SLDIFF_TIMEOUT_MS,
+        verification_limits_json()
+    )
+}
+
+/// Объект `limits.verification` (дефолты верификатора этапа 50).
+pub(crate) fn verification_limits_json() -> String {
+    format!(
+        "{{\"compile_timeout_ms\":{},\"compile_memory_bytes\":{},\"run_timeout_ms\":{},\"run_memory_bytes\":{},\"model_max_steps\":{},\"model_max_output_bytes\":{},\"model_memory_bytes\":{},\"source_bytes\":{}}}",
+        VERIFY_COMPILE_TIMEOUT_MS_DEFAULT,
+        VERIFY_COMPILE_MEMORY_BYTES_DEFAULT,
+        VERIFY_TIMEOUT_MS_DEFAULT,
+        VERIFY_MEMORY_BYTES_DEFAULT,
+        VERIFY_MAX_STEPS_DEFAULT,
+        VERIFY_MAX_OUTPUT_BYTES_DEFAULT,
+        MAX_MEMORY,
+        MAX_SOURCE_BYTES
     )
 }
 
@@ -697,7 +738,6 @@ pub(crate) fn unsupported_json() -> String {
             "вызов inline fn в условии while"
         ]),
         json_str_array(&[
-            "--verify (этап 50)",
             "--explain (этап 51)",
             "MCP-сервер (этап 52)",
             "docs/ai/* (этап 53)"
@@ -719,7 +759,7 @@ pub(crate) fn capabilities_json() -> String {
     );
     let _ = write!(
         out,
-        "\"context\":true,\"verify\":false,\"explain\":false,\"dump_capabilities\":true,\"mcp\":false,\"docs_ai\":false,"
+        "\"context\":true,\"verify\":true,\"explain\":false,\"dump_capabilities\":true,\"mcp\":false,\"docs_ai\":false,"
     );
     let _ = write!(
         out,
@@ -728,8 +768,8 @@ pub(crate) fn capabilities_json() -> String {
     let _ = write!(
         out,
         ",\"model_levels\":{},\"generator_levels\":{}",
-        json_str_array(&["L1", "L2", "L3", "L4", "L5"]),
-        json_str_array(&["L1", "L2", "L3", "L4", "L5", "L6"])
+        json_str_array(MODEL_LEVELS),
+        json_str_array(GENERATOR_LEVELS)
     );
     out.push('}');
     out

@@ -17,12 +17,12 @@
 //! программы.
 
 use std::env;
-use std::fs;
 use std::io::Write;
 use std::process::exit;
 
 use sandyc::diagnostic::Diagnostic;
 use sandyc::interp::{Options, Outcome, Trap, run_program};
+use sandyc::limits::read_source_limited;
 use sandyc::{lexer, parser, sema};
 
 const USAGE: &str = "\
@@ -95,10 +95,10 @@ fn main() {
         eprint!("{USAGE}");
         exit(2);
     };
-    let src = match fs::read_to_string(&path) {
+    let src = match read_source_limited(std::path::Path::new(&path)) {
         Ok(src) => src,
-        Err(error) => {
-            eprintln!("slref: error: не удалось прочитать `{path}`: {error}");
+        Err(diagnostic) => {
+            eprintln!("slref: error: {}", diagnostic.message);
             exit(2);
         }
     };
@@ -121,13 +121,9 @@ fn main() {
         exit(2);
     }
 
-    let result = run_program(
-        &prog,
-        Options {
-            max_steps,
-            args: prog_args,
-        },
-    );
+    let mut model_opts = Options::new(max_steps);
+    model_opts.args = prog_args;
+    let result = run_program(&prog, model_opts);
     let mut stdout = std::io::stdout().lock();
     let _ = stdout.write_all(&result.stdout);
     let _ = stdout.flush();
@@ -147,6 +143,10 @@ fn main() {
         }
         Outcome::StepLimit => {
             eprintln!("slref: limit: превышен лимит шагов ({max_steps})");
+            exit(4);
+        }
+        Outcome::OutputLimit => {
+            eprintln!("slref: limit: превышен лимит вывода");
             exit(4);
         }
         Outcome::Unsupported(msg) => {

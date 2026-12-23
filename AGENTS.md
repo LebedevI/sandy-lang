@@ -33,8 +33,9 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
 
 Источник истины по языку — `SPEC.md`; машинные факты сборки — `STATUS.md`
 (сверяется `scripts/status.py --check`); `ARCH.md` — исходное техзадание
-(промпт), а не документация текущего состояния: его предложения (`--verify`,
-`--explain`, `--context`, `docs/ai/*`, MCP) в компиляторе не реализованы.
+(промпт), а не документация текущего состояния: его предложения (`--explain`,
+`docs/ai/*`, MCP) в компиляторе не реализованы (`--context`, `--dump-capabilities`
+и `--llm --verify` реализованы этапами 48/50).
 Не выдумывай конструкции и флаги: проверяй по `SPEC.md`, `sandyc -h`,
 `sandyc --dump-spec`, `STATUS.md`.
 
@@ -52,8 +53,9 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
    затем нужный раздел. Основные: §1 платформа и запреты, §3 типы,
    §4 грамматика и §4.1 требования к программе, §5 формы, §6 все операции,
    §7 память и `--bounds-check`, §8 ABI и автовекторизация, §9 диагностика,
-   §10 CLI, `--dump-spec` и `--context`/`--dump-capabilities` (§10.1–10.3),
-   §12 чек-лист генератора кода, §13 эталонная модель (`slref`/`slgen`/`sldiff`).
+   §10 CLI, `--dump-spec`, `--context`/`--dump-capabilities` и `--llm --verify`
+   (§10.1–10.4), §12 чек-лист генератора кода, §13 эталонная модель
+   (`slref`/`slgen`/`sldiff`).
 5. `ARCH.md` — только как контекст задачи; актуальное поведение сверяй с
    компилятором.
 
@@ -66,6 +68,10 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
 - `./target/release/sandyc --llm --context [<файл.sl>] [--token-budget N]` —
   релевантный срез языка/платформы и локальный анализ файла (схема 1, §10.2);
   `--dump-capabilities` — возможности компилятора (схема 1, §10.3);
+- `./target/release/sandyc <файл.sl> --llm --verify [--allow-exec]` — отчёт
+  верификации схемы 1 (`kind: "verification"`, §10.4); без `--allow-exec`
+  нативный ELF не запускается (`status: "denied"`); `verified` — совпадение
+  только `exit_status`/`stdout`/`stderr` (`full_equivalence: false`);
 - `./target/release/sandyc -h` — актуальный CLI;
 - `python3 scripts/status.py --check` — сверка `STATUS.md` с живыми фактами
   (`--write` обновляет генерируемые блоки).
@@ -96,6 +102,8 @@ cargo build --release
 ./target/release/sandyc prog.sl --llm --check      # то же, JSON-отчёт схемы 3
 ./target/release/sandyc prog.sl --llm              # полная сборка, JSON-отчёт с artifact
 ./target/release/sandyc prog.sl --diagnostics=json # то же без флага --llm
+./target/release/sandyc prog.sl --llm --verify     # верификация: только модель (натив не запускается)
+./target/release/sandyc prog.sl --llm --verify --allow-exec   # + сборка и запуск ELF под лимитами
 ./target/release/sandyc --dump-spec                # машинный манифест, схема 3
 ./target/release/sandyc --llm --context            # глобальный контекст LLM, схема 1 (бюджет 4000)
 ./target/release/sandyc --llm --context prog.sl --token-budget 8000   # + локальный анализ файла
@@ -109,17 +117,28 @@ cargo build --release
   памяти: нарушение → `PANIC` в stderr и код 101; замедляет, отключает
   автовекторизацию и `cmov`), `--no-inline`, `--no-vec`, `--vec-reduce`
   (меняет порядок округления float), `-v` (только text-режим).
-- Коды возврата компилятора: 0 — успех, 1 — ошибка исходника/IO/кодогена/
-  инструмента, 2 — ошибка CLI. `-h` — исключение: всегда stdout и код 0,
+- Коды возврата компилятора: 0 — успех (для `--verify` — только
+  `status: "verified"`), 1 — ошибка исходника/IO/кодогена/инструмента (для
+  `--verify` — любой статус кроме `verified`), 2 — ошибка CLI. `-h` —
+  исключение: всегда stdout и код 0,
   JSON при этом не печатается. Код возврата собранной программы — значение
   `(sys.exit N)` (младшие 8 бит); при `--bounds-check` PANIC даёт 101.
+- Входной `.sl` читается с жёстким лимитом **2 МиБ** (всегда, для `sandyc` и
+  `slref`): больше — `E_IO` с `details.reason: "too_large"` и
+  `details.limit: "2097152"`.
 - Конфликты флагов (`E_CLI_CONFLICT`, код 2): `--check` несовместим с `-S` и
   `-o`; `--dump-spec` — с `.sl`, `-o`, `-S`, `--check`, `--context`,
   `--dump-capabilities` и флагами оптимизаций; `--context` — с `--dump-spec`,
   `--dump-capabilities`, `-o`, `-S`, `--check`, `--bounds-check` и флагами
   оптимизаций (`-v` подавляется); `--dump-capabilities` — с файлом,
   `--dump-spec`, `--context`, `-o`, `-S`, `--check`, `--bounds-check` и
-  флагами оптимизаций; `--llm` — с `--diagnostics=text`. `--token-budget N`
+  флагами оптимизаций; `--verify` — с `-o`, `-S`, `--check`, `--dump-spec`,
+  `--context`, `--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`,
+  `--no-inline`, `--no-vec`, `--vec-reduce`, `--strip`; без JSON-режима
+  (`--llm`/`--diagnostics=json`) `--verify` — `E_CLI_USAGE` с
+  `reason: "verify_requires_json_mode"`; `--allow-exec`, лимиты и
+  `--repro-dir` без `--verify` — `E_CLI_USAGE` с `reason: "requires_verify"`;
+  `--llm` — с `--diagnostics=text`. `--token-budget N`
   (целое `256..=200000`) допустим только с `--context`, иначе `E_CLI_USAGE`.
   Комбинации `--llm --dump-spec`, `--llm --context` и
   `--llm --dump-capabilities` разрешены и печатают тот же вывод.
@@ -134,9 +153,31 @@ cargo build --release
 - Машинный цикл проверки для агента: `--dump-capabilities` / `--dump-spec` →
   `--llm --context [<файл.sl>]` → сгенерировать `.sl` → `--llm --check` →
   исправить по `diagnostics` → `--llm` (сборка) → запустить ELF и сверить
-  stdout и код возврата. `--context` без файла даёт глобальный срез по
-  бюджету токенов (`--token-budget`, по умолчанию 4000), новый файл `.sl` и
-  артефакты не создаются.
+  stdout и код возврата → `--llm --verify` (см. ниже). `--context` без файла
+  даёт глобальный срез по бюджету токенов (`--token-budget`, по умолчанию
+  4000), новый файл `.sl` и артефакты не создаются.
+- Верификация: `sandyc prog.sl --llm --verify` (модель, без запуска натива) или
+  `--llm --verify --allow-exec` (только если политика исполнения это
+  разрешает) — отчёт схемы 1 (`schema_version: 1`, `kind: "verification"`,
+  §10.4): `status` ∈ `verified|mismatch|unsupported|nondeterministic|denied|
+  timeout|limit|error`, `reason`, `coverage` (уровни L1–L5, операции,
+  `nondeterministic`/`external_effects`/`unsupported` с позициями), `model`/
+  `native` (`status`, `outcome`, `exit_code`, `signal`), `comparison`
+  (`full_equivalence: false`, `scope: ["exit_status","stdout","stderr"]`,
+  `observables`, `differences` с `offset`/`line`/`column`/preview),
+  `diagnostics` (схема 3), `repro`. Код 0 — только `verified`. Политика по
+  умолчанию запретительная (`policy.default: "deny"`): без `--allow-exec` ELF
+  не компилируется и не запускается; `--allow-exec` — ограниченная среда
+  (rlimit, таймаут, приватный cwd, `env_clear`), а не песочница ОС. Лимиты
+  по умолчанию: вход 2 МиБ, компиляция 10 с / 512 МиБ, ELF 5 с / 256 МиБ /
+  1 МиБ вывода, модель 5 млн шагов / 1 МиБ вывода; меняются флагами
+  `--compile-timeout-ms`, `--compile-memory-bytes`, `--timeout-ms`,
+  `--memory-bytes`, `--max-steps`, `--max-output-bytes`; `--repro-dir DIR`
+  сохраняет `<stem>.sl`/`<stem>.report.txt` при `mismatch`/`timeout`/`limit`.
+  **Не заявлять эквивалентность вне наблюдаемого:** память и побочные эффекты
+  не сравниваются (`memory_effects: not_compared`), `full_equivalence: false`;
+  `verified` — совпадение только `exit_status`/`stdout`/`stderr`; успешная
+  сборка не означает корректность программы.
 - Эквивалентность семантике — эталонный интерпретатор `slref` (уровни L1–L5):
   `cargo run -q --bin slref -- prog.sl [--max-steps N] [-- арг…]`. Его коды:
   0–255 — код из `sys.exit`; 2 — ошибка фронтенда; 3 — trap `SIGFPE` (деление
@@ -240,7 +281,9 @@ cargo build --release
   `E_TOOL_FAILED`), `after_line`/`after_column` (недостижимый код),
   `first_line`/`first_column` (дубликат имени), `expected`/`found_kind`/
   `found` (синтаксис), `flag`/`conflicts_with` (CLI-конфликт),
-  `option`/`argument`/`value` (CLI), `operation`/`path` (IO), `env` (TOOL).
+  `option`/`argument`/`value` (CLI), `operation`/`path`/`limit` (IO; `reason`
+  ∈ `too_large`/`invalid_utf8`/`not_found`/`permission_denied`/`io_error`),
+  `env` (TOOL).
   `suggestions[].safe=true` означает лишь допустимость правки без изменения
   семантики (в v3 — только снятие `inline`), а не автоматическое применение.
 - Типовые группы: `E_CLI_USAGE`/`E_CLI_CONFLICT` (код возврата 2, проверь
@@ -278,11 +321,13 @@ env -u DISPLAY ./scripts/ci.sh       # полный обязательный г�
 ./scripts/check-sandybridge.sh       # на целевом CPU: флаги Sandy Bridge + ci.sh
 ```
 
-`scripts/ci.sh` — 9 шагов: версии инструментов; `cargo fmt --check`;
+`scripts/ci.sh` — 10 шагов: версии инструментов; `cargo fmt --check`;
 `cargo build --release`; `cargo test`; `scripts/status.py --check`; сборка всех
 `projects/*/*.sl` и `examples/*.sl` (40 сборок: default и `--bounds-check`);
 `scripts/check-elf.py` (40 файлов, 0 нарушений); `scripts/check-determinism.sh`;
-`sldiff` L1–L6 `--count 4 --seed 9000`. Печатаемый итог — `=== CI OK ===`.
+`sldiff` L1–L6 `--count 4 --seed 9000`; смоук верификации `--llm --verify
+--allow-exec` на `examples/exit42.sl` (схема 1, `status: "verified"`, без
+временных каталогов). Печатаемый итог — `=== CI OK ===`.
 То же выполняет GitHub Actions (`.github/workflows/ci.yml`, `ubuntu-24.04`).
 
 Дополнительно — в зависимости от изменения:

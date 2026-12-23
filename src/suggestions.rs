@@ -237,11 +237,31 @@ fn cli_conflict_description(details: &BTreeMap<&'static str, String>) -> String 
 }
 
 fn io_description(details: &BTreeMap<&'static str, String>) -> String {
-    match (detail(details, "operation"), detail(details, "path")) {
-        (Some(operation), Some(path)) => {
-            format!("Проверьте путь `{path}` и права доступа ({operation}) и повторите запуск.")
+    match detail(details, "reason") {
+        Some("too_large") => match detail(details, "limit") {
+            Some(limit) => format!(
+                "Файл превышает лимит {limit} байт: уменьшите исходник `.sl` (предел размера входа действует всегда)."
+            ),
+            None => recommendation_for(DiagnosticCode::Io, details),
+        },
+        Some("invalid_utf8") => {
+            "Файл не является корректным UTF-8: перекодируйте исходник и повторите запуск."
+                .to_string()
         }
-        _ => recommendation_for(DiagnosticCode::Io, details),
+        Some("not_found") => match detail(details, "path") {
+            Some(path) => format!("Файл `{path}` не найден: проверьте путь к исходнику."),
+            None => recommendation_for(DiagnosticCode::Io, details),
+        },
+        Some("permission_denied") => match detail(details, "path") {
+            Some(path) => format!("Нет прав на чтение `{path}`: проверьте права доступа."),
+            None => recommendation_for(DiagnosticCode::Io, details),
+        },
+        _ => match (detail(details, "operation"), detail(details, "path")) {
+            (Some(operation), Some(path)) => {
+                format!("Проверьте путь `{path}` и права доступа ({operation}) и повторите запуск.")
+            }
+            _ => recommendation_for(DiagnosticCode::Io, details),
+        },
     }
 }
 

@@ -1,6 +1,6 @@
 # CI и воспроизводимость SandyLang
 
-Обязательные проверки (этапы 40–49) запускаются двумя способами с одинаковым
+Обязательные проверки (этапы 40–50) запускаются двумя способами с одинаковым
 содержанием:
 
 * локально — `scripts/ci.sh` (и `scripts/check-sandybridge.sh` на целевом
@@ -15,8 +15,9 @@ Workflow не дублирует проверки: он ставит тулче�
 коммит `fe362ca`, этап 40) — **исторический**: rustc/cargo 1.100.1,
 NASM 2.16.01, GNU ld 2.42, Python 3.12.3; 326 тестов, 40/40 сборок,
 ELF/ISA — 0 нарушений, детерминизм и `sldiff` L1–L6 подтверждены; 1 мин 09 с.
-Текущее состояние (этап 49): **394 теста, 61 suite**, 40/40 сборок, ELF/ISA 0,
-детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, шаг `scripts/status.py --check`;
+Текущее состояние (этап 50): **425 тестов, 64 suite**, 44/44 сборки, ELF/ISA 0,
+детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, смоук верификации `--llm --verify`
+(`status: "verified"`, схема 1), шаг `scripts/status.py --check`;
 прогон закрытия этапа 44 — run 51065416057 на `3a7c344` (success), актуальные
 прогоны этапа 45 — в [`docs/results.md`](results.md) и [`STATUS.md`](../STATUS.md).
 
@@ -29,10 +30,11 @@ ELF/ISA — 0 нарушений, детерминизм и `sldiff` L1–L6 п�
 | Сборка | `cargo build --release` | компилятор собирается без предупреждений-блокеров |
 | Тесты | `cargo test` | все интеграционные, E2E, модельные, differential- и регрессионные тесты; каждый E2E-тест собирает и запускает настоящий ELF |
 | Статус проекта | `python3 scripts/status.py --check` | блок `facts` в `STATUS.md` совпадает с `--dump-spec`, списком тестов (`cargo test -- --list` / `--lib -- --list`), числом файлов и строк исходников; в CI без `results.json` проверяется только `facts` |
-| Сборка примеров | `sandyc` по всем `projects/*/*.sl` и `examples/*.sl` в режимах `default` и `--bounds-check` во временный каталог `target/ci-work` | 20 программ × 2 режима = 40 сборок; исходники не засоряют репозиторий |
-| ELF и ISA | `scripts/check-elf.py` по всем 40 бинарникам | ELF64 x86-64 `EXEC` без `PT_INTERP`/`PT_DYNAMIC`/`DT_NEEDED` (без libc); в дизассемблере нет AVX2/FMA/BMI/AVX-512/VAES/VPCLMULQDQ, 256-битных целочисленных операций на `ymm` и регистровых `vbroadcastss`/`vbroadcastsd` |
+| Сборка примеров | `sandyc` по всем `projects/*/*.sl` и `examples/*.sl` в режимах `default` и `--bounds-check` во временный каталог `target/ci-work` | 22 программы × 2 режима = 44 сборки; исходники не засоряют репозиторий |
+| ELF и ISA | `scripts/check-elf.py` по всем 44 бинарникам | ELF64 x86-64 `EXEC` без `PT_INTERP`/`PT_DYNAMIC`/`DT_NEEDED` (без libc); в дизассемблере нет AVX2/FMA/BMI/AVX-512/VAES/VPCLMULQDQ, 256-битных целочисленных операций на `ymm` и регистровых `vbroadcastss`/`vbroadcastsd` |
 | Детерминизм | `scripts/check-determinism.sh` (`fastgrep`, `mlp_engine`; `default` и `--bounds-check`) | два прогона `sandyc` с разными `-o` дают побайтово одинаковые `.asm` и ELF |
 | Differential | `sldiff --level 1..6 --count 4 --seed 9000` с `timeout 120` на уровень | нативный код совпадает с эталонной моделью L1–L5 и вариантами оптимизаций (`default`, `no-vec`, `no-inline`, `vec-reduce`, `no-vec-reduce`, `bounds-check`); L6 покрывает маски, редукции, хвосты, алиасы и границы N; при расхождении seed, исходник и отчёт сохраняются в `target/ci-repro` |
+| Верификация | `sandyc examples/exit42.sl --llm --verify --allow-exec` (TMPDIR — приватный каталог `target/ci-work/verify-tmp`) | ровно один JSON-объект схемы 1 одной строкой (`schema_version: 1`, `kind: "verification"`, `status: "verified"`, `reason: null`, `full_equivalence: false`), stderr пуст, код 0; временные каталоги `sandyc-verify-*` удалены; шаг занимает < 1 с и не пишет в рабочее дерево |
 | Итог | `CI OK` | все шаги выше пройдены |
 
 Цена ограниченного differential-прогона в CI — 24 seed-а × 6 вариантов

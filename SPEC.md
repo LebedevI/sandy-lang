@@ -1337,7 +1337,7 @@ ABI и syscall; идентичность пришлось бы хранить р
 |---|---|---|---|
 | `E_CLI_USAGE` | `cli_usage` | неверный или отсутствующий аргумент CLI | `reason` (`unknown_option`/`missing_value`/`invalid_value`/`missing_input`/`extra_argument`/`missing_context`), `option` или `argument`, `value` при `invalid_value` |
 | `E_CLI_CONFLICT` | `cli_conflict` | несовместимые флаги | `flag`, `conflicts_with` |
-| `E_IO` | `io` | чтение или запись файла | `operation` (`read`/`write`), `path` |
+| `E_IO` | `io` | чтение или запись файла | `operation` (`read`/`write`/`run`), `path` (кроме внутренних путей верификатора), `reason` (`too_large`/`invalid_utf8`/`not_found`/`permission_denied`/`io_error`), `limit` (для `too_large`: `2097152`) |
 | `E_LEX_INVALID_CHAR` | `lexical` | недопустимый символ | `character` |
 | `E_LEX_INVALID_NUMBER` | `lexical` | неверный числовой литерал | `literal` |
 | `E_LEX_UNTERMINATED_STRING` | `lexical` | незакрытая строка | `prefix` (первые ≤ 24 символа содержимого) |
@@ -1425,6 +1425,10 @@ ABI и syscall; идентичность пришлось бы хранить р
 sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check]
                  [--diagnostics=text|json] [--llm] [--bounds-check]
                  [--no-vec] [--no-inline] [--vec-reduce] [--strip]
+sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR]
+                 [--compile-timeout-ms N] [--compile-memory-bytes N]
+                 [--timeout-ms N] [--memory-bytes N]
+                 [--max-steps N] [--max-output-bytes N]
 sandyc --dump-spec
 sandyc --llm --context [<файл.sl>] [--token-budget N]
 sandyc [--llm] --dump-capabilities
@@ -1441,6 +1445,15 @@ sandyc [--llm] --dump-capabilities
 | `--context` | машинный контекст для LLM (схема 1, §10.2): глобальный без файла или глобальный + локальный по файлу; вывод всегда JSON, артефакты не создаются, `nasm`/`ld` не запускаются; конфликты — §10.2 |
 | `--token-budget N` | бюджет токенов контекста (только с `--context`): целое `256..=200000`, по умолчанию 4000; иначе `E_CLI_USAGE` |
 | `--dump-capabilities` | машинный ответ возможностей (схема 1, §10.3), совпадает с `capabilities` из `--dump-spec`; допустим с `--llm` и без него |
+| `--verify` | верификация программы (только в JSON-режиме: `--llm` или `--diagnostics=json`; §10.4): сборка ELF, запуск под лимитами, сравнение с эталонной моделью L1–L5 по `exit_status`/`stdout`/`stderr`; отчёт схемы 1, код 0 только при `status: "verified"`; натив не компилируется и не запускается без `--allow-exec` |
+| `--allow-exec` | осознанное согласие компилировать и запускать нативный ELF в ограниченной среде (rlimit, таймаут, cwd — приватный временный каталог, `env_clear`, stdin null, `argv[0] = "prog"`); это не песочница ОС; без флага `status: "denied"` (только с `--verify`) |
+| `--compile-timeout-ms N` | таймаут компиляции в верификаторе: `1..=600000`, по умолчанию 10000 (только с `--verify`) |
+| `--compile-memory-bytes N` | лимит памяти компиляции в верификаторе: `1..=8589934592`, по умолчанию 536870912 |
+| `--timeout-ms N` | таймаут запуска ELF в верификаторе: `1..=600000`, по умолчанию 5000 |
+| `--memory-bytes N` | лимит памяти ELF: `1..=8589934592`, по умолчанию 268435456 |
+| `--max-steps N` | предел шагов эталонной модели в верификаторе: `1..=1000000000`, по умолчанию 5000000 |
+| `--max-output-bytes N` | лимит вывода модели и ELF: `1..=67108864`, по умолчанию 1048576 |
+| `--repro-dir DIR` | каталог для сохранения repro (`<stem>.sl`, `<stem>.report.txt`) при `mismatch`/`timeout`/`limit` с участием натива; без флага repro не пишется |
 | `-v` | печать этапов компиляции в text-режиме |
 | `--bounds-check` | проверять границы обращений к памяти; нарушение — `PANIC` и код 101; отключает автовекторизацию |
 | `--no-inline` | отключить автоинлайнинг; явные `inline fn` встраиваются всегда |
@@ -1456,19 +1469,36 @@ sandyc [--llm] --dump-capabilities
 `--check`, `--bounds-check`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--strip`
 (`-v` подавляется). `--dump-capabilities` несовместим с входным файлом,
 `--dump-spec`, `--context`, `-o`, `-S`, `--check`, `--bounds-check` и флагами
-оптимизаций (включая `--strip`). `--llm` несовместим с `--diagnostics=text`. Эти конфликты имеют
+оптимизаций (включая `--strip`). `--verify` несовместим с `-o`, `-S`,
+`--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`,
+`-v`, `--bounds-check`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--strip`
+(`E_CLI_CONFLICT`, `flag: "--verify"`, `conflicts_with: "<флаг>"`); без
+JSON-режима (`--llm`/`--diagnostics=json`) — `E_CLI_USAGE`
+(`option: "--verify"`, `reason: "verify_requires_json_mode"`). Флаги
+`--allow-exec`, лимиты верификатора и `--repro-dir` без `--verify` —
+`E_CLI_USAGE` (`option`, `reason: "requires_verify"`). Некорректное значение
+лимита — `E_CLI_USAGE` (`option`, `value`, `reason: "invalid_value"`).
+`--llm` несовместим с `--diagnostics=text`. Эти конфликты имеют
 `E_CLI_CONFLICT`.
 
 Пайплайн обычной сборки: `.sl` → лексер → парсер → sema → inline → vectorize →
 NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без libc.
 
-Код возврата: 0 — успех, 1 — ошибка исходника/IO/кодогенерации/инструмента (а
-для `--context` — `status: "error"`), 2 — ошибка CLI. В text-режиме путь
+Код возврата: 0 — успех (для `--verify` — только `status: "verified"`), 1 —
+ошибка исходника/IO/кодогенерации/инструмента (а для `--context` —
+`status: "error"`, для `--verify` — любой статус кроме `verified`), 2 — ошибка
+CLI. В text-режиме путь
 артефакта печатается в stdout, диагностика — в stderr (отсутствие входа
 печатает справку в stderr с кодом 2). В JSON-режиме
-(`--diagnostics=json`/`--llm`/`--context`/`--dump-capabilities`) stdout
+(`--diagnostics=json`/`--llm`/`--context`/`--dump-capabilities`/`--verify`)
+stdout
 содержит только один JSON-объект, stderr пуст, ошибки CLI тоже печатаются
-JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabilities`) с кодом 2.
+JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabilities`/`--verify`)
+с кодом 2. Исходник `.sl` читается с жёстким лимитом **2 МиБ** (2 097 152 байт)
+во всех режимах `sandyc` и `slref`: превышение — `E_IO` с
+`details.reason: "too_large"` и `details.limit: "2097152"` (в `--verify` —
+`status: "error"`, `reason: "source_too_large"`), не-UTF-8 —
+`details.reason: "invalid_utf8"`, чтение останавливается на `лимит + 1` байте.
 
 ### 10.1. Машинная спецификация, схема 3
 
@@ -1524,13 +1554,19 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
   `mmap_table_entries`: 64, `mmap_partial_munmap`, `argv`, `disables`),
   `full_memory_safety`: false и `load_store_alignment` — модель совпадает с
   §7.1–7.2 и не заявляет полной memory safety.
-* `limits` — `compiler` (`source_bytes`: `null` — лимита размера входа нет,
-  `nesting_depth`: 256 = `parser::MAX_NESTING`), `abi` (`max_integer_params`:
-  6, `max_vector_float_params`: 8), `runtime` (`mmap_table_entries`: 64,
-  `atomic_alignment_bytes`: 8, `futex_alignment_bytes`: 4) и `model` —
-  дефолты CLI-инструментов, а не компилятора: `slref_default_max_steps`
-  (50 000 000), `slref_max_call_depth` (512), `sldiff_default_max_steps`
-  (5 000 000), `sldiff_default_timeout_ms` (5000).
+* `limits` — `compiler` (`source_bytes`: 2097152 — жёсткий лимит размера входа,
+  действует всегда с этапа 50; `source_bytes_note`; `nesting_depth`: 256 =
+  `parser::MAX_NESTING`), `abi` (`max_integer_params`: 6,
+  `max_vector_float_params`: 8), `runtime` (`mmap_table_entries`: 64,
+  `atomic_alignment_bytes`: 8, `futex_alignment_bytes`: 4), `model` — дефолты
+  CLI-инструментов, а не компилятора: `slref_default_max_steps` (50 000 000),
+  `slref_max_call_depth` (512), `sldiff_default_max_steps` (5 000 000),
+  `sldiff_default_timeout_ms` (5000), и добавленный в этапе 50
+  `verification` (8 ключей в фиксированном порядке: `compile_timeout_ms`
+  10000, `compile_memory_bytes` 536870912, `run_timeout_ms` 5000,
+  `run_memory_bytes` 268435456, `model_max_steps` 5000000,
+  `model_max_output_bytes` 1048576, `model_memory_bytes` 268435456 =
+  `memory::MAX_MEMORY`, `source_bytes` 2097152).
 * `vectorization` — `target_types` (`f32`, `f64`), `loop_forms`
   (`elementwise`, `masked`, `reduction`), `requirements`, `disabled_by`
   (`--no-vec`, `--bounds-check`, `--check`), `reasons` — 12 причин §9.3 в
@@ -1540,13 +1576,14 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
   (замыкания, структуры, generics, массивы, GC, неявные приведения, warnings),
   `vector_types` (256-битные целочисленные векторы), `function_rules`
   (ограничения `inline fn`) и `ai_commands` — ещё не реализованные команды
-  (с этапа 48: `--verify` этап 50, `--explain` этап 51, MCP этап 52,
-  `docs/ai/*` этап 53; `--context` и `--dump-capabilities` реализованы).
+  (с этапа 50: `--explain` этап 51, MCP этап 52, `docs/ai/*` этап 53;
+  `--context`, `--dump-capabilities` и `--verify` реализованы).
 * `capabilities` — `compile`, `check`, `asm_only`, `dump_spec`, `llm_json`,
   `llm_dump_spec`, `bounds_check`, `auto_vectorization`, `inline` (все `true`),
-  `context`, `dump_capabilities` (`true` с этапа 48), `verify`, `explain`,
-  `mcp`, `docs_ai` (`false` до этапов 50–53), `report_schema_version` (3),
-  `model_levels` (`L1`–`L5`) и `generator_levels` (`L1`–`L6`).
+  `context`, `dump_capabilities` (`true` с этапа 48), `verify` (`true` с этапа
+  50), `explain`, `mcp`, `docs_ai` (`false` до этапов 51–53),
+  `report_schema_version` (3), `model_levels` (`L1`–`L5`) и
+  `generator_levels` (`L1`–`L6`).
 
 Старые 12 ключей, их порядок и поля существовавших объектов сохранены; новые
 поля добавлены только в конец объектов (`operations[].category`,
@@ -1563,7 +1600,10 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 значения `capabilities.context`/`capabilities.dump_capabilities` (`true`) и
 список `unsupported.ai_commands` (убраны реализованные `--context` и
 `--dump-capabilities`); байтовый размер и sha256 манифеста пересчитаны и
-зафиксированы в `docs/results.md`.
+зафиксированы в `docs/results.md`. Этап 50 также сохранил схему 3, изменив
+аддитивно значения/поля `limits` (`compiler.source_bytes`: 2097152,
+`limits.verification` — 8 ключей), `capabilities.verify` (`true`) и
+`unsupported.ai_commands` (убрана строка `--verify (этап 50)`).
 
 ### 10.2. Контекстная помощь (`--context`, схема 1)
 
@@ -1584,7 +1624,8 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 Объект `context` (порядок полей фиксирован):
 
 1. `target` — как в `--dump-spec.target`;
-2. `limits` — как в `--dump-spec.limits`;
+2. `limits` — как в `--dump-spec.limits` (с этапа 50 включая `compiler.
+   source_bytes` 2097152 и `verification` — 8 ключей);
 3. `grammar` — компактный срез: `entry_point`, `reserved`,
    `reserved_prefixes`, `forms` (только `name` и `syntax`, без
    `description`), `expressions`, `escapes`, `comment`;
@@ -1612,9 +1653,10 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 Локальный анализ: `lexer::tokenize` → `parser::parse` → `sema::check`.
 Лексическая/синтаксическая ошибка — `status: "error"`, `diagnostics` по схеме
 2, `source: null`, глобальная часть всё равно возвращается; sema-ошибка —
-`status: "error"`, `source` строится по AST; ошибка чтения файла — `E_IO`,
-`source: null`. Коды возврата: 0 — `status: "ok"`, 1 — `status: "error"`,
-2 — ошибка CLI. stdout — один JSON-объект, stderr пуст.
+`status: "error"`, `source` строится по AST; ошибка чтения файла — `E_IO`
+(`details.reason`: `too_large`/`invalid_utf8`/`not_found`/`permission_denied`/
+`io_error`, лимит 2 МиБ), `source: null`. Коды возврата: 0 — `status: "ok"`,
+1 — `status: "error"`, 2 — ошибка CLI. stdout — один JSON-объект, stderr пуст.
 
 Бюджет токенов: `--token-budget N` — целое `256..=200000` (по умолчанию
 4000); без `--context` или неверное значение — `E_CLI_USAGE` (код 2).
@@ -1654,10 +1696,117 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 `dump_spec`, `llm_json`, `llm_dump_spec`, `report_schema_version`, `context`,
 `verify`, `explain`, `dump_capabilities`, `mcp`, `docs_ai`, `bounds_check`,
 `auto_vectorization`, `inline`, `model_levels`, `generator_levels`; с этапа 48
-`context` и `dump_capabilities` равны `true`, `verify`/`explain`/`mcp`/
-`docs_ai` — `false`. `--dump-capabilities` несовместим с входным файлом,
-`--dump-spec`, `--context`, `-o`, `-S`, `--check`, `--bounds-check` и флагами
-оптимизаций (`E_CLI_CONFLICT`).
+`context` и `dump_capabilities` равны `true`, с этапа 50 `verify` — `true`,
+`explain`/`mcp`/`docs_ai` — `false`. `--dump-capabilities` несовместим с
+входным файлом, `--dump-spec`, `--context`, `-o`, `-S`, `--check`,
+`--bounds-check` и флагами оптимизаций (`E_CLI_CONFLICT`).
+
+### 10.4. Верификация (`--llm --verify`, схема 1)
+
+`sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR] [лимиты]`
+(или `--diagnostics=json --verify`) — единый воспроизводимый интерфейс
+верификации. Вывод — ровно один JSON-объект схемы **1** одной строкой, stderr
+пуст; `VERIFY_SCHEMA_VERSION = 1`, `kind: "verification"`; это отдельная схема,
+не путать со схемой отчёта сборки 3 и `spec_version` 3. Код возврата: 0 —
+только `status: "verified"`, 1 — любой другой статус, 2 — ошибка CLI/конфликт/
+некорректное значение (существующий JSON-отчёт схемы 3).
+
+Порядок полей верхнего уровня фиксирован: `schema_version`, `kind`,
+`spec_version`, `compiler_version`, `status`, `reason`, `file`, `policy`,
+`limits`, `coverage`, `model`, `native`, `comparison`, `diagnostics`, `repro`.
+
+* `status` ∈ `verified | mismatch | unsupported | nondeterministic | denied |
+  timeout | limit | error`; `reason` — строка или `null` (`null` только у
+  `verified`); `file` — путь как передан в CLI (lossy UTF-8, экранируется);
+  временные пути в отчёт не попадают; отчёт детерминирован (без времени, PID,
+  временных путей).
+* `policy`: `{"execute": bool, "flag": "--allow-exec", "default": "deny"}`.
+  **Политика по умолчанию запретительная**: без `--allow-exec` нативный ELF не
+  компилируется и не запускается; модель при этом исполняется (если нет
+  недетерминизма/внешних эффектов). `--allow-exec` — осознанное согласие
+  запускать сгенерированный ELF под лимитами (rlimit, таймаут, приватный
+  cwd, `env_clear`, stdin null, `argv[0] = "prog"`); это не песочница ОС.
+  Компилятор не заявляет безопасность программы по факту сборки.
+* `limits`: фактические значения запуска: `source_bytes` (2097152),
+  `compile_timeout_ms`, `compile_memory_bytes`, `run_timeout_ms`,
+  `run_memory_bytes`, `model_max_steps`, `model_max_output_bytes`,
+  `model_memory_bytes` (268435456).
+* `coverage`: `model_levels` (`L1`–`L5`), `generator_levels` (`L1`–`L6`),
+  `levels_used` (по AST: `L2` — всегда; `L1` — скалярные/float/конверсионные
+  операции, `call`, `print.*`; `L3` — `alloc_aligned`, `load.*`/`store.*`,
+  `ptr.add`, `sys.argc`/`sys.argv`, `str.len`/`str.ptr`, строковые литералы;
+  `L4` — `sse.*`/`avx.*`/`aes.*`/`sse4.*`; `L5` — `atomic.*`; `L6` — только
+  генератор), `operations` (уникальные имена операций в порядке появления),
+  `nondeterministic` (`time.now_ns`, `sys.clock_gettime`, `thread.spawn`,
+  `sys.futex_wait`, `sys.futex_wake`), `external_effects` (`sys.open`,
+  `sys.close`, `sys.read`, `sys.write`, `sys.fstat`, `sys.getdents64`,
+  `sys.socket`, `sys.setsockopt`, `sys.bind`, `sys.listen`, `sys.accept`,
+  `sys.connect`, `sys.getuid`, `sys.sig_ignore`, `sys.mmap`, `sys.munmap`) и
+  `unsupported` (`avx.rsqrt_ps` — статически известное вне модели) — вхождения
+  `{operation, line, column}` в порядке AST.
+* `model`: `{"status": "completed|trap|unsupported|undefined|step_limit|
+  output_limit|not_run", "outcome": "exit|trap|null", "exit_code": N|null,
+  "signal": 8|null, "steps": N}`.
+* `native`: `{"status": "completed|signal|timeout|memory_limit|output_limit|
+  compile_error|compile_timeout|compile_memory_limit|not_run", "outcome":
+  "exit|signal|null", "exit_code": N|null, "signal": N|null}` + у
+  `compile_error` поле `error: {"exit_code", "signal", "preview"}` (preview ≤ 200
+  байт, временные пути заменены на `<temp>`).
+* `comparison`: `{"full_equivalence": false, "scope": ["exit_status", "stdout",
+  "stderr"], "observables": [...], "differences": [...]}`. Наблюдаемые —
+  `exit_status` (`model`/`native`: `exit:N`/`signal:N`/`timeout`/`memory_limit`/
+  `output_limit`), `stdout` (побайтово; `model_bytes`/`native_bytes`), `stderr`
+  (модель не пишет — нативный обязан быть пуст), `memory_effects` (всегда
+  `not_compared`, `reason: "not_observable"`). У `not_compared` есть `reason`
+  (`execution_denied`, `model_unsupported`, `compile_timeout`, …). Элемент
+  `differences`: `observable` (`exit_status|stdout|stderr`), `kind`
+  (`value_mismatch|byte_mismatch|length_mismatch|unexpected_stderr`), `offset`
+  (0-based байт потока), `line`/`column` (1-based в потоке), `model`/`native`
+  (строка для `exit_status`, длина для `stdout`/`stderr`, `null`), `model_preview`/
+  `native_preview` (≤ 120 байт, ASCII-escape). Память и побочные эффекты не
+  наблюдаются и не заявляются: `full_equivalence` всегда `false`; `verified`
+  означает совпадение только `exit_status`/`stdout`/`stderr`.
+* `diagnostics`: массив диагностик схемы 3 (как `render_diagnostics`) — для
+  ошибок чтения/front-end/внутренних ошибок верификатора; у `verified`/
+  `mismatch`/`unsupported`/`nondeterministic` — `[]`.
+* `repro`: `null` или `{"dir", "source", "report", "command"}` (+ `error` при
+  сбое записи). Пишется только при явном `--repro-dir`, статусе
+  `mismatch`/`timeout`/`limit` и участии натива: исходник байт-в-байт как
+  `<safe_stem>.sl` и текстовый отчёт `<safe_stem>.report.txt` (`source:`,
+  `compiler:`, `status:`, `reason:`, `differences:`, `limits:`) через
+  `create_new` (без перезаписи/симлинков, суффикс `.1`..`.99` при занятом
+  имени; `safe_stem` — только `[A-Za-z0-9_-]`, ≤ 40 символов, иначе `program`);
+  минимизация в этапе 50 не выполняется (остаётся в `sldiff`).
+
+Порядок оркестрации (ранний выход с кодом 1):
+
+1. чтение входа (2 МиБ, UTF-8): `error` / `source_too_large` | `io_error`;
+2. front-end (`lexer`/`parser`/`sema`): `error` / `compile_error`, артефакты не
+   создаются;
+3. покрытие: непустые `nondeterministic` → `nondeterministic` /
+   `nondeterministic_operation`, `external_effects` → `nondeterministic` /
+   `external_effect_operation`; натив не запускается даже с `--allow-exec`;
+4. модель (`run_program`, лимиты шагов/вывода): `unsupported` /
+   `model_unsupported`, `unsupported` / `model_undefined` (неопределённый
+   исход), `limit` / `model_step_limit`, `limit` / `model_output_limit`;
+5. без `--allow-exec` → `denied` / `execution_denied`;
+6. компиляция ELF в приватном временном каталоге (`TempDir`: 0700,
+   `sandyc-verify-<pid>-<nanos>-<attempt>`, RAII-удаление; дочерний процесс —
+   сам `sandyc --llm -o prog program.sl`, `env_clear` + минимальные
+   PATH/HOME/SANDY_NASM/SANDY_LD, `setrlimit`: `RLIMIT_AS`, `RLIMIT_CORE=0`,
+   `RLIMIT_CPU`, `RLIMIT_FSIZE`): `timeout` / `compile_timeout`,
+   `limit` / `compile_memory_limit`, `error` / `compile_failed` (native.error);
+7. запуск ELF (`run_elf_limited`: `rlimit`, таймаут, лимит вывода, `argv[0] =
+   "prog"`, без аргументов): `timeout` / `native_timeout`, `limit` /
+   `native_memory_limit`, `limit` / `native_output_limit`;
+8. сравнение (`compare_observables`): все наблюдаемые совпали → `verified`
+   (код 0) / `reason: null`; иначе `mismatch` с `reason`
+   `exit_status_mismatch`|`stdout_mismatch`|`stderr_mismatch`|
+   `multiple_mismatches`; при таймауте/лимите шага 7 статус `timeout`/`limit`
+   приоритетнее, но `comparison` отражает наблюдавшееся (например, `native`
+   `timeout` → `exit_status` `mismatch`, `native: "timeout"`);
+9. `--repro-dir`: запись repro (см. выше); `sldiff`-совместимый отчёт и
+   исходник пригодны для повторного `sandyc --llm --verify <файл> --allow-exec`.
 
 ---
 
@@ -1912,6 +2061,15 @@ syscall'ы (`sys.socket`/`bind`/`connect`/`accept`/`setsockopt`/`listen`),
 stderr; для trap-исхода — завершение сигналом (`SIGFPE` = 8, `SIGSEGV` = 11,
 `SIGILL` = 4) вместо кода возврата.
 
+Общие правила сравнения (едины для верификатора `--llm --verify` §10.4 и
+дифференциального стенда `sldiff`; реализация — `sandyc::verify::
+compare_observables`): код возврата/сигнал сравниваются точно (trap модели —
+это сигнал `SIGFPE` = 8), `stdout` — побайтово (первое расхождение: `offset`,
+`line`/`column` в потоке, `byte_mismatch` или `length_mismatch`),
+`stderr` нативного процесса обязан быть пуст (иначе `unexpected_stderr`),
+память и побочные эффекты не наблюдаются и не сравниваются
+(`memory_effects: not_compared`, `full_equivalence: false`).
+
 Differential-стенд сравнивает эталонную модель и нативный ELF так:
 
 * целые `i64` — побитово (`print.hex64`, `print.i64`);
@@ -1939,7 +2097,8 @@ Differential-стенд сравнивает эталонную модель и 
 
 Компилятор собирается из библиотеки `sandyc` (`src/lib.rs`: `ast`, `lexer`,
 `parser`, `sema`, `inline`, `vectorize`, `codegen`, `diagnostic`, `spec`,
-`interp`, `memory`, `simd`, `slgen`) и тонких CLI `src/main.rs` (`sandyc`),
+`context`, `suggestions`, `interp`, `memory`, `simd`, `slgen`, `limits`,
+`verify`) и тонких CLI `src/main.rs` (`sandyc`),
 `src/bin/slref.rs` (`slref`), `src/bin/slgen.rs` (`slgen`) и
 `src/bin/sldiff.rs` (`sldiff`).
 
@@ -1948,12 +2107,26 @@ Differential-стенд сравнивает эталонную модель и 
   скалярных операций L1 (`Value::{I64, F32, F64, Ptr, Vec4i, Vec4f, Vec8f,
   Vec4d}`, `ModelError::{Trap, Undefined, Unsupported, TypeError}`),
   `run_program(&Program, Options) -> RunResult` для программы целиком
-  (L1–L5; `Options { max_steps, args }`, `Options::new(max_steps)`),
-  `bits(Value)` — побитовое представление для сравнения с нативным выводом;
+  (L1–L5; `Options { max_steps, args, max_output_bytes }`,
+  `Options::new(max_steps)` и `with_max_output_bytes(bytes)`, 0 — без
+  ограничения), `Outcome::{Exit, Trap, StepLimit, OutputLimit, Unsupported,
+  Undefined}`, `bits(Value)` — побитовое представление для сравнения с нативным
+  выводом;
 * `sandyc::memory`: `Memory`/`MemError::{OutOfBounds, ReadOnly, BadAlloc}` —
-  регионы L3 (аллокации, литералы, `alloc_aligned` по месту вызова);
+  регионы L3 (аллокации, литералы, `alloc_aligned` по месту вызова),
+  `MAX_MEMORY` = 268435456 (публичная константа, экспортируется в
+  `limits.verification.model_memory_bytes`);
 * `sandyc::simd`: `simd::eval(op, &[Value]) -> Result<Value, SimdError>` —
-  SIMD/AES/CRC32C L4 (`SimdError::{Unsupported, TypeError}`).
+  SIMD/AES/CRC32C L4 (`SimdError::{Unsupported, TypeError}`);
+* `sandyc::limits`: `MAX_SOURCE_BYTES` = 2 097 152,
+  `read_source_limited(path)` (жёсткий предел входа, `E_IO` с `reason`),
+  `TempDir` (приватный 0700, RAII-удаление), `safe_stem(input)`,
+  `write_new(dir, name, bytes)` (без перезаписи/симлинков);
+* `sandyc::verify`: `run_elf_limited(exe, workdir, &RunLimits)` (rlimit,
+  таймаут, лимит вывода, `argv[0] = "prog"`), `run_model_limited`,
+  `compare_observables`, `collect_coverage`, `Verdict`, `RunOutcome`,
+  `VerifyLimits`, `ExecutePolicy`, `run_verify` (отчёт схемы 1, §10.4) — общий
+  движок `sldiff` (§13.6) и `--llm --verify`.
 
 ### 13.5. Интерпретатор `slref` (уровни L1–L5)
 
@@ -1962,9 +2135,10 @@ slref <файл.sl> [--max-steps N] [-- арг…]
 slref -h
 ```
 
-`slref` читает `.sl`, проходит общий front-end (лексер → парсер → sema;
-ошибка — код 2, диагностика в stderr) и исполняет AST на модели
-`sandyc::interp::run_program`. Поддержано (L2): `let`/`set`, `if`/`else`
+`slref` читает `.sl` через общий `limits::read_source_limited` (жёсткий лимит
+2 МиБ; ошибка чтения — `slref: error: …`, код 2), проходит общий front-end
+(лексер → парсер → sema; ошибка — код 2, диагностика в stderr) и исполняет AST
+на модели `sandyc::interp::run_program`. Поддержано (L2): `let`/`set`, `if`/`else`
 (истина — ненулевое `i64`), `while`, `ret` (в т.ч. ранний выход из цикла),
 функции и `(call …)`, `inline fn` (семантически обычный вызов), скалярные
 операции L1; `print.i64`/`print.hex64`/`print.f64`/`print.str` — форматы
@@ -1992,7 +2166,9 @@ Trap `SIGFPE` модели (деление на 0, `i64::MIN / -1`): код 3, s
 `slref: trap: SIGFPE: …`; stdout, напечатанный до trap, сохранён — как у
 нативного процесса, убитого сигналом. Превышение лимита шагов: код 4,
 stderr `slref: limit: …` (по умолчанию 50 000 000 шагов; шаг — оператор
-или итерация цикла, `--max-steps N`). Все служебные сообщения модели
+или итерация цикла, `--max-steps N`); превышение лимита вывода
+(`Outcome::OutputLimit`, в CLI `slref` лимит вывода не включается — 0) —
+код 4, `slref: limit: превышен лимит вывода`. Все служебные сообщения модели
 начинаются с `slref: `, поэтому differential-стенд отличает их от вывода
 программы (коды 0–255 — это код из `sys.exit`).
 
@@ -2029,7 +2205,11 @@ sldiff --seed <S> [--count <N>] [--level <1|2|3|4|5|6>] [--sandyc <path>]
 непересекающиеся диапазоны одной аллокации (`ptr.add` на 512). Все доступы
 в границах буферов; отрицательный INIT использует относительное смещение.
 
-`sldiff` для каждого seed-а генерирует программу, компилирует её каждым
+`sldiff` (с этапа 50 переиспользует общие примитивы `sandyc::verify`:
+`run_elf_limited` с `RunLimits { timeout_ms, memory_bytes: 0, max_output_bytes:
+0 }`, `run_model_limited(max_steps, 0)`, `compare_observables` — CLI, дефолты,
+формат вывода и repro-протокол не изменились) для каждого seed-а генерирует
+программу, компилирует её каждым
 вариантом (по умолчанию `default`, `--no-vec`, `--no-inline`,
 `--vec-reduce`, `no-vec-reduce` = `--no-vec --vec-reduce`, `--bounds-check`),
 запускает ELF с таймаутом (5 с), исполняет модель `run_program` и сверяет по
