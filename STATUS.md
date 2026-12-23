@@ -25,7 +25,7 @@
 - tests: 396 (integration: 388, unit: 8)
 - test_files: 56
 - examples: 6
-- projects: 14
+- projects: 16
 - benchmarks: 7
 - src_files: 20
 - src_loc: 20033

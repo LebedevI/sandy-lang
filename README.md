@@ -571,6 +571,7 @@ scripts/check-determinism.sh   # побайтовое совпадение .asm 
 | `synth` | векторный аудиосинтезатор: бас, пэд, бочка, хай-хэт, дилей, лимитер → WAV | `./projects/synth/synth` (пишет `projects/synth/track.wav`) |
 | `x11_window` | живое окно X11 «сырым» протоколом: рукопожатие с MIT-MAGIC-COOKIE-1, CreateWindow, заливки, шрифт `fixed` | `./projects/x11_window/x11_window` |
 | `snake` | змейка 24×24 в X11: стрелки/WASD, `R` — заново, `Esc` — выход; самопроверка логики через `--self-test` | `./projects/snake/snake` |
+| `snake_10x10_ai` | нейроэволюция змейки 10×10: `snake10.sl` (среда 12×12, O(1)-шаг, 32 признака, `--self-test`, `--gui` с весами) и `train_evo.sl` (MLP 32→64→4 на `vec8f`, 256 агентов × 3 эпизода, 4 потока, элитизм 16, мутация N(0,0.08); сохраняет `/tmp/snake10_best.bin`) | `./target/release/sandyc projects/snake_10x10_ai/snake10.sl -o /tmp/snake10 && /tmp/snake10 --self-test` |
 | `nbody` | столкновение двух спиральных галактик: O(N²) на `vec4d`, Velocity Verlet, 4 потока, шлейфы и свечение | `./projects/nbody/nbody 300 raw \| ffmpeg -f rawvideo -pix_fmt rgb24 -s 1280x720 -r 30 -i - -c:v libx264 -pix_fmt yuv420p -crf 18 projects/nbody/galaxy_collision.mp4` |
 
 Сборка какого-либо проекта (пример для `synth`, у остальных так же):
