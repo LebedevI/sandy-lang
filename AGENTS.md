@@ -52,8 +52,8 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
    затем нужный раздел. Основные: §1 платформа и запреты, §3 типы,
    §4 грамматика и §4.1 требования к программе, §5 формы, §6 все операции,
    §7 память и `--bounds-check`, §8 ABI и автовекторизация, §9 диагностика,
-   §10 CLI и `--dump-spec`, §12 чек-лист генератора кода, §13 эталонная
-   модель (`slref`/`slgen`/`sldiff`).
+   §10 CLI, `--dump-spec` и `--context`/`--dump-capabilities` (§10.1–10.3),
+   §12 чек-лист генератора кода, §13 эталонная модель (`slref`/`slgen`/`sldiff`).
 5. `ARCH.md` — только как контекст задачи; актуальное поведение сверяй с
    компилятором.
 
@@ -63,6 +63,9 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
   каталог диагностик (со `stages`), каталоги оптимизаций, `grammar`,
   `semantics`, `memory`, `limits`, `vectorization`, `unsupported`,
   `capabilities`;
+- `./target/release/sandyc --llm --context [<файл.sl>] [--token-budget N]` —
+  релевантный срез языка/платформы и локальный анализ файла (схема 1, §10.2);
+  `--dump-capabilities` — возможности компилятора (схема 1, §10.3);
 - `./target/release/sandyc -h` — актуальный CLI;
 - `python3 scripts/status.py --check` — сверка `STATUS.md` с живыми фактами
   (`--write` обновляет генерируемые блоки).
@@ -94,6 +97,9 @@ cargo build --release
 ./target/release/sandyc prog.sl --llm              # полная сборка, JSON-отчёт с artifact
 ./target/release/sandyc prog.sl --diagnostics=json # то же без флага --llm
 ./target/release/sandyc --dump-spec                # машинный манифест, схема 3
+./target/release/sandyc --llm --context            # глобальный контекст LLM, схема 1 (бюджет 4000)
+./target/release/sandyc --llm --context prog.sl --token-budget 8000   # + локальный анализ файла
+./target/release/sandyc --dump-capabilities        # машинный ответ возможностей, схема 1
 ./target/release/sandyc -h                         # справка (stdout, код 0 в любом режиме)
 ```
 
@@ -108,9 +114,15 @@ cargo build --release
   JSON при этом не печатается. Код возврата собранной программы — значение
   `(sys.exit N)` (младшие 8 бит); при `--bounds-check` PANIC даёт 101.
 - Конфликты флагов (`E_CLI_CONFLICT`, код 2): `--check` несовместим с `-S` и
-  `-o`; `--dump-spec` — с `.sl`, `-o`, `-S`, `--check` и флагами оптимизаций;
-  `--llm` — с `--diagnostics=text`. Комбинация `--llm --dump-spec` разрешена
-  (с этапа 47) и печатает тот же манифест.
+  `-o`; `--dump-spec` — с `.sl`, `-o`, `-S`, `--check`, `--context`,
+  `--dump-capabilities` и флагами оптимизаций; `--context` — с `--dump-spec`,
+  `--dump-capabilities`, `-o`, `-S`, `--check`, `--bounds-check` и флагами
+  оптимизаций (`-v` подавляется); `--dump-capabilities` — с файлом,
+  `--dump-spec`, `--context`, `-o`, `-S`, `--check`, `--bounds-check` и
+  флагами оптимизаций; `--llm` — с `--diagnostics=text`. `--token-budget N`
+  (целое `256..=200000`) допустим только с `--context`, иначе `E_CLI_USAGE`.
+  Комбинации `--llm --dump-spec`, `--llm --context` и
+  `--llm --dump-capabilities` разрешены и печатают тот же вывод.
 - `-S` игнорирует `-o` и кладёт `.asm` рядом с исходником. Артефакты
   (`.asm`, `.o`, ELF, `bench/vs_c/results.json`, `REPORT.md`) gitignored — не
   коммить их.
@@ -119,9 +131,12 @@ cargo build --release
 
 ## 3. Как проверять программы
 
-- Машинный цикл проверки для агента: `--dump-spec` → сгенерировать `.sl` →
-  `--llm --check` → исправить по `diagnostics` → `--llm` (сборка) → запустить
-  ELF и сверить stdout и код возврата.
+- Машинный цикл проверки для агента: `--dump-capabilities` / `--dump-spec` →
+  `--llm --context [<файл.sl>]` → сгенерировать `.sl` → `--llm --check` →
+  исправить по `diagnostics` → `--llm` (сборка) → запустить ELF и сверить
+  stdout и код возврата. `--context` без файла даёт глобальный срез по
+  бюджету токенов (`--token-budget`, по умолчанию 4000), новый файл `.sl` и
+  артефакты не создаются.
 - Эквивалентность семантике — эталонный интерпретатор `slref` (уровни L1–L5):
   `cargo run -q --bin slref -- prog.sl [--max-steps N] [-- арг…]`. Его коды:
   0–255 — код из `sys.exit`; 2 — ошибка фронтенда; 3 — trap `SIGFPE` (деление

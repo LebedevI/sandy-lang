@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 377 (integration: 372, unit: 5)
-- test_files: 53
+- tests: 384 (integration: 379, unit: 5)
+- test_files: 54
 - examples: 6
 - projects: 14
 - benchmarks: 7
-- src_files: 18
-- src_loc: 17755
+- src_files: 19
+- src_loc: 18738
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -58,6 +58,18 @@
   `semantics`, `memory`, `limits`, `vectorization`, `unsupported`,
   `capabilities`; `operations[].category`, `diagnostic_catalog[].stages`;
   `--llm --dump-spec` разрешён; `-h`/`--help` всегда в stdout с кодом 0.
+* Контекстная помощь для LLM (этап 48, [`src/context.rs`](src/context.rs)):
+  `--llm --context [<файл.sl>] [--token-budget N]` — глобальный и локальный
+  контекст схемы 1 (12 разделов `context`: `target`, `limits`, `grammar`,
+  `types`, `rules`, `memory`, `vectorization`, `unsupported`,
+  `diagnostics_catalog`, `operations`, `examples`, `source`; 5 встроенных
+  исполняемых примеров); бюджет токенов `ceil(len_utf8(JSON)/4)` в диапазоне
+  `256..=200000` (по умолчанию 4000) с детерминированным усечением по 13
+  приоритетам и `truncated_sections`; `--dump-capabilities` (схема 1,
+  совпадает с `--dump-spec.capabilities`). Контекст строится только из данных
+  компилятора (`spec`/`sema`/`lexer`/`parser`/`ast`/`diagnostic`),
+  неизвестные операции помечаются в `unknown_operations`, артефакты не
+  создаются.
 * Объяснимость автовекторизации: заметки `optimizations` с точным `span`
   операции, `loop_span` цикла, категориями `applied`/`unsafe`/`unsupported`/
   `not_implemented` и стабильными причинами отказа.
@@ -101,16 +113,18 @@
   точность редукций с `--vec-reduce` не гарантируется (меняется порядок
   округления float).
 * **Диагностика и AI-интерфейс:** предупреждений (warnings) нет — только
-  ошибки; полной формальной грамматики в `--dump-spec` нет (она в текстовом
-  `SPEC.md`); команды `--llm --context`/`--verify`/`--explain`/
-  `--dump-capabilities` и MCP не реализованы (этапы 48/50/51/52), каталог
-  `docs/ai/*` не создан (этап 53); у компилятора нет лимита размера входа и
+  ошибки; команды `--llm --verify`/`--llm --explain` и MCP не реализованы
+  (этапы 50/51/52), каталог `docs/ai/*` не создан (этап 53); `--context`
+  возвращает срез по бюджету токенов (при 4000 по умолчанию полный
+  `operations`/`diagnostics_catalog`/`examples` усекаются, полный набор —
+  `--token-budget 200000`); у компилятора нет лимита размера входа и
   таймаута, но глубина вложенности форм/выражений ограничена 256
   (`parser::MAX_NESTING`, превышение — `E_PARSE_INVALID_FORM` с
   `details.depth`/`max_depth`); машинная грамматика, правила sema, модель
-  памяти и лимиты экспортируются в `--dump-spec` схемы 3 (этап 47), JSON
-  Schema-артефакты и их валидатор — этапы 49/53 — пробелы `A46-01…A46-12`
-  в [`docs/audit-stage-46.md`](docs/audit-stage-46.md).
+  памяти и лимиты экспортируются в `--dump-spec` схемы 3 (этап 47), контекст и
+  `capabilities` — схемами 1 (этап 48); JSON Schema-артефакты и их валидатор —
+  этапы 49/53 — пробелы `A46-01…A46-12` в
+  [`docs/audit-stage-46.md`](docs/audit-stage-46.md).
 
 ## Технический долг
 
@@ -170,12 +184,12 @@ run 51085135176 (`151afa3`, docs этапа 45);
 
 ## Ближайшие приоритеты
 
-1. Этапы 47–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
+1. Этапы 49–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
    (реестр пробелов `A46-01…A46-12` — в
-   [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): следующий — этап 47
-   (полная машиночитаемая спецификация, `spec_version` 3), затем контекст
-   (48), диагностики (49), верификация и безопасность (50), объяснимость
-   (51), MCP (52), `docs/ai/*` и итоговая приёмка (53).
+   [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): следующий — этап 49
+   (структурированные `suggestions` и `report_schema_version` 3), затем
+   верификация и безопасность (50), объяснимость (51), MCP (52), `docs/ai/*`
+   и итоговая приёмка (53).
 2. `A36-07` — явная модель эффектов инструкций только при появлении
    подтверждённого класса ошибок, который точечные исправления не закрывают.
 3. Новые виды автовекторизации (целочисленные циклы, float→int) — только

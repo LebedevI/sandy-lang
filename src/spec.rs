@@ -1,4 +1,5 @@
-//! Машинная спецификация языка (`sandyc --dump-spec`, схема 3).
+//! Машинная спецификация языка (`sandyc --dump-spec`, схема 3) и построители
+//! её секций для контекстной помощи (`src/context.rs`, этап 48).
 //!
 //! Единственный источник истины — Rust-структуры и перечисления компилятора
 //! (`sema::BUILTIN_OPS`, `DiagnosticCode`, `OptimizationReason`, константы
@@ -13,7 +14,7 @@ use crate::codegen::MMAP_CAP;
 use crate::diagnostic::{DiagnosticCode, escape_json, recommendation_for};
 use crate::interp::{DEFAULT_MAX_STEPS, MAX_CALL_DEPTH};
 use crate::parser::MAX_NESTING;
-use crate::sema::{BUILTIN_OPS, MAX_INT_PARAMS, MAX_VEC_PARAMS};
+use crate::sema::{BUILTIN_OPS, BuiltinOp, MAX_INT_PARAMS, MAX_VEC_PARAMS};
 use crate::vectorize::{OptimizationCategory, OptimizationReason};
 
 pub const SPEC_VERSION: u32 = 3;
@@ -54,6 +55,163 @@ pub const OP_CATEGORIES: &[&str] = &[
     "aes",
     "crc",
     "runtime",
+];
+
+const GRAMMAR_FORMS: &[(&str, &str, &str)] = &[
+    (
+        "fn",
+        "(fn <имя> ((<параметр> <тип>)...) <тип_возврата> <stmt>*)",
+        "определение функции",
+    ),
+    (
+        "inline_fn",
+        "(inline fn <имя> ((<параметр> <тип>)...) <тип_возврата> <stmt>*)",
+        "встраиваемая функция; ограничения — в semantics",
+    ),
+    (
+        "let",
+        "(let (<имя> <тип>) <expr>)",
+        "объявление локальной переменной; инициализатор обязателен",
+    ),
+    (
+        "set",
+        "(set <имя> <expr>)",
+        "присваивание существующей переменной",
+    ),
+    (
+        "ret",
+        "(ret <expr>?)",
+        "возврат из функции; в void-функции без выражения",
+    ),
+    (
+        "if",
+        "(if <expr> <stmt>* (else <stmt>*)?)",
+        "ветвление; альтернатива пишется только как (else ...)",
+    ),
+    ("else", "(else <stmt>*)", "альтернативная ветвь if"),
+    ("while", "(while <expr> <stmt>*)", "цикл с предусловием"),
+    (
+        "call",
+        "(call <имя_функции> <expr>*)",
+        "вызов пользовательской функции",
+    ),
+    (
+        "op_call",
+        "(<операция> <expr>*)",
+        "вызов встроенной операции из operations",
+    ),
+];
+
+const GRAMMAR_EXPRESSIONS: &[&str] = &["int", "float", "str", "ident", "call", "op_call"];
+
+const GRAMMAR_RESERVED: &[&str] = &[
+    "fn", "inline", "let", "set", "ret", "if", "else", "while", "call",
+];
+
+const GRAMMAR_ESCAPES: &[&str] = &["\\n", "\\t", "\\r", "\\\\", "\\\""];
+
+const GRAMMAR_RESERVED_PREFIXES: &[&str] = &["__inl_", "__vec_"];
+
+const SEMANTIC_RULES: &[(&str, &str, &str)] = &[
+    (
+        "entry_point",
+        "обязательна (fn _start ((...)) void ...) без параметров и с типом возврата void",
+        "E_SEMA_INVALID_DECLARATION,E_SEMA_TYPE_MISMATCH",
+    ),
+    (
+        "unique_function_names",
+        "имена функций уникальны",
+        "E_SEMA_DUPLICATE_NAME",
+    ),
+    (
+        "no_shadowing",
+        "имена переменных внутри функции уникальны; затенение запрещено",
+        "E_SEMA_DUPLICATE_NAME",
+    ),
+    (
+        "condition_type_i64",
+        "условия if и while строго типа i64 (0 = ложь, иначе истина)",
+        "E_SEMA_TYPE_MISMATCH",
+    ),
+    (
+        "let_requires_initializer",
+        "инициализатор let обязателен",
+        "E_PARSE_UNEXPECTED_TOKEN",
+    ),
+    (
+        "return_required",
+        "функция с типом возврата != void заканчивается ret или расходящейся конструкцией",
+        "E_SEMA_INVALID_DECLARATION",
+    ),
+    (
+        "unreachable_code",
+        "код после ret или sys.exit запрещён",
+        "E_SEMA_INVALID_CONTROL_FLOW",
+    ),
+    (
+        "inline_single_ret_last",
+        "inline fn содержит ровно один ret — последним оператором тела",
+        "E_SEMA_INVALID_INLINE",
+    ),
+    (
+        "inline_not_recursive",
+        "inline fn не может быть рекурсивной (прямо или через обычные функции)",
+        "E_SEMA_INVALID_INLINE",
+    ),
+    (
+        "inline_not_in_while_condition",
+        "вызов inline fn недопустим в условии while",
+        "E_SEMA_INVALID_INLINE",
+    ),
+    (
+        "inline_not_start",
+        "inline fn не может быть _start",
+        "E_SEMA_INVALID_INLINE",
+    ),
+    (
+        "inline_no_alloc_aligned",
+        "alloc_aligned в inline fn запрещён (статический буфер на место вызова)",
+        "E_SEMA_INVALID_INLINE",
+    ),
+    (
+        "inline_not_thread_spawn",
+        "inline fn нельзя передать в thread.spawn",
+        "E_SEMA_INVALID_INLINE",
+    ),
+    (
+        "reserved_prefixes",
+        "имена с префиксами __inl_ и __vec_ зарезервированы",
+        "E_SEMA_INVALID_DECLARATION",
+    ),
+    (
+        "parameter_type",
+        "параметр не может иметь тип void или !",
+        "E_SEMA_INVALID_DECLARATION",
+    ),
+    (
+        "abi_parameter_limits",
+        "не более 6 целочисленных и не более 8 векторных/плавающих параметров (System V AMD64)",
+        "E_SEMA_INVALID_DECLARATION",
+    ),
+    (
+        "unknown_operation",
+        "операция должна входить в operations",
+        "E_SEMA_UNKNOWN_OPERATION",
+    ),
+    (
+        "unsupported_instruction",
+        "операции запрещённых для Sandy Bridge наборов отвергаются",
+        "E_SEMA_UNSUPPORTED_INSTRUCTION",
+    ),
+];
+
+const TYPE_RULES: &[&str] = &[
+    "неявных приведений нет: типы аргументов должны совпадать точно",
+    "литерал Int >= 0 допустим там, где ожидается i64, u64 или ptr",
+    "вещественный литерал всегда f64",
+    "строковый литерал имеет тип ptr (UTF-8 в .rodata, длина — str.len)",
+    "f32-литерала нет: f32 получается явной конверсией",
+    "явные конверсии — только операции из conversions",
 ];
 
 fn type_class(ty: Ty) -> &'static str {
@@ -135,56 +293,114 @@ fn json_object_array(rows: &[(&str, &str, &str)]) -> String {
     out
 }
 
+/// `target` из `--dump-spec`.
+pub(crate) fn target_json() -> String {
+    "{\"os\":\"linux\",\"arch\":\"x86_64\",\"microarchitecture\":\"sandybridge\",\"features\":[\"x86-64-v2\",\"AVX\",\"SSE4.2\",\"AES-NI\",\"PCLMULQDQ\",\"POPCNT\"],\"forbidden\":[\"AVX2\",\"FMA\",\"BMI1\",\"BMI2\",\"AVX-512\",\"VAES\"]}".to_string()
+}
+
+/// `types` из `--dump-spec` (11 типов в фиксированном порядке).
+pub(crate) fn types_json() -> String {
+    let mut out = String::from("[");
+    for (index, ty) in TYPES.iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"name\":\"{}\",\"class\":\"{}\",\"size\":{},\"internal\":{}}}",
+            ty.name(),
+            type_class(*ty),
+            ty.size_bytes(),
+            matches!(ty, Ty::Void | Ty::Never)
+        );
+    }
+    out.push(']');
+    out
+}
+
+/// Одна операция из `operations` (`name`, `params`, `result`, `category`).
+pub(crate) fn operation_json(builtin: &BuiltinOp) -> String {
+    let mut out = String::new();
+    let _ = write!(out, "{{\"name\":\"{}\",\"params\":[", builtin.name);
+    for (param_index, param) in builtin.sig.params.iter().enumerate() {
+        if param_index != 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", param.name());
+    }
+    let _ = write!(
+        out,
+        "],\"result\":\"{}\",\"category\":\"{}\"}}",
+        builtin.sig.ret.name(),
+        op_category(builtin.name)
+    );
+    out
+}
+
+/// Первые `n` операций `BUILTIN_OPS` (порядок — по имени, как в манифесте).
+pub(crate) fn operations_json_prefix(n: usize) -> String {
+    let mut out = String::from("[");
+    for (index, builtin) in BUILTIN_OPS.iter().take(n).enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        out.push_str(&operation_json(builtin));
+    }
+    out.push(']');
+    out
+}
+
+/// Полный массив `operations` (171 операция).
+pub(crate) fn operations_json() -> String {
+    operations_json_prefix(BUILTIN_OPS.len())
+}
+
+/// `diagnostic_codes` из `--dump-spec`.
+pub(crate) fn diagnostic_codes_json() -> String {
+    let mut out = String::from("[");
+    for (index, code) in DiagnosticCode::ALL.iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", code.as_str());
+    }
+    out.push(']');
+    out
+}
+
+fn diagnostic_catalog_entry_json(code: DiagnosticCode) -> String {
+    let empty = BTreeMap::new();
+    let stages = diagnostic_stages(code);
+    format!(
+        "{{\"code\":\"{}\",\"kind\":\"{}\",\"severity\":\"{}\",\"stage\":\"{}\",\"recommendation\":\"{}\",\"stages\":{}}}",
+        code.as_str(),
+        code.kind().as_str(),
+        code.severity().as_str(),
+        code.stage().as_str(),
+        escape_json(&recommendation_for(code, &empty)),
+        json_str_array(&stages)
+    )
+}
+
+/// Первые `n` записей `diagnostic_catalog` (порядок `DiagnosticCode::ALL`).
+pub(crate) fn diagnostic_catalog_json_prefix(n: usize) -> String {
+    let mut out = String::from("[");
+    for (index, code) in DiagnosticCode::ALL.iter().take(n).enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        out.push_str(&diagnostic_catalog_entry_json(*code));
+    }
+    out.push(']');
+    out
+}
+
+/// Полный массив `diagnostic_catalog` (23 записи).
+pub(crate) fn diagnostic_catalog_json() -> String {
+    diagnostic_catalog_json_prefix(DiagnosticCode::ALL.len())
+}
+
 fn grammar_json() -> String {
-    const FORMS: &[(&str, &str, &str)] = &[
-        (
-            "fn",
-            "(fn <имя> ((<параметр> <тип>)...) <тип_возврата> <stmt>*)",
-            "определение функции",
-        ),
-        (
-            "inline_fn",
-            "(inline fn <имя> ((<параметр> <тип>)...) <тип_возврата> <stmt>*)",
-            "встраиваемая функция; ограничения — в semantics",
-        ),
-        (
-            "let",
-            "(let (<имя> <тип>) <expr>)",
-            "объявление локальной переменной; инициализатор обязателен",
-        ),
-        (
-            "set",
-            "(set <имя> <expr>)",
-            "присваивание существующей переменной",
-        ),
-        (
-            "ret",
-            "(ret <expr>?)",
-            "возврат из функции; в void-функции без выражения",
-        ),
-        (
-            "if",
-            "(if <expr> <stmt>* (else <stmt>*)?)",
-            "ветвление; альтернатива пишется только как (else ...)",
-        ),
-        ("else", "(else <stmt>*)", "альтернативная ветвь if"),
-        ("while", "(while <expr> <stmt>*)", "цикл с предусловием"),
-        (
-            "call",
-            "(call <имя_функции> <expr>*)",
-            "вызов пользовательской функции",
-        ),
-        (
-            "op_call",
-            "(<операция> <expr>*)",
-            "вызов встроенной операции из operations",
-        ),
-    ];
-    const EXPRESSIONS: &[&str] = &["int", "float", "str", "ident", "call", "op_call"];
-    const RESERVED: &[&str] = &[
-        "fn", "inline", "let", "set", "ret", "if", "else", "while", "call",
-    ];
-    const ESCAPES: &[&str] = &["\\n", "\\t", "\\r", "\\\\", "\\\""];
     let mut out = String::new();
     out.push('{');
     let _ = write!(
@@ -200,161 +416,109 @@ fn grammar_json() -> String {
         jstr("десятичные, 0x…/0X… (hex), 0b…/0B… (bin), необязательный знак +/-; значение i64"),
         jstr("токен с `.` или `e`/`E`; всегда f64"),
         jstr("в кавычках; допускаются переводы строк; escape — см. escapes"),
-        json_str_array(ESCAPES)
+        json_str_array(GRAMMAR_ESCAPES)
     );
     let _ = write!(
         out,
         "\"program\":{},\"entry_point\":{},\"reserved\":{},\"reserved_prefixes\":{},",
         jstr("fn+ (тело программы — последовательность определений функций)"),
         jstr("_start"),
-        json_str_array(RESERVED),
-        json_str_array(&["__inl_", "__vec_"])
+        json_str_array(GRAMMAR_RESERVED),
+        json_str_array(GRAMMAR_RESERVED_PREFIXES)
     );
     let _ = write!(
         out,
         "\"forms\":{},\"expressions\":{}",
-        json_object_array(FORMS),
-        json_str_array(EXPRESSIONS)
+        json_object_array(GRAMMAR_FORMS),
+        json_str_array(GRAMMAR_EXPRESSIONS)
     );
     out.push('}');
     out
 }
 
-fn semantics_json() -> String {
-    const RULES: &[(&str, &str, &str)] = &[
-        (
-            "entry_point",
-            "обязательна (fn _start ((...)) void ...) без параметров и с типом возврата void",
-            "E_SEMA_INVALID_DECLARATION,E_SEMA_TYPE_MISMATCH",
-        ),
-        (
-            "unique_function_names",
-            "имена функций уникальны",
-            "E_SEMA_DUPLICATE_NAME",
-        ),
-        (
-            "no_shadowing",
-            "имена переменных внутри функции уникальны; затенение запрещено",
-            "E_SEMA_DUPLICATE_NAME",
-        ),
-        (
-            "condition_type_i64",
-            "условия if и while строго типа i64 (0 = ложь, иначе истина)",
-            "E_SEMA_TYPE_MISMATCH",
-        ),
-        (
-            "let_requires_initializer",
-            "инициализатор let обязателен",
-            "E_PARSE_UNEXPECTED_TOKEN",
-        ),
-        (
-            "return_required",
-            "функция с типом возврата != void заканчивается ret или расходящейся конструкцией",
-            "E_SEMA_INVALID_DECLARATION",
-        ),
-        (
-            "unreachable_code",
-            "код после ret или sys.exit запрещён",
-            "E_SEMA_INVALID_CONTROL_FLOW",
-        ),
-        (
-            "inline_single_ret_last",
-            "inline fn содержит ровно один ret — последним оператором тела",
-            "E_SEMA_INVALID_INLINE",
-        ),
-        (
-            "inline_not_recursive",
-            "inline fn не может быть рекурсивной (прямо или через обычные функции)",
-            "E_SEMA_INVALID_INLINE",
-        ),
-        (
-            "inline_not_in_while_condition",
-            "вызов inline fn недопустим в условии while",
-            "E_SEMA_INVALID_INLINE",
-        ),
-        (
-            "inline_not_start",
-            "inline fn не может быть _start",
-            "E_SEMA_INVALID_INLINE",
-        ),
-        (
-            "inline_no_alloc_aligned",
-            "alloc_aligned в inline fn запрещён (статический буфер на место вызова)",
-            "E_SEMA_INVALID_INLINE",
-        ),
-        (
-            "inline_not_thread_spawn",
-            "inline fn нельзя передать в thread.spawn",
-            "E_SEMA_INVALID_INLINE",
-        ),
-        (
-            "reserved_prefixes",
-            "имена с префиксами __inl_ и __vec_ зарезервированы",
-            "E_SEMA_INVALID_DECLARATION",
-        ),
-        (
-            "parameter_type",
-            "параметр не может иметь тип void или !",
-            "E_SEMA_INVALID_DECLARATION",
-        ),
-        (
-            "abi_parameter_limits",
-            "не более 6 целочисленных и не более 8 векторных/плавающих параметров (System V AMD64)",
-            "E_SEMA_INVALID_DECLARATION",
-        ),
-        (
-            "unknown_operation",
-            "операция должна входить в operations",
-            "E_SEMA_UNKNOWN_OPERATION",
-        ),
-        (
-            "unsupported_instruction",
-            "операции запрещённых для Sandy Bridge наборов отвергаются",
-            "E_SEMA_UNSUPPORTED_INSTRUCTION",
-        ),
-    ];
+/// Компактный срез `grammar` для контекста: `entry_point`, `reserved`,
+/// `reserved_prefixes`, `forms` (имя + `syntax`), `expressions`, `escapes`,
+/// `comment`.
+pub(crate) fn grammar_compact_json() -> String {
+    let mut out = String::new();
+    out.push('{');
+    let _ = write!(
+        out,
+        "\"entry_point\":{},\"reserved\":{},\"reserved_prefixes\":{},\"forms\":{},\"expressions\":{},\"escapes\":{},\"comment\":{}",
+        jstr("_start"),
+        json_str_array(GRAMMAR_RESERVED),
+        json_str_array(GRAMMAR_RESERVED_PREFIXES),
+        compact_forms_json(),
+        json_str_array(GRAMMAR_EXPRESSIONS),
+        json_str_array(GRAMMAR_ESCAPES),
+        jstr("; до конца строки")
+    );
+    out.push('}');
+    out
+}
+
+fn compact_forms_json() -> String {
+    let mut out = String::from("[");
+    for (index, (name, syntax, _)) in GRAMMAR_FORMS.iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"name\":{},\"syntax\":{}}}",
+            jstr(name),
+            jstr(syntax)
+        );
+    }
+    out.push(']');
+    out
+}
+
+fn semantic_rules_json() -> String {
+    let rows: Vec<String> = SEMANTIC_RULES
+        .iter()
+        .map(|(id, requirement, codes)| {
+            let code_list: Vec<&str> = codes.split(',').collect();
+            format!(
+                "{{\"id\":{},\"requirement\":{},\"diagnostics\":{}}}",
+                jstr(id),
+                jstr(requirement),
+                json_str_array(&code_list)
+            )
+        })
+        .collect();
+    format!("[{}]", rows.join(","))
+}
+
+fn conversions_json() -> String {
     let conversions: Vec<&str> = BUILTIN_OPS
         .iter()
         .filter(|op| op_category(op.name) == "conversion")
         .map(|op| op.name)
         .collect();
-    let mut out = String::new();
-    out.push('{');
-    let _ = write!(
-        out,
-        "\"rules\":[{}]",
-        RULES
-            .iter()
-            .map(|(id, requirement, codes)| {
-                let code_list: Vec<&str> = codes.split(',').collect();
-                format!(
-                    "{{\"id\":{},\"requirement\":{},\"diagnostics\":{}}}",
-                    jstr(id),
-                    jstr(requirement),
-                    json_str_array(&code_list)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    let _ = write!(
-        out,
-        ",\"implicit_conversions\":false,\"type_rules\":{},\"conversions\":{}",
-        json_str_array(&[
-            "неявных приведений нет: типы аргументов должны совпадать точно",
-            "литерал Int >= 0 допустим там, где ожидается i64, u64 или ptr",
-            "вещественный литерал всегда f64",
-            "строковый литерал имеет тип ptr (UTF-8 в .rodata, длина — str.len)",
-            "f32-литерала нет: f32 получается явной конверсией",
-            "явные конверсии — только операции из conversions",
-        ]),
-        json_str_array(&conversions)
-    );
-    out.push('}');
-    out
+    json_str_array(&conversions)
 }
 
-fn memory_json() -> String {
+/// Срез `semantics` для контекста: `rules`, `type_rules`, `conversions`.
+pub(crate) fn rules_slice_json() -> String {
+    format!(
+        "{{\"rules\":{},\"type_rules\":{},\"conversions\":{}}}",
+        semantic_rules_json(),
+        json_str_array(TYPE_RULES),
+        conversions_json()
+    )
+}
+
+fn semantics_json() -> String {
+    format!(
+        "{{\"rules\":{},\"implicit_conversions\":false,\"type_rules\":{},\"conversions\":{}}}",
+        semantic_rules_json(),
+        json_str_array(TYPE_RULES),
+        conversions_json()
+    )
+}
+
+pub(crate) fn memory_json() -> String {
     let mut out = String::new();
     out.push('{');
     let _ = write!(
@@ -425,7 +589,7 @@ fn memory_json() -> String {
     out
 }
 
-fn limits_json() -> String {
+pub(crate) fn limits_json() -> String {
     format!(
         "{{\"compiler\":{{\"source_bytes\":null,\"source_bytes_note\":{},\"nesting_depth\":{}}},\"abi\":{{\"max_integer_params\":{},\"max_vector_float_params\":{}}},\"runtime\":{{\"mmap_table_entries\":{},\"atomic_alignment_bytes\":8,\"futex_alignment_bytes\":4}},\"model\":{{\"slref_default_max_steps\":{},\"slref_max_call_depth\":{},\"sldiff_default_max_steps\":{},\"sldiff_default_timeout_ms\":{}}}}}",
         jstr("не ограничен компилятором (пробел A46-04, этап 50)"),
@@ -463,7 +627,7 @@ fn reason_meaning(reason: OptimizationReason) -> &'static str {
     }
 }
 
-fn vectorization_json() -> String {
+pub(crate) fn vectorization_json() -> String {
     let mut out = String::new();
     out.push('{');
     let _ = write!(
@@ -509,7 +673,7 @@ fn vectorization_json() -> String {
     out
 }
 
-fn unsupported_json() -> String {
+pub(crate) fn unsupported_json() -> String {
     let mut out = String::new();
     out.push('{');
     let _ = write!(
@@ -533,8 +697,6 @@ fn unsupported_json() -> String {
             "вызов inline fn в условии while"
         ]),
         json_str_array(&[
-            "--context (этап 48)",
-            "--dump-capabilities (этап 48)",
             "--verify (этап 50)",
             "--explain (этап 51)",
             "MCP-сервер (этап 52)",
@@ -545,7 +707,9 @@ fn unsupported_json() -> String {
     out
 }
 
-fn capabilities_json() -> String {
+/// `capabilities` из `--dump-spec` (с этапа 48 `context` и `dump_capabilities`
+/// равны `true`).
+pub(crate) fn capabilities_json() -> String {
     let mut out = String::new();
     out.push('{');
     let _ = write!(
@@ -555,19 +719,60 @@ fn capabilities_json() -> String {
     );
     let _ = write!(
         out,
-        "\"context\":false,\"verify\":false,\"explain\":false,\"dump_capabilities\":false,\"mcp\":false,\"docs_ai\":false,"
+        "\"context\":true,\"verify\":false,\"explain\":false,\"dump_capabilities\":true,\"mcp\":false,\"docs_ai\":false,"
     );
     let _ = write!(
         out,
-        "\"bounds_check\":true,\"auto_vectorization\":true,\"inline\":true,"
+        "\"bounds_check\":true,\"auto_vectorization\":true,\"inline\":true"
     );
     let _ = write!(
         out,
-        "\"model_levels\":{},\"generator_levels\":{}",
+        ",\"model_levels\":{},\"generator_levels\":{}",
         json_str_array(&["L1", "L2", "L3", "L4", "L5"]),
         json_str_array(&["L1", "L2", "L3", "L4", "L5", "L6"])
     );
     out.push('}');
+    out
+}
+
+fn optimization_categories_json() -> String {
+    let mut out = String::from("[");
+    for (index, category) in OptimizationCategory::ALL.iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", category.as_str());
+    }
+    out.push(']');
+    out
+}
+
+fn optimization_reasons_json() -> String {
+    let mut out = String::from("[");
+    for (index, reason) in OptimizationReason::ALL.iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", escape_json(reason.as_str()));
+    }
+    out.push(']');
+    out
+}
+
+fn optimization_catalog_json() -> String {
+    let mut out = String::from("[");
+    for (index, reason) in OptimizationReason::ALL.iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"reason\":\"{}\",\"category\":\"{}\"}}",
+            escape_json(reason.as_str()),
+            reason.category().as_str()
+        );
+    }
+    out.push(']');
     out
 }
 
@@ -589,92 +794,22 @@ pub fn dump() -> String {
         "{{\"spec_version\":{SPEC_VERSION},\"report_schema_version\":{REPORT_SCHEMA_VERSION},\"language\":\"SandyLang\",\"compiler_version\":\"{}\",",
         env!("CARGO_PKG_VERSION")
     );
-    out.push_str("\"target\":{\"os\":\"linux\",\"arch\":\"x86_64\",\"microarchitecture\":\"sandybridge\",\"features\":[\"x86-64-v2\",\"AVX\",\"SSE4.2\",\"AES-NI\",\"PCLMULQDQ\",\"POPCNT\"],\"forbidden\":[\"AVX2\",\"FMA\",\"BMI1\",\"BMI2\",\"AVX-512\",\"VAES\"]},");
-    out.push_str("\"types\":[");
-    for (index, ty) in TYPES.iter().enumerate() {
-        if index != 0 {
-            out.push(',');
-        }
-        let _ = write!(
-            out,
-            "{{\"name\":\"{}\",\"class\":\"{}\",\"size\":{},\"internal\":{}}}",
-            ty.name(),
-            type_class(*ty),
-            ty.size_bytes(),
-            matches!(ty, Ty::Void | Ty::Never)
-        );
-    }
-    out.push_str("],\"operations\":[");
-    for (index, builtin) in BUILTIN_OPS.iter().enumerate() {
-        if index != 0 {
-            out.push(',');
-        }
-        let _ = write!(out, "{{\"name\":\"{}\",\"params\":[", builtin.name);
-        for (param_index, param) in builtin.sig.params.iter().enumerate() {
-            if param_index != 0 {
-                out.push(',');
-            }
-            let _ = write!(out, "\"{}\"", param.name());
-        }
-        let _ = write!(
-            out,
-            "],\"result\":\"{}\",\"category\":\"{}\"}}",
-            builtin.sig.ret.name(),
-            op_category(builtin.name)
-        );
-    }
-    out.push_str("],\"diagnostic_codes\":[");
-    for (index, code) in DiagnosticCode::ALL.iter().enumerate() {
-        if index != 0 {
-            out.push(',');
-        }
-        let _ = write!(out, "\"{}\"", code.as_str());
-    }
-    out.push_str("],\"diagnostic_catalog\":[");
-    let empty = BTreeMap::new();
-    for (index, code) in DiagnosticCode::ALL.iter().enumerate() {
-        if index != 0 {
-            out.push(',');
-        }
-        let stages = diagnostic_stages(*code);
-        let _ = write!(
-            out,
-            "{{\"code\":\"{}\",\"kind\":\"{}\",\"severity\":\"{}\",\"stage\":\"{}\",\"recommendation\":\"{}\",\"stages\":{}}}",
-            code.as_str(),
-            code.kind().as_str(),
-            code.severity().as_str(),
-            code.stage().as_str(),
-            escape_json(&recommendation_for(*code, &empty)),
-            json_str_array(&stages)
-        );
-    }
-    out.push_str("],\"optimization_categories\":[");
-    for (index, category) in OptimizationCategory::ALL.iter().enumerate() {
-        if index != 0 {
-            out.push(',');
-        }
-        let _ = write!(out, "\"{}\"", category.as_str());
-    }
-    out.push_str("],\"optimization_reasons\":[");
-    for (index, reason) in OptimizationReason::ALL.iter().enumerate() {
-        if index != 0 {
-            out.push(',');
-        }
-        let _ = write!(out, "\"{}\"", escape_json(reason.as_str()));
-    }
-    out.push_str("],\"optimization_catalog\":[");
-    for (index, reason) in OptimizationReason::ALL.iter().enumerate() {
-        if index != 0 {
-            out.push(',');
-        }
-        let _ = write!(
-            out,
-            "{{\"reason\":\"{}\",\"category\":\"{}\"}}",
-            escape_json(reason.as_str()),
-            reason.category().as_str()
-        );
-    }
-    out.push_str("],");
+    let _ = write!(
+        out,
+        "\"target\":{},\"types\":{},\"operations\":{},\"diagnostic_codes\":{},\"diagnostic_catalog\":{},",
+        target_json(),
+        types_json(),
+        operations_json(),
+        diagnostic_codes_json(),
+        diagnostic_catalog_json()
+    );
+    let _ = write!(
+        out,
+        "\"optimization_categories\":{},\"optimization_reasons\":{},\"optimization_catalog\":{},",
+        optimization_categories_json(),
+        optimization_reasons_json(),
+        optimization_catalog_json()
+    );
     let _ = write!(
         out,
         "\"grammar\":{},\"semantics\":{},\"memory\":{},\"limits\":{},\"vectorization\":{},\"unsupported\":{},\"capabilities\":{}",

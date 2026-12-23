@@ -671,7 +671,16 @@ fn dump_spec_v3_sections_complete() {
     assert!(!unsupported.get("function_rules").strings().is_empty());
     let ai_commands = unsupported.get("ai_commands").strings();
     assert!(ai_commands.iter().any(|cmd| cmd.starts_with("--verify")));
-    assert!(ai_commands.iter().any(|cmd| cmd.starts_with("--context")));
+    assert!(
+        !ai_commands.iter().any(|cmd| cmd.starts_with("--context")),
+        "этап 48 реализовал --context: {ai_commands:?}"
+    );
+    assert!(
+        !ai_commands
+            .iter()
+            .any(|cmd| cmd.starts_with("--dump-capabilities")),
+        "этап 48 реализовал --dump-capabilities: {ai_commands:?}"
+    );
     assert!(ai_commands.iter().any(|cmd| cmd.starts_with("--explain")));
 
     // capabilities
@@ -686,20 +695,15 @@ fn dump_spec_v3_sections_complete() {
         "bounds_check",
         "auto_vectorization",
         "inline",
+        "context",
+        "dump_capabilities",
     ] {
         assert!(
             capabilities.get(key).bool(),
             "capabilities.{key} должен быть true"
         );
     }
-    for key in [
-        "context",
-        "verify",
-        "explain",
-        "dump_capabilities",
-        "mcp",
-        "docs_ai",
-    ] {
+    for key in ["verify", "explain", "mcp", "docs_ai"] {
         assert!(
             !capabilities.get(key).bool(),
             "capabilities.{key} должен быть false"

@@ -1344,6 +1344,8 @@ sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check]
                  [--diagnostics=text|json] [--llm] [--bounds-check]
                  [--no-vec] [--no-inline] [--vec-reduce]
 sandyc --dump-spec
+sandyc --llm --context [<файл.sl>] [--token-budget N]
+sandyc [--llm] --dump-capabilities
 ```
 
 | Опция | Значение |
@@ -1352,8 +1354,11 @@ sandyc --dump-spec
 | `-S` | только сгенерировать `.asm` |
 | `--check` | чтение → лексер → парсер → sema → выход; оптимизации, `.asm`, `.o`, ELF, `nasm` и `ld` не запускаются |
 | `--diagnostics=text\|json` | формат диагностики; по умолчанию `text` |
-| `--llm` | машинный режим для LLM: то же, что `--diagnostics=json` (схема отчёта 2); совместим с `--check`, `-S`, `-o`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--bounds-check`, `-v` (подавляется) и `--dump-spec` (этап 47: печатает тот же манифест); несовместим с `--diagnostics=text` |
+| `--llm` | машинный режим для LLM: то же, что `--diagnostics=json` (схема отчёта 2); совместим с `--check`, `-S`, `-o`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--bounds-check`, `-v` (подавляется), `--dump-spec` (этап 47: печатает тот же манифест), `--context` (этап 48) и `--dump-capabilities` (этап 48); несовместим с `--diagnostics=text` |
 | `--dump-spec` | экспортировать машинный манифест (схема 3) без входного `.sl`; `--llm --dump-spec` — то же самое |
+| `--context` | машинный контекст для LLM (схема 1, §10.2): глобальный без файла или глобальный + локальный по файлу; вывод всегда JSON, артефакты не создаются, `nasm`/`ld` не запускаются; конфликты — §10.2 |
+| `--token-budget N` | бюджет токенов контекста (только с `--context`): целое `256..=200000`, по умолчанию 4000; иначе `E_CLI_USAGE` |
+| `--dump-capabilities` | машинный ответ возможностей (схема 1, §10.3), совпадает с `capabilities` из `--dump-spec`; допустим с `--llm` и без него |
 | `-v` | печать этапов компиляции в text-режиме |
 | `--bounds-check` | проверять границы обращений к памяти; нарушение — `PANIC` и код 101; отключает автовекторизацию |
 | `--no-inline` | отключить автоинлайнинг; явные `inline fn` встраиваются всегда |
@@ -1362,18 +1367,25 @@ sandyc --dump-spec
 | `-h`, `--help` | справка в stdout, код 0, в любом режиме (в том числе с `--diagnostics=json`/`--llm`/`--dump-spec`); JSON при этом не печатается — документированное исключение |
 
 `--check` несовместим с `-S` и `-o`. `--dump-spec` несовместим с `.sl`, `-o`,
-`-S`, `--check` и флагами оптимизаций (`--llm` с `--dump-spec` разрешён с
-этапа 47 и печатает тот же манифест). `--llm` несовместим с
-`--diagnostics=text`. Эти конфликты имеют `E_CLI_CONFLICT`.
+`-S`, `--check`, `--context`, `--dump-capabilities` и флагами оптимизаций
+(`--llm` с `--dump-spec` разрешён с этапа 47 и печатает тот же манифест).
+`--context` несовместим с `--dump-spec`, `--dump-capabilities`, `-o`, `-S`,
+`--check`, `--bounds-check`, `--no-inline`, `--no-vec`, `--vec-reduce`
+(`-v` подавляется). `--dump-capabilities` несовместим с входным файлом,
+`--dump-spec`, `--context`, `-o`, `-S`, `--check`, `--bounds-check` и флагами
+оптимизаций. `--llm` несовместим с `--diagnostics=text`. Эти конфликты имеют
+`E_CLI_CONFLICT`.
 
 Пайплайн обычной сборки: `.sl` → лексер → парсер → sema → inline → vectorize →
 NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без libc.
 
-Код возврата: 0 — успех, 1 — ошибка исходника/IO/кодогенерации/инструмента,
-2 — ошибка CLI. В text-режиме путь артефакта печатается в stdout, диагностика —
-в stderr (отсутствие входа печатает справку в stderr с кодом 2). В JSON-режиме
-(`--diagnostics=json`/`--llm`) stdout содержит только один JSON-объект, stderr
-пуст, ошибки CLI тоже печатаются JSON-объектом с кодом 2.
+Код возврата: 0 — успех, 1 — ошибка исходника/IO/кодогенерации/инструмента (а
+для `--context` — `status: "error"`), 2 — ошибка CLI. В text-режиме путь
+артефакта печатается в stdout, диагностика — в stderr (отсутствие входа
+печатает справку в stderr с кодом 2). В JSON-режиме
+(`--diagnostics=json`/`--llm`/`--context`/`--dump-capabilities`) stdout
+содержит только один JSON-объект, stderr пуст, ошибки CLI тоже печатаются
+JSON-объектом схемы 2 с кодом 2.
 
 ### 10.1. Машинная спецификация, схема 3
 
@@ -1445,12 +1457,13 @@ NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без l
   (замыкания, структуры, generics, массивы, GC, неявные приведения, warnings),
   `vector_types` (256-битные целочисленные векторы), `function_rules`
   (ограничения `inline fn`) и `ai_commands` — ещё не реализованные команды
-  (этапы 48–53).
+  (с этапа 48: `--verify` этап 50, `--explain` этап 51, MCP этап 52,
+  `docs/ai/*` этап 53; `--context` и `--dump-capabilities` реализованы).
 * `capabilities` — `compile`, `check`, `asm_only`, `dump_spec`, `llm_json`,
   `llm_dump_spec`, `bounds_check`, `auto_vectorization`, `inline` (все `true`),
-  `context`, `verify`, `explain`, `dump_capabilities`, `mcp`, `docs_ai`
-  (`false` до этапов 48–53), `report_schema_version` (2), `model_levels`
-  (`L1`–`L5`) и `generator_levels` (`L1`–`L6`).
+  `context`, `dump_capabilities` (`true` с этапа 48), `verify`, `explain`,
+  `mcp`, `docs_ai` (`false` до этапов 50–53), `report_schema_version` (2),
+  `model_levels` (`L1`–`L5`) и `generator_levels` (`L1`–`L6`).
 
 Старые 12 ключей, их порядок и поля существовавших объектов сохранены; новые
 поля добавлены только в конец объектов (`operations[].category`,
@@ -1463,7 +1476,102 @@ NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без l
 `tests/e2e_stage47.rs`. История версий манифеста: v2 (этап 44) — каталоги и
 поля диагностики; v3 (этап 47) — грамматика, семантика, память, лимиты,
 автовекторизация, неподдерживаемое, `capabilities`, категории операций и
-стадии диагностик.
+стадии диагностик. Этап 48 сохранил схему 3 и порядок полей, изменив только
+значения `capabilities.context`/`capabilities.dump_capabilities` (`true`) и
+список `unsupported.ai_commands` (убраны реализованные `--context` и
+`--dump-capabilities`); байтовый размер и sha256 манифеста пересчитаны и
+зафиксированы в `docs/results.md`.
+
+### 10.2. Контекстная помощь (`--context`, схема 1)
+
+`sandyc --llm --context [<файл.sl>] [--token-budget N]` (и без `--llm` — вывод
+всегда JSON) возвращает один JSON-объект схемы 1: без файла — глобальный
+контекст (`scope: "global"`, `file: null`), с файлом — глобальный и локальный
+(`scope: "file"`, `file` — путь как передан). Команда opt-in: артефакты
+(`.asm`/`.o`/ELF) не создаются, `nasm`/`ld` не запускаются, исходник не
+изменяется. Порядок полей верхнего уровня фиксирован: `schema_version` (1),
+`kind` (`"context"`), `spec_version` (3), `compiler_version`, `status`
+(`"ok"`/`"error"`), `scope`, `file`, `token_budget`, `estimated_tokens`,
+`truncated`, `truncated_sections`, `context`, `diagnostics` (массив диагностик
+схемы 2, пустой при успехе).
+
+Объект `context` (порядок полей фиксирован):
+
+1. `target` — как в `--dump-spec.target`;
+2. `limits` — как в `--dump-spec.limits`;
+3. `grammar` — компактный срез: `entry_point`, `reserved`,
+   `reserved_prefixes`, `forms` (только `name` и `syntax`, без
+   `description`), `expressions`, `escapes`, `comment`;
+4. `types` — как в `--dump-spec.types` (11);
+5. `rules` — `{"rules": ..., "type_rules": ..., "conversions": ...}` из
+   `--dump-spec.semantics` (18 правил);
+6. `memory`, `vectorization`, `unsupported` — как в `--dump-spec`;
+7. `diagnostics_catalog` — 23 записи каталога диагностик;
+8. `operations` — операции из `--dump-spec.operations` (171, по имени);
+9. `examples` — 5 встроенных проверяемых сниппетов (`name`, `description`,
+   `source`, `expected_exit`): `exit_42`, `while_sum`, `function_call`,
+   `memory_roundtrip`, `vec8f_loop`; каждый компилируется (`--llm --check`,
+   код 0) и исполняется с указанным кодом;
+10. `source` — `null` для глобального контекста; для файла объект с полями
+    `functions` (в порядке объявления: `name`, `inline`, `params`
+    `[{"name","ty"}]`, `ret`, `span` `{line,column}`), `variables`
+    (`function`, `name`, `ty` из `let`, в порядке объявления),
+    `used_operations` (отсортированные уникальные встроенные операции из
+    `Expr::Call`), `relevant_operations` (объекты операций из `operations`
+    для `used_operations`, по имени), `called_functions` (отсортированные
+    уникальные имена из `(call ...)`), `unknown_operations` (отсортированные
+    имена операций, которых нет в `BUILTIN_OPS`; явно помечаются, не
+    выдумываются).
+
+Локальный анализ: `lexer::tokenize` → `parser::parse` → `sema::check`.
+Лексическая/синтаксическая ошибка — `status: "error"`, `diagnostics` по схеме
+2, `source: null`, глобальная часть всё равно возвращается; sema-ошибка —
+`status: "error"`, `source` строится по AST; ошибка чтения файла — `E_IO`,
+`source: null`. Коды возврата: 0 — `status: "ok"`, 1 — `status: "error"`,
+2 — ошибка CLI. stdout — один JSON-объект, stderr пуст.
+
+Бюджет токенов: `--token-budget N` — целое `256..=200000` (по умолчанию
+4000); без `--context` или неверное значение — `E_CLI_USAGE` (код 2).
+`estimated_tokens = ceil(len_utf8(JSON) / 4)` считается по итоговому JSON.
+Усечение детерминированное, с фиксированным приоритетом сохранения (сверху
+вниз): 1) заголовок, 2) `target`, `limits`, 3) `source` (+ `diagnostics`),
+4) `grammar`, 5) `rules`/`type_rules`/`conversions`, 6) `types`,
+7) `relevant_operations`/`used_operations`, 8) `memory`, 9) `vectorization`,
+10) `unsupported`, 11) `operations` (префикс по имени), 12)
+`diagnostics_catalog` (префикс), 13) `examples` (с конца). Массивы усекаются
+поэлементно с конца, затем раздел становится пустым (`{}`/`[]`/`null` для
+`source`); имена усечённых разделов попадают в `truncated_sections` в порядке
+полей `context` (`target`, `limits`, `grammar`, `types`, `rules`, `memory`,
+`vectorization`, `unsupported`, `diagnostics_catalog`, `operations`,
+`examples`, `source`), `truncated = !truncated_sections.is_empty()`. При любом
+допустимом бюджете ответ — валидный JSON с заголовком; содержимое монотонно
+по бюджету.
+
+Конфликты (`E_CLI_CONFLICT`, код 2): `--context` несовместим с `--dump-spec`,
+`--dump-capabilities`, `-o`, `-S`, `--check`, `--bounds-check`, `--no-inline`,
+`--no-vec`, `--vec-reduce`; `-v` подавляется; `--llm` + `--diagnostics=text` —
+существующий конфликт; `--llm --context` и `--context --diagnostics=json`
+разрешены и выводят одно и то же.
+
+### 10.3. Машинный ответ возможностей (`--dump-capabilities`, схема 1)
+
+`sandyc --dump-capabilities` (и `sandyc --llm --dump-capabilities` —
+побайтово тот же вывод) печатает один детерминированный JSON-объект, файлов
+не создаёт, код 0, stderr пуст:
+
+```json
+{"schema_version":1,"kind":"capabilities","spec_version":3,"compiler_version":"3.0.0","capabilities":{...}}
+```
+
+`capabilities` — та же функция и порядок полей, что в
+`--dump-spec.capabilities` (18 полей): `compile`, `check`, `asm_only`,
+`dump_spec`, `llm_json`, `llm_dump_spec`, `report_schema_version`, `context`,
+`verify`, `explain`, `dump_capabilities`, `mcp`, `docs_ai`, `bounds_check`,
+`auto_vectorization`, `inline`, `model_levels`, `generator_levels`; с этапа 48
+`context` и `dump_capabilities` равны `true`, `verify`/`explain`/`mcp`/
+`docs_ai` — `false`. `--dump-capabilities` несовместим с входным файлом,
+`--dump-spec`, `--context`, `-o`, `-S`, `--check`, `--bounds-check` и флагами
+оптимизаций (`E_CLI_CONFLICT`).
 
 ---
 

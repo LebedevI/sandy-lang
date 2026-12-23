@@ -1,6 +1,6 @@
 # Этап 48. Контекстная помощь для LLM
 
-Статус: **запланирован** (22.12.2026). Основание:
+Статус: **завершён 23.12.2026**. Основание:
 [`ROADMAP-AI.md`](ROADMAP-AI.md), этап 48; [`ARCH.md`](../../ARCH.md) §6;
 аудит этапа 46 — [`audit-stage-46.md`](../audit-stage-46.md) (пробелы
 `A46-02`, `A46-09`, частично `A46-10`); этап 47 —
@@ -350,11 +350,22 @@
 
 ## Результат этапа
 
-- `src/context.rs` (глобальный/локальный контекст, примеры, бюджет токенов),
-  `pub(crate)`-построители секций в `src/spec.rs`, `pub mod context` в
-  `src/lib.rs`, новые опции и конфликты в `src/main.rs`/`USAGE_TEXT`.
-- `tests/e2e_stage48.rs` + обновлённые `e2e_stage46`/`e2e_stage47` (и счётчики
-  в существующих тестах/README/STATUS).
-- Обновлённые `SPEC.md`, `STATUS.md`, `README.md`, `AGENTS.md`, `docs/ci.md`,
-  `docs/results.md`, `docs/audit-stage-46.md`, `ROADMAP-AI.md`,
-  `docs/plans/README.md`, `docs/plans/stage-48.md`.
+- `src/context.rs` (новый: глобальный/локальный контекст, 5 встроенных
+  исполняемых примеров, бюджет токенов `ceil(len/4)` и детерминированное
+  усечение по 13 приоритетам, `--dump-capabilities`), `pub(crate)`-построители
+  секций в `src/spec.rs`, `pub mod context` в `src/lib.rs`, `render_diagnostics`
+  в `src/diagnostic.rs`, новые опции и конфликты в `src/main.rs`/`USAGE_TEXT`.
+- `--llm --context [<файл.sl>] [--token-budget N]` и
+  `--dump-capabilities` схемы 1; `--dump-spec` схемы 3 сохранил 12 ключей и
+  порядок: изменились только `capabilities.context`/`dump_capabilities`
+  (`true`) и `unsupported.ai_commands` (убраны реализованные команды) —
+  37 145 Б, sha256 `45e5d93b3be3c4abac17bdf840db927f53ca158e3c9501ce024f065c8a9d3ce3`.
+- `tests/e2e_stage48.rs` (7 тестов) + обновлённые `e2e_stage46`/`e2e_stage47`
+  без ослабления проверок; всего **384 теста, 60 suites**; `scripts/ci.sh` —
+  `CI OK`, `.asm` 27 исходников — sha256 `96772997…` (кодоген не менялся).
+- Обновлённые `SPEC.md` (§10, §10.1, §10.2, §10.3), `STATUS.md`, `README.md`,
+  `AGENTS.md`, `docs/ci.md`, `docs/results.md`, `docs/audit-stage-46.md`
+  (§5.1/§10), `ROADMAP-AI.md`, `docs/plans/README.md`, `docs/plans/stage-48.md`.
+- Закрыты `A46-02`, `A46-09`; `A46-10` — частично (новые ответы
+  версионированы, детерминированы и валидируются тестами; формальные JSON
+  Schema-артефакты и валидатор остаются этапам 49/53).

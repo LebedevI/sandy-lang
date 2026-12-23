@@ -94,15 +94,10 @@ fn ai_cli_gaps_probed_on_live_binary() {
     assert!(example.is_file(), "нет examples/02_while_sum.sl");
     let example_arg = example.to_str().unwrap();
 
-    // A46-02/03/06/07/09: предложенные ARCH.md команды пока отсутствуют —
-    // ровно один JSON-объект, код 2, stderr пуст, E_CLI_USAGE.
-    for flag in [
-        "--verify",
-        "--explain",
-        "--context",
-        "--dump-capabilities",
-        "--compile",
-    ] {
+    // A46-02/03/06/07: предложенные ARCH.md команды пока отсутствуют — ровно
+    // один JSON-объект, код 2, stderr пуст, E_CLI_USAGE. Этап 48 закрыл
+    // `--context` и `--dump-capabilities` (их проверки — в `e2e_stage48`).
+    for flag in ["--verify", "--explain", "--compile"] {
         let out = run(&["--llm", flag, example_arg]);
         assert_eq!(out.status.code(), Some(2), "флаг {flag}");
         assert!(out.stderr.is_empty(), "флаг {flag}: stderr не пуст");

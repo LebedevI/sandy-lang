@@ -565,17 +565,23 @@ fn render_diagnostic(diagnostic: &Diagnostic) -> String {
     )
 }
 
+/// Массив диагностик схемы 2 (без внешних `[` `]`): переиспользуется отчётом
+/// сборки и контекстом этапа 48, формат полей не меняется.
+pub fn render_diagnostics(diagnostics: &[Diagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(render_diagnostic)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 pub fn render_report(
     file: &str,
     artifact: Option<&str>,
     diagnostics: &[Diagnostic],
     optimizations: &[OptimizationNote],
 ) -> String {
-    let diagnostics = diagnostics
-        .iter()
-        .map(render_diagnostic)
-        .collect::<Vec<_>>()
-        .join(",");
+    let diagnostics = render_diagnostics(diagnostics);
     let optimizations = optimizations
         .iter()
         .map(|note| {

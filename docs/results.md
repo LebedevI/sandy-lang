@@ -1106,3 +1106,83 @@
 * **GitHub Actions**: прогон этапа 47 — run 51101662075 (`641cf08`) — success
   (обязательные проверки, 1 мин); предыдущий план `ee8fe90` — run 51099444263
   success.
+
+## Этап 48 — контекстная помощь для LLM — 23.12.2026
+
+* **Команды**: `sandyc --llm --context [<файл.sl>] [--token-budget N]`
+  (схема 1: `schema_version` 1, `kind: "context"`, `spec_version` 3,
+  `compiler_version`, `status`, `scope`, `file`, `token_budget`,
+  `estimated_tokens`, `truncated`, `truncated_sections`, `context`,
+  `diagnostics`; порядок полей фиксирован, stdout — один JSON, stderr пуст);
+  `sandyc [--llm] --dump-capabilities` (схема 1; `--llm` даёт побайтово тот же
+  вывод). Обе команды opt-in: артефакты не создаются, `nasm`/`ld` не
+  запускаются, исходник не изменяется; CLI-ошибки в этих режимах — JSON схемы
+  2 и код 2.
+* **Глобальный контекст** (`--context` без файла): 12 разделов `context` —
+  `target`, `limits`, `grammar` (компактный: `entry_point`, `reserved`,
+  `reserved_prefixes`, `forms` с `name`/`syntax`, `expressions`, `escapes`,
+  `comment`), `types` (11), `rules` (`rules` 18, `type_rules`, `conversions`),
+  `memory`, `vectorization`, `unsupported`, `diagnostics_catalog` (23),
+  `operations` (171), `examples` (5 встроенных: `exit_42`, `while_sum`,
+  `function_call`, `memory_roundtrip`, `vec8f_loop`), `source` (null).
+  Размеры: по умолчанию (бюджет 4000) — **15 918 Б**, `estimated_tokens`
+  3980, усечены `diagnostics_catalog`/`operations`/`examples`; при
+  `--token-budget 200000` — **35 329 Б**, `estimated_tokens` 8832,
+  `truncated: false`, полные 171/23/5; при `--token-budget 256` — **722 Б**,
+  `estimated_tokens` 181 (валидный JSON с заголовком и `target`).
+* **Локальный контекст** (`--context <файл.sl>`): `source` строится после
+  `lexer::tokenize` → `parser::parse` → `sema::check` — `functions` в порядке
+  объявления (`name`, `inline`, `params` `[{"name","ty"}]`, `ret`, `span`),
+  `variables` (`function`, `name`, `ty` из `let`), `used_operations`
+  (отсортированы), `relevant_operations` (объекты `operations`,
+  байтово совпадают с манифестом), `called_functions`, `unknown_operations`.
+  `examples/02_while_sum.sl` — 3 операции (`i64.add`, `i64.lt`, `sys.exit`),
+  2 переменные; `projects/mlp_engine/mlp_engine.sl` — 14 функций, 72
+  переменные, 38 операций, 12 вызываемых функций, `unknown_operations: []`,
+  **15 698 Б** по умолчанию. Ошибки: лекс/парс — `status: "error"`, код 1,
+  `source: null`; sema — код 1, `source` по AST; нет файла — `E_IO`, код 1.
+* **Бюджет токенов**: оценка `ceil(len_utf8(JSON)/4)` по итоговому JSON;
+  диапазон `256..=200000` (по умолчанию 4000); неверное значение/без
+  `--context` — `E_CLI_USAGE` (код 2). Усечение детерминированное, 13
+  приоритетов (снизу вверх: `examples` → `diagnostics_catalog` → `operations`
+  → `unsupported` → `vectorization` → `memory` →
+  `relevant_operations`/`used_operations` → `types` → `rules` → `grammar` →
+  остальное в `source` → `null` → `limits` → `target`), массивы уменьшаются
+  по элементу с конца; `truncated_sections` в порядке полей `context`;
+  монотонность `estimated_tokens` и числа операций по бюджету подтверждена
+  тестом (256/600/1200/4000/200000).
+* **Capabilities**: `--dump-capabilities` — **480 Б**,
+  sha256 `103bd2732b7e30529c1a9de440bfdc0a26d9c4fef42e7127bc37c1df86b69e31`,
+  `capabilities` (18 полей) совпадает с `--dump-spec.capabilities`;
+  `context` и `dump_capabilities` стали `true`, `verify`/`explain`/`mcp`/
+  `docs_ai` остались `false`.
+* **Манифест схемы 3**: структура и порядок полей сохранены; изменились
+  только `capabilities.context`/`capabilities.dump_capabilities` (`true`) и
+  `unsupported.ai_commands` (убраны реализованные `--context` и
+  `--dump-capabilities`) — **37 145 Б**, sha256
+  `45e5d93b3be3c4abac17bdf840db927f53ca158e3c9501ce024f065c8a9d3ce3`
+  (два прогона совпали). `src/spec.rs` разбит на `pub(crate)`-построители
+  секций (826 строк), новый `src/context.rs` — 741 строка, `src/main.rs` —
+  692 строки; внешних зависимостей не добавлено.
+* **Тесты**: новый `tests/e2e_stage48.rs` — 7 тестов (глобальная схема,
+  порядок полей, детерминизм, совпадение срезов с манифестом; локальный
+  анализ на `examples/`/`projects/`, sema/парс/IO/неизвестные операции; бюджет
+  и усечение; исполняемость 5 примеров — `--check`, сборка и запуск ELF с
+  `expected_exit`; capabilities против манифеста; конфликты CLI/справка/
+  отсутствие артефактов/подавление `-v`; закрытие этапа в документации);
+  обновлены `e2e_stage46` (`--context`/`--dump-capabilities` убраны из
+  отсутствующих команд) и `e2e_stage47` (`capabilities` true/false,
+  `ai_commands` без реализованных) без ослабления проверок. Всего **384 теста,
+  60 suites** (379 интеграционных + 5 unit, 54 файла); `STATUS.md` facts
+  перегенерированы (`src_files` 19, `src_loc` 18 738).
+* **Проверки**: `cargo fmt --check`; `cargo build --release`;
+  `env -u DISPLAY cargo test` — 384 passed, 0 failed, 60 suites;
+  `env -u DISPLAY ./scripts/ci.sh` — `CI OK` (40/40 сборок, `check-elf.py`
+  40/0, детерминизм `fastgrep`/`mlp_engine`, `sldiff` L1–L6 `ok=4 fail=0`,
+  `status.py --check`); sha256 27 `.asm` — `96772997…` (кодоген, ABI,
+  автовекторизация и JSON-отчёт схемы 2 не менялись).
+* **Документы**: `SPEC.md` (§10, §10.1, §10.2, §10.3), `STATUS.md`,
+  `README.md`, `AGENTS.md`, `docs/ci.md`, `docs/README.md`,
+  `docs/audit-stage-46.md` (§5.1/§10: A46-02/A46-09 закрыты, A46-10 частично),
+  `ROADMAP-AI.md` (этап 48 закрыт, следующий — 49), `docs/plans/README.md`,
+  `docs/plans/stage-48.md` (итог).

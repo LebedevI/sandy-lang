@@ -8,7 +8,7 @@ use std::process::Command;
 
 use sandyc::diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
 use sandyc::vectorize::OptimizationNote;
-use sandyc::{codegen, inline, lexer, parser, sema, spec, vectorize};
+use sandyc::{codegen, context, inline, lexer, parser, sema, spec, vectorize};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiagnosticsMode {
@@ -22,6 +22,9 @@ struct Options {
     asm_only: bool,
     check: bool,
     dump_spec: bool,
+    context: bool,
+    dump_capabilities: bool,
+    token_budget: Option<u64>,
     diagnostics: DiagnosticsMode,
     verbose: bool,
     bounds_check: bool,
@@ -65,6 +68,8 @@ sandyc — компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)
   sandyc <файл.sl> [--diagnostics=text|json]
   sandyc <файл.sl> --llm [--check] [-S] [-o <исполняемый>]
   sandyc --dump-spec
+  sandyc --llm --context [<файл.sl>] [--token-budget N]
+  sandyc [--llm] --dump-capabilities
 
 Опции:
   -o <path>       имя выходного ELF-бинарника (по умолчанию — имя файла без .sl)
@@ -79,6 +84,15 @@ sandyc — компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)
                   категориями, коды и каталог диагностик (со stages),
                   оптимизации, грамматика, семантика, память, лимиты,
                   автовекторизация, неподдерживаемое, capabilities
+  --context       машинный контекст для LLM (схема v1): глобальный без файла или
+                  глобальный + локальный по файлу; вывод всегда JSON, артефакты
+                  не создаются, nasm и ld не запускаются; несовместим с
+                  --dump-spec, --dump-capabilities, -o, -S, --check,
+                  --bounds-check и флагами оптимизаций
+  --token-budget N  бюджет токенов контекста (только с --context): целое число
+                  в диапазоне 256..=200000, по умолчанию 4000
+  --dump-capabilities  машинный ответ возможностей (схема v1), совпадает с
+                  capabilities из --dump-spec; допустим с --llm и без него
   -v              подробный вывод по этапам (только text-режим)
   --bounds-check  проверять границы всех обращений к памяти: переполнение буфера
                   даёт PANIC в stderr и код 101 вместо тихой порчи данных
@@ -100,6 +114,9 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
     let mut asm_only = false;
     let mut check = false;
     let mut dump_spec = false;
+    let mut context = false;
+    let mut dump_capabilities = false;
+    let mut token_budget: Option<u64> = None;
     let mut diagnostics = DiagnosticsMode::Text;
     let mut text_explicit = false;
     let mut llm = false;
@@ -131,6 +148,31 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "-S" | "--asm-only" => asm_only = true,
             "--check" => check = true,
             "--dump-spec" => dump_spec = true,
+            "--context" => context = true,
+            "--dump-capabilities" => dump_capabilities = true,
+            "--token-budget" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(cli_diagnostic(
+                        DiagnosticCode::CliUsage,
+                        "после `--token-budget` требуется число",
+                    ));
+                };
+                let parsed = value
+                    .to_str()
+                    .and_then(|text| text.parse::<i64>().ok())
+                    .filter(|value| {
+                        (context::MIN_TOKEN_BUDGET as i64..=context::MAX_TOKEN_BUDGET as i64)
+                            .contains(value)
+                    });
+                let Some(budget) = parsed else {
+                    return Err(cli_diagnostic(
+                        DiagnosticCode::CliUsage,
+                        "`--token-budget` ожидает целое число в диапазоне 256..=200000",
+                    ));
+                };
+                token_budget = Some(budget as u64);
+            }
             "--llm" => llm = true,
             "--diagnostics=text" => {
                 diagnostics = DiagnosticsMode::Text;
@@ -191,14 +233,52 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || bounds_check
             || no_inline
             || no_vec
+            || vec_reduce
+            || context
+            || dump_capabilities)
+    {
+        return Err(cli_diagnostic(
+            DiagnosticCode::CliConflict,
+            "`--dump-spec` несовместим с входным файлом, `-o`, `-S`, `--check`, `--context`, `--dump-capabilities` и флагами оптимизаций",
+        ));
+    }
+    if dump_capabilities
+        && (input.is_some()
+            || output.is_some()
+            || asm_only
+            || check
+            || bounds_check
+            || no_inline
+            || no_vec
+            || vec_reduce
+            || context)
+    {
+        return Err(cli_diagnostic(
+            DiagnosticCode::CliConflict,
+            "`--dump-capabilities` несовместим с входным файлом, `--dump-spec`, `--context`, `-o`, `-S`, `--check`, `--bounds-check` и флагами оптимизаций",
+        ));
+    }
+    if context
+        && (output.is_some()
+            || asm_only
+            || check
+            || bounds_check
+            || no_inline
+            || no_vec
             || vec_reduce)
     {
         return Err(cli_diagnostic(
             DiagnosticCode::CliConflict,
-            "`--dump-spec` несовместим с входным файлом, `-o`, `-S`, `--check` и флагами оптимизаций",
+            "`--context` несовместим с `--dump-spec`, `--dump-capabilities`, `-o`, `-S`, `--check`, `--bounds-check` и флагами оптимизаций",
         ));
     }
-    if !dump_spec && input.is_none() {
+    if token_budget.is_some() && !context {
+        return Err(cli_diagnostic(
+            DiagnosticCode::CliUsage,
+            "`--token-budget` допустим только вместе с `--context`",
+        ));
+    }
+    if !dump_spec && !dump_capabilities && !context && input.is_none() {
         return Err(cli_diagnostic(
             DiagnosticCode::CliUsage,
             "не указан входной файл `.sl`",
@@ -226,6 +306,9 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         asm_only,
         check,
         dump_spec,
+        context,
+        dump_capabilities,
+        token_budget,
         diagnostics,
         verbose,
         bounds_check,
@@ -245,9 +328,12 @@ fn main() {
         print!("{USAGE_TEXT}");
         std::process::exit(0);
     }
-    let requested_json = args
-        .iter()
-        .any(|arg| matches!(arg.to_str(), Some("--diagnostics=json" | "--llm")));
+    let requested_json = args.iter().any(|arg| {
+        matches!(
+            arg.to_str(),
+            Some("--diagnostics=json" | "--llm" | "--context" | "--dump-capabilities")
+        )
+    });
     let opts = match parse_args(&args) {
         Ok(opts) => opts,
         Err(diagnostic) => {
@@ -266,6 +352,19 @@ fn main() {
 
     if opts.dump_spec {
         println!("{}", spec::dump());
+        return;
+    }
+    if opts.dump_capabilities {
+        println!("{}", context::dump_capabilities());
+        return;
+    }
+    if opts.context {
+        let budget = opts.token_budget.unwrap_or(context::DEFAULT_TOKEN_BUDGET);
+        let report = context::build(opts.input.as_deref(), budget);
+        println!("{}", report.json);
+        if !report.ok {
+            std::process::exit(1);
+        }
         return;
     }
 
