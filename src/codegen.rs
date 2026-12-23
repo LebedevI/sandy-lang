@@ -299,14 +299,11 @@ __rt_check_bounds:
     mov r11, [rel __rt_mmap_seq]
     jmp .dretry
 .oob:
-    mov eax, 1
-    mov edi, 2
-    lea rsi, [rel __rt_oob_msg]
-    mov edx, __rt_oob_msg_len
-    syscall
-    mov eax, 231
-    mov edi, 101
-    syscall
+    ; rsp+72 — адрес возврата (сайт guard), rsp+64 — адрес, rsp+56 — размер
+    mov r8, [rsp + 72]
+    mov rdi, [rsp + 64]
+    mov rsi, [rsp + 56]
+    jmp __rt_oob_report
 .ok:
     pop r11
     pop r10
@@ -317,6 +314,148 @@ __rt_check_bounds:
     pop rax
     pop rsi
     pop rdi
+    ret
+
+; rdi = адрес, rsi = размер, r8 = адрес возврата (0 — неизвестен).
+; Печатает префикс и поля addr/size/site/tid, завершает процесс кодом 101.
+; Вызывается только из ветки PANIC: сохранять регистры вызывающего не нужно.
+__rt_oob_report:
+    push r8
+    push rsi
+    push rdi
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_msg]
+    mov edx, __rt_oob_msg_len
+    syscall
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_addr_pre]
+    mov edx, 8
+    syscall
+    mov rdi, [rsp]
+    call __rt_oob_hex
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_size_pre]
+    mov edx, 8
+    syscall
+    mov rdi, [rsp + 8]
+    call __rt_oob_hex
+    ; " site="
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_site_pre]
+    mov edx, 6
+    syscall
+    ; поиск сайта по младшим 32 битам адреса возврата (запись 8 байт)
+    mov eax, [rsp + 16]
+    lea r9, [rel __rt_bc_sites]
+    mov rcx, __rt_nbc_sites
+.oob_scan:
+    test rcx, rcx
+    jz .oob_unknown
+    cmp eax, [r9]
+    je .oob_found
+    add r9, 8
+    dec rcx
+    jmp .oob_scan
+.oob_found:
+    ; файл, ":", строка, ":", колонка (u16, десятичные)
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_bc_file]
+    mov edx, __rt_bc_file_len
+    syscall
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_colon]
+    mov edx, 1
+    syscall
+    movzx edi, word [r9 + 4]
+    call __rt_oob_dec
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_colon]
+    mov edx, 1
+    syscall
+    movzx edi, word [r9 + 6]
+    call __rt_oob_dec
+    jmp .oob_tid
+.oob_unknown:
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_site_unk]
+    mov edx, __rt_oob_site_unk_len
+    syscall
+.oob_tid:
+    ; " tid=0x"
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_tid_pre]
+    mov edx, 7
+    syscall
+    mov eax, 186
+    syscall
+    mov rdi, rax
+    call __rt_oob_hex
+    mov eax, 1
+    mov edi, 2
+    lea rsi, [rel __rt_oob_nl]
+    mov edx, 1
+    syscall
+    mov eax, 231
+    mov edi, 101
+    syscall
+
+; rdi = значение; печатает 16 hex-цифр в stderr (r8/r9/r10 не трогает)
+__rt_oob_hex:
+    sub rsp, 16
+    mov rax, rdi
+    mov rcx, 16
+.hloop:
+    mov edx, eax
+    and edx, 15
+    cmp edx, 10
+    jb .hdig
+    add edx, 87
+    jmp .hput
+.hdig:
+    add edx, 48
+.hput:
+    mov [rsp + rcx - 1], dl
+    shr rax, 4
+    dec rcx
+    jnz .hloop
+    mov eax, 1
+    mov edi, 2
+    mov rsi, rsp
+    mov edx, 16
+    syscall
+    add rsp, 16
+    ret
+
+; rdi = значение; печатает десятичную запись без ведущих нулей (r9 не трогает)
+__rt_oob_dec:
+    sub rsp, 16
+    mov rax, rdi
+    mov r10, 10
+    mov rcx, 16
+.dloop:
+    xor edx, edx
+    div r10
+    add dl, 48
+    mov [rsp + rcx - 1], dl
+    dec rcx
+    test rax, rax
+    jnz .dloop
+    lea rsi, [rsp + rcx]
+    mov edx, 16
+    sub edx, ecx
+    mov eax, 1
+    mov edi, 2
+    syscall
+    add rsp, 16
     ret
 
 ; ---- рантайм: точная регистрация argv (--bounds-check) ----
@@ -506,14 +645,11 @@ __rt_unmap_prepare:
     ret
 .full_oob:
     ; процесс завершается, блокировку снимать не нужно
-    mov eax, 1
-    mov edi, 2
-    lea rsi, [rel __rt_oob_msg]
-    mov edx, __rt_oob_msg_len
-    syscall
-    mov eax, 231
-    mov edi, 101
-    syscall
+    ; rsp+64 — адрес возврата, rsp+56 — адрес, rsp+48 — размер
+    mov r8, [rsp + 64]
+    mov rdi, [rsp + 56]
+    mov rsi, [rsp + 48]
+    jmp __rt_oob_report
 
 ; rdi = id записи, снятой успешным sys.munmap
 __rt_unmap_commit:
@@ -764,6 +900,10 @@ pub struct Codegen {
     bounds_check: bool,
     /// Проверки реально вставлены — значит, нужен рантайм-хелпер и таблица.
     need_bounds_check: bool,
+    /// Путь файла входа для строк `site=<file>:<line>:<col>`.
+    source_path: String,
+    /// Сайты guard-вызовов: метка возврата, строка и колонка AST-узла.
+    bc_sites: Vec<(String, u32, u32)>,
     /// Есть атомарные операции — нужен рантайм-хелпер невыровненного доступа.
     need_align_check: bool,
     /// Используется `sys.argv` — нужен рантайм-хелпер выхода за argc.
@@ -792,10 +932,12 @@ pub struct Codegen {
 }
 
 /// Настройки кодогенератора (флаг CLI `--bounds-check`).
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct CodegenConfig {
     /// Проверять границы каждого обращения к памяти через `__rt_check_bounds`.
     pub bounds_check: bool,
+    /// Путь файла входа в том виде, как передан в CLI (для сообщений PANIC).
+    pub source_path: Option<String>,
 }
 
 /// Генерация с настройками по умолчанию (проверки границ выключены).
@@ -828,6 +970,11 @@ pub fn generate_with(prog: &Program, cfg: CodegenConfig) -> Result<String, Vec<C
         str_ids: BTreeMap::new(),
         bounds_check: cfg.bounds_check,
         need_bounds_check: false,
+        source_path: cfg
+            .source_path
+            .clone()
+            .unwrap_or_else(|| "<input>".to_string()),
+        bc_sites: Vec::new(),
         need_align_check: false,
         need_argv_check: false,
         need_mmap_tbl: false,
@@ -1558,8 +1705,15 @@ impl Codegen {
             );
             msgs.push((
                 "__rt_oob_msg",
-                b"[sandyc] PANIC: memory out-of-bounds access\n",
+                b"[sandyc] PANIC: memory out-of-bounds access",
             ));
+            msgs.push(("__rt_oob_addr_pre", b" addr=0x"));
+            msgs.push(("__rt_oob_size_pre", b" size=0x"));
+            msgs.push(("__rt_oob_tid_pre", b" tid=0x"));
+            msgs.push(("__rt_oob_site_pre", b" site="));
+            msgs.push(("__rt_oob_site_unk", b"?"));
+            msgs.push(("__rt_oob_colon", b":"));
+            msgs.push(("__rt_oob_nl", b"\n"));
         }
         if self.need_align_check {
             msgs.push((
@@ -1589,6 +1743,27 @@ impl Codegen {
                     let _ = writeln!(self.out, "    db {}", list.join(", "));
                 }
             }
+        }
+        if self.need_bounds_check {
+            let sites = std::mem::take(&mut self.bc_sites);
+            self.out.push_str("\nsection .rodata\n");
+            let _ = writeln!(self.out, "__rt_bc_file_len equ {}", self.source_path.len());
+            self.out.push_str("__rt_bc_file:\n");
+            if self.source_path.is_empty() {
+                self.out.push_str("    db 0\n");
+            } else {
+                for chunk in self.source_path.as_bytes().chunks(16) {
+                    let list: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
+                    let _ = writeln!(self.out, "    db {}", list.join(", "));
+                }
+            }
+            self.out.push_str("alignb 8\n__rt_bc_sites:\n");
+            for (label, line, col) in &sites {
+                let _ = writeln!(self.out, "    dd {label}");
+                let _ = writeln!(self.out, "    dw {}", (*line).min(u16::MAX as u32));
+                let _ = writeln!(self.out, "    dw {}", (*col).min(u16::MAX as u32));
+            }
+            let _ = writeln!(self.out, "__rt_nbc_sites equ {}", sites.len());
         }
         self.out.push_str("\nsection .bss\n");
         self.out.push_str("alignb 8\n__rt_initial_rsp: resq 1");
@@ -3067,7 +3242,7 @@ impl Codegen {
             }
 
             "load.i64" | "load.f64" | "load.f32" | "load.u8" | "load.u16" | "load.u32"
-            | "load.ptr" => self.gen_load(op, &args[0], &args[1], dst, ty),
+            | "load.ptr" => self.gen_load(op, &args[0], &args[1], dst, ty, span),
             "store.i64" | "store.f64" | "store.f32" | "store.u8" | "store.u16" | "store.u32"
             | "store.ptr" => self.gen_store(op, &args[0], &args[1], &args[2], span),
 
@@ -3220,7 +3395,9 @@ impl Codegen {
                 self.free(Ty::I64, t);
                 Ok(())
             }
-            "atomic.load_i64" => self.gen_load("atomic.load_i64", &args[0], &args[1], dst, Ty::I64),
+            "atomic.load_i64" => {
+                self.gen_load("atomic.load_i64", &args[0], &args[1], dst, Ty::I64, span)
+            }
             "atomic.store_i64" => {
                 self.gen_store("atomic.store_i64", &args[0], &args[1], &args[2], span)
             }
@@ -3234,7 +3411,7 @@ impl Codegen {
             "thread.spawn" => self.gen_spawn(args, span, dst),
 
             "avx.load_ps" | "avx.load_pd" | "sse.load_ps" | "sse.load_epi32" => {
-                self.gen_vec_load(op, &args[0], &args[1], dst, ty)
+                self.gen_vec_load(op, &args[0], &args[1], dst, ty, span)
             }
             "avx.store_ps" | "avx.store_pd" | "sse.store_ps" | "sse.store_epi32" => {
                 self.gen_vec_store(op, &args[0], &args[1], &args[2], span)
@@ -3582,7 +3759,7 @@ impl Codegen {
             self.need_bounds_check = true;
             self.ins("mov rdi, [rsp]");
             self.ins("mov esi, 16");
-            self.ins("call __rt_check_bounds");
+            self.bc_call(span);
         }
         // стек: [rsp] = буфер (сдвинут последним), [rsp+8] = clock_id
         self.restore_named(Ty::Ptr, "rsi");
@@ -4281,7 +4458,7 @@ impl Codegen {
             self.need_bounds_check = true;
             self.ins("mov rdi, [rsp + 8]");
             self.ins("mov rsi, [rsp]");
-            self.ins("call __rt_check_bounds");
+            self.bc_call(span);
         }
         self.restore_named(Ty::I64, "rdx");
         self.restore_named(Ty::Ptr, "rsi");
@@ -4454,7 +4631,7 @@ impl Codegen {
         let t = self.alloc_or(Ty::I64, span)?;
         self.eval(val, t, Ty::I64)?;
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
-        self.guard(&m, 8)?;
+        self.guard(&m, 8, span)?;
         self.align_guard(&m);
         let rt = self.rn(Ty::I64, t);
         self.ins(&format!("lock xadd qword {m}, {rt}"));
@@ -4498,7 +4675,7 @@ impl Codegen {
             self.need_bounds_check = true;
             self.ins("mov rdi, [rsp + 8]");
             self.ins("mov esi, 4");
-            self.ins("call __rt_check_bounds");
+            self.bc_call(span);
         }
         self.restore_named(Ty::I64, "rdx");
         self.restore_named(Ty::Ptr, "rdi");
@@ -4562,7 +4739,7 @@ impl Codegen {
             self.ins("and rdi, -16");
             self.ins("sub rdi, 16");
             self.ins("mov esi, 16");
-            self.ins("call __rt_check_bounds");
+            self.bc_call(span);
             self.ins("mov rsi, [rsp]");
             self.ins("and rsi, -16");
         }
@@ -4906,7 +5083,7 @@ impl Codegen {
     /// Операнды памяти в этом кодогене всегда `[rbp-X]` или `[reg+off]`, где
     /// reg из пула (rsp не используется), поэтому сдвиг стека на 16 байт
     /// операнд не меняет.
-    fn guard(&mut self, mem: &str, bytes: usize) -> Result<(), CodegenError> {
+    fn guard(&mut self, mem: &str, bytes: usize, span: Span) -> Result<(), CodegenError> {
         if !self.bounds_check {
             return Ok(());
         }
@@ -4915,10 +5092,22 @@ impl Codegen {
         self.ins("push rsi");
         self.ins(&format!("lea rdi, {mem}"));
         self.ins(&format!("mov esi, {bytes}"));
-        self.ins("call __rt_check_bounds");
+        self.bc_call(span);
         self.ins("pop rsi");
         self.ins("pop rdi");
         Ok(())
+    }
+
+    /// Вызов `__rt_check_bounds` с регистрацией сайта: метка сразу после
+    /// `call` даёт рантайму адрес возврата, по которому в таблице ищется
+    /// `site=<file>:<line>:<col>` для сообщения PANIC.
+    fn bc_call(&mut self, span: Span) {
+        self.need_bounds_check = true;
+        self.ins("call __rt_check_bounds");
+        let id = self.bc_sites.len();
+        let label = format!("bc_site_{id}");
+        self.bc_sites.push((label.clone(), span.line, span.col));
+        self.label(&label);
     }
 
     /// Проверка выравнивания адреса под атомарную операцию.
@@ -4945,6 +5134,7 @@ impl Codegen {
         off: &Expr,
         dst: usize,
         ty: Ty,
+        span: Span,
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off)"));
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
@@ -4954,7 +5144,7 @@ impl Codegen {
             "load.u32" | "load.f32" => 4,
             _ => 8,
         };
-        self.guard(&m, width)?;
+        self.guard(&m, width, span)?;
         if is_atomic(op) {
             self.align_guard(&m);
         }
@@ -5011,7 +5201,7 @@ impl Codegen {
             "store.u32" | "store.f32" => 4,
             _ => 8,
         };
-        self.guard(&m, width)?;
+        self.guard(&m, width, span)?;
         if is_atomic(op) {
             self.align_guard(&m);
         }
@@ -5052,11 +5242,12 @@ impl Codegen {
         off: &Expr,
         dst: usize,
         ty: Ty,
+        span: Span,
     ) -> Result<(), CodegenError> {
         self.comment(&format!("({op} ptr off)"));
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
         let width = if ty.is_ymm() { 32 } else { 16 };
-        self.guard(&m, width)?;
+        self.guard(&m, width, span)?;
         let rd = self.rn(ty, dst);
         match op {
             "avx.load_ps" | "avx.load_pd" => self.ins(&format!("vmovups {rd}, {m}")),
@@ -5227,6 +5418,13 @@ impl Codegen {
             self.ins("test rsi, rsi");
             self.ins(&format!("jz {no_prep}"));
             self.ins("call __rt_unmap_prepare");
+            let lbl = {
+                let id = self.bc_sites.len();
+                let name = format!("bc_site_{id}");
+                self.bc_sites.push((name.clone(), span.line, span.col));
+                name
+            };
+            self.label(&lbl);
             self.ins("mov [rsp], rax");
             self.label(&no_prep);
         }
@@ -5295,7 +5493,7 @@ impl Codegen {
     /// «буфер+длина» передаёт длину в rsi (динамическую), для структур —
     /// фиксированный размер; `sys.accept` дополнительно проверяет буфер
     /// адреса клиента по значению `*addrlen`.
-    fn syscall_bounds_guard(&mut self, nr: i64, n: usize) {
+    fn syscall_bounds_guard(&mut self, nr: i64, n: usize, span: Span) {
         if !self.bounds_check {
             return;
         }
@@ -5307,21 +5505,21 @@ impl Codegen {
                 self.need_bounds_check = true;
                 self.ins(&format!("mov rdi, [rsp + {}]", off(1)));
                 self.ins(&format!("mov rsi, [rsp + {}]", off(2)));
-                self.ins("call __rt_check_bounds");
+                self.bc_call(span);
             }
             5 if n >= 2 => {
                 // sys.fstat: fd, st (struct stat = 144 байта).
                 self.need_bounds_check = true;
                 self.ins(&format!("mov rdi, [rsp + {}]", off(1)));
                 self.ins("mov esi, 144");
-                self.ins("call __rt_check_bounds");
+                self.bc_call(span);
             }
             54 if n >= 5 => {
                 // sys.setsockopt: fd, level, optname, optval, optlen.
                 self.need_bounds_check = true;
                 self.ins(&format!("mov rdi, [rsp + {}]", off(3)));
                 self.ins(&format!("mov rsi, [rsp + {}]", off(4)));
-                self.ins("call __rt_check_bounds");
+                self.bc_call(span);
             }
             43 if n >= 3 => {
                 // sys.accept: fd, addr, addrlen*. Сначала addrlen (4 байта),
@@ -5330,7 +5528,7 @@ impl Codegen {
                 self.need_bounds_check = true;
                 self.ins(&format!("mov rdi, [rsp + {}]", off(2)));
                 self.ins("mov esi, 4");
-                self.ins("call __rt_check_bounds");
+                self.bc_call(span);
                 let skip = self.new_label("accept_bounds");
                 self.ins(&format!("mov rdi, [rsp + {}]", off(2)));
                 self.ins("mov esi, dword [rdi]");
@@ -5339,7 +5537,7 @@ impl Codegen {
                 self.ins(&format!("jz {skip}"));
                 self.ins("test esi, esi");
                 self.ins(&format!("jz {skip}"));
-                self.ins("call __rt_check_bounds");
+                self.bc_call(span);
                 self.label(&skip);
             }
             _ => {}
@@ -5370,7 +5568,7 @@ impl Codegen {
             tys.push(t);
             regs.push((t, 0));
         }
-        self.syscall_bounds_guard(nr, args.len());
+        self.syscall_bounds_guard(nr, args.len(), span);
         const ABI: [&str; 6] = ["rdi", "rsi", "rdx", "r10", "r8", "r9"];
         for i in (0..regs.len()).rev() {
             self.restore_named(tys[i], ABI[i]);
@@ -5436,7 +5634,7 @@ impl Codegen {
         };
         let (m, base_tmp, idx_tmp) = self.addr_operand(ptr, off)?;
         let width = if vty.is_ymm() { 32 } else { 16 };
-        self.guard(&m, width)?;
+        self.guard(&m, width, span)?;
         match op {
             "avx.store_ps" | "avx.store_pd" => self.ins(&format!("vmovups {m}, {rv}")),
             "sse.store_ps" => self.ins(&format!("vmovups {m}, {rv}")),

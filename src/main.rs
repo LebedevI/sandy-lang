@@ -654,6 +654,7 @@ fn compile(opts: Options) -> CompileReport {
     }
     let cfg = codegen::CodegenConfig {
         bounds_check: opts.bounds_check,
+        source_path: Some(input.to_string_lossy().into_owned()),
     };
     let asm = match codegen::generate_with(&prog, cfg) {
         Ok(asm) => asm,

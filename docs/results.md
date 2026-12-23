@@ -1328,3 +1328,43 @@
   эпизодов; GUI с этой моделью отрисован и проверен скриншотом.
 * **Проверки под `--bounds-check`**: 5 поколений `train_evo` — без PANIC и
   утечек, 6.2 с.
+
+## Этап 54, пункт E54-01 — информативный PANIC `--bounds-check` — 23.12.2026
+
+* **Формат**: `[sandyc] PANIC: memory out-of-bounds access addr=0x… size=0x…
+  site=<file>:<line>:<col> tid=0x…` (addr/size/tid — 16 hex-цифр, line/col
+  десятичные, путь — аргумент CLI как есть); код 101, stdout пуст; прежняя
+  подстрока `memory out-of-bounds access` и префикс сохранены. Поля печатает
+  общий `__rt_oob_report`; `tid` — `gettid`, поэтому PANIC из воркера
+  показывает tid, совпадающий с возвращённым `thread.spawn`.
+* **Кодоген** (`src/codegen.rs`, `src/main.rs`): `CodegenConfig.source_path`
+  (путь входа); `bc_call(span)` эмитит `call __rt_check_bounds`, метку
+  `bc_site_<N>` и запись таблицы 8 Б (`dd` адрес метки, `dw` строка, `dw`
+  колонка); `span` — позиция открывающей `(` операции (`load.*`/`store.*`/
+  `avx.*`/`sse.*`, `atomic.*`, `sys.clock_gettime`/`write`/`futex`,
+  `thread.spawn`, буферы системных вызовов, `sys.munmap` prepare). В
+  `.rodata` — одна строка `__rt_bc_file` (`__rt_bc_file_len`) и
+  `__rt_bc_sites` (`__rt_nbc_sites`); таблица и метки только под флагом.
+  Хелперы `__rt_oob_report`/`__rt_oob_hex`/`__rt_oob_dec` — только под флагом;
+  ветка `__rt_unmap_prepare.full_oob` использует тот же отчёт.
+* **Оверхед на `snake10.sl`** (351 guard): `.text` 0x70e4 → 0x72b2 (+462 Б),
+  `.rodata` 0x24e → 0xd88 (+2 874 Б); полный ELF без `--strip` 60 152 → 77 416 Б
+  (метки `bc_site_*` в `.symtab`), с `--strip` 34 104 Б; критерий риска
+  плана (<25 % роста `.text`/`.rodata`) выполнен. `--bounds-check` на
+  `train_evo.sl` собирается (53 336 Б, `.text` 0x41c7, `.rodata` 0x8f8).
+* **Совместимость**: без `--bounds-check` кодоген, ABI и `.asm` не менялись —
+  `.asm` всех 27 источников побайтово совпали со сборкой компилятором HEAD до
+  изменения (`git worktree`, 27/27, 0 расхождений; изменения под ранним
+  возвратом `if !bounds_check`); `--dump-spec` без изменений (37 145 Б,
+  sha256 `f1a68f04dd5f00ddb4459ad72e723b7416b8bf0b3108bc303ae706d57aa9d06f`,
+  `operations` 171, `types` 11, `diagnostic_codes` 23); `snake10 --self-test`
+  — ok под `--bounds-check` и `--strip --bounds-check`.
+* **Тесты**: `tests/e2e_stage54.rs` — 9 тестов (чтение/запись/вектор, ширина
+  8/4/32, сайт внутри функции, воркер с совпадением tid, `--strip`, успешный
+  путь, отсутствие 101 без флага, `sys.munmap` OOB). Всего `cargo test` —
+  **405 passed, 0 failed, 63 suites** (397 интеграционных + 8 unit, 57 файлов);
+  `status.py --write` (`tests: 405`, `test_files: 57`, `src_loc: 20232`).
+* **Документы**: `SPEC.md` §7.1 (формат, поля, таблица 8 Б, оверхед),
+  `docs/plans/stage-54.md` (статус «в работе», E54-01 закрыт),
+  `docs/plans/ROADMAP-AI.md` (E54-01 `[x]`), `docs/plans/README.md`,
+  `README.md` (счётчики тестов).
