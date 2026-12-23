@@ -719,7 +719,8 @@
   `96772997…` из плана относился к старой версии `projects/snake/snake.sl`
   до коммита `d64a618`); `CI OK` (44/44 сборки,
   `check-elf` 44/0, детерминизм, `sldiff` L1–L6, verify-smoke); GitHub
-  Actions — success (см. `docs/results.md` и `STATUS.md`).
+  Actions — success (run 51407200051, `98a83e4`; первый прогон 51406815834
+  выявил зависимость таймаут-теста от скорости раннера — исправлено).
 * Документация: `SPEC.md` (§9.2, §10, §10.1–10.4, §13.3–13.6), `STATUS.md`,
   `README.md`, `AGENTS.md`, `docs/ci.md`, `docs/README.md`,
   `docs/results.md`, `docs/audit-stage-46.md` (A46-03/A46-04 закрыты,
