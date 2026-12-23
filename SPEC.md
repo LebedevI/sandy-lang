@@ -1407,7 +1407,7 @@ ABI и syscall; идентичность пришлось бы хранить р
 ```
 sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check]
                  [--diagnostics=text|json] [--llm] [--bounds-check]
-                 [--no-vec] [--no-inline] [--vec-reduce]
+                 [--no-vec] [--no-inline] [--vec-reduce] [--strip]
 sandyc --dump-spec
 sandyc --llm --context [<файл.sl>] [--token-budget N]
 sandyc [--llm] --dump-capabilities
@@ -1429,16 +1429,17 @@ sandyc [--llm] --dump-capabilities
 | `--no-inline` | отключить автоинлайнинг; явные `inline fn` встраиваются всегда |
 | `--no-vec` | отключить автовекторизацию |
 | `--vec-reduce` | разрешить реассоциацию float-сумм; игнорируется с `--no-vec`/`--bounds-check` |
+| `--strip` | минимальный ELF: компоновка `ld -s -z noseparate-code` (без таблицы символов и без раздельного выравнивания кода/данных на страницы); поведение программы и ISA не меняются, символы для отладки (в т.ч. `buf_*`) в бинарнике отсутствуют; с `-S`/`--check` не действует, так как компоновки нет |
 | `-h`, `--help` | справка в stdout, код 0, в любом режиме (в том числе с `--diagnostics=json`/`--llm`/`--dump-spec`); JSON при этом не печатается — документированное исключение |
 
 `--check` несовместим с `-S` и `-o`. `--dump-spec` несовместим с `.sl`, `-o`,
 `-S`, `--check`, `--context`, `--dump-capabilities` и флагами оптимизаций
 (`--llm` с `--dump-spec` разрешён с этапа 47 и печатает тот же манифест).
 `--context` несовместим с `--dump-spec`, `--dump-capabilities`, `-o`, `-S`,
-`--check`, `--bounds-check`, `--no-inline`, `--no-vec`, `--vec-reduce`
+`--check`, `--bounds-check`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--strip`
 (`-v` подавляется). `--dump-capabilities` несовместим с входным файлом,
 `--dump-spec`, `--context`, `-o`, `-S`, `--check`, `--bounds-check` и флагами
-оптимизаций. `--llm` несовместим с `--diagnostics=text`. Эти конфликты имеют
+оптимизаций (включая `--strip`). `--llm` несовместим с `--diagnostics=text`. Эти конфликты имеют
 `E_CLI_CONFLICT`.
 
 Пайплайн обычной сборки: `.sl` → лексер → парсер → sema → inline → vectorize →

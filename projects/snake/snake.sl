@@ -369,10 +369,8 @@
 (fn turn ((g ptr) (nd i64)) i64
   (let (d i64) (load.i64 g 4104))
   (if (i64.or (i64.lt nd 0) (i64.gt nd 3)) (ret 0) (else (set nd nd)))
-  (if (i64.or (i64.or (i64.and (i64.eq d 0) (i64.eq nd 2))
-                      (i64.and (i64.eq d 2) (i64.eq nd 0)))
-              (i64.or (i64.and (i64.eq d 1) (i64.eq nd 3))
-                      (i64.and (i64.eq d 3) (i64.eq nd 1))))
+  ;; противоположное направление: (d + 2) mod 4
+  (if (i64.eq nd (i64.rem (i64.add d 2) 4))
       (ret 0)
       (else (store.i64 g 4112 nd)))
   (ret 1))

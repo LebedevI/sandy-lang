@@ -31,6 +31,7 @@ struct Options {
     no_inline: bool,
     no_vec: bool,
     vec_reduce: bool,
+    strip: bool,
 }
 
 struct CompileReport {
@@ -101,6 +102,10 @@ sandyc — компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)
   --no-vec        отключить автовекторизацию элемент-wise циклов f64/f32
   --vec-reduce    разрешить реассоциацию сумм f64/f32 в редукциях (AVX);
                   меняет порядок округления float (при --no-vec/--bounds-check игнорируется)
+  --strip         минимальный ELF: ld -s -z noseparate-code (без таблицы
+                  символов и без раздельных страниц кода/данных); символов
+                  для отладки в бинарнике не остаётся, поведение программы
+                  прежнее; с -S/--check не действует (компоновки нет)
   -h, --help      эта справка (stdout, код 0 в любом режиме)
 ";
 
@@ -133,6 +138,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
     let mut no_inline = false;
     let mut no_vec = false;
     let mut vec_reduce = false;
+    let mut strip = false;
 
     let mut index = 0;
     while index < args.len() {
@@ -215,6 +221,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--no-inline" => no_inline = true,
             "--no-vec" => no_vec = true,
             "--vec-reduce" => vec_reduce = true,
+            "--strip" => strip = true,
             "-o" | "--output" => {
                 index += 1;
                 let Some(path) = args.get(index) else {
@@ -276,6 +283,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || no_inline
             || no_vec
             || vec_reduce
+            || strip
             || context
             || dump_capabilities)
     {
@@ -295,6 +303,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--no-vec"
         } else if vec_reduce {
             "--vec-reduce"
+        } else if strip {
+            "--strip"
         } else if context {
             "--context"
         } else {
@@ -318,6 +328,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || no_inline
             || no_vec
             || vec_reduce
+            || strip
             || context)
     {
         let conflicts_with = if input.is_some() {
@@ -336,6 +347,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--no-vec"
         } else if vec_reduce {
             "--vec-reduce"
+        } else if strip {
+            "--strip"
         } else {
             "--context"
         };
@@ -355,7 +368,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || bounds_check
             || no_inline
             || no_vec
-            || vec_reduce)
+            || vec_reduce
+            || strip)
     {
         let conflicts_with = if output.is_some() {
             "-o"
@@ -369,8 +383,10 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--no-inline"
         } else if no_vec {
             "--no-vec"
-        } else {
+        } else if vec_reduce {
             "--vec-reduce"
+        } else {
+            "--strip"
         };
         return Err(cli_diagnostic_details(
             DiagnosticCode::CliConflict,
@@ -438,6 +454,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         no_inline,
         no_vec,
         vec_reduce,
+        strip,
     })
 }
 
@@ -739,12 +756,16 @@ fn compile(opts: Options) -> CompileReport {
         return report;
     }
 
-    let out = match Command::new(&ld)
-        .arg("-o")
-        .arg(&exe_path)
-        .arg(&obj_path)
-        .output()
-    {
+    let mut ld_cmd = Command::new(&ld);
+    ld_cmd.arg("-o").arg(&exe_path);
+    if opts.strip {
+        // Минимальный ELF: без таблицы символов (ld -s) и без раздельных
+        // страниц кода/данных (-z noseparate-code): заголовки, .text и
+        // .rodata укладываются без выравнивания на 4 КБ.
+        ld_cmd.args(["-s", "-z", "noseparate-code"]);
+    }
+    ld_cmd.arg(&obj_path);
+    let out = match ld_cmd.output() {
         Ok(out) => out,
         Err(error) => {
             let message = format!("не удалось запустить ld: {error}");

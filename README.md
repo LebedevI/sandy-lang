@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **394 тестами**: 386 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 8 — unit-теста.
+закреплена **396 тестами**: 388 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 8 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -61,7 +61,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/inline.rs` | 747 | явный и автоматический инлайнинг на AST, уникальные имена `__inl_*`; функции с `alloc_aligned` не встраиваются (буфер на место вызова) |
 | `src/vectorize.rs` | 2 350 | автовекторизация, точные причины/span и категории применения/отказа |
 | `src/codegen.rs` | 5 594 | аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия; `reason`-теги ошибок кодогенерации |
-| `src/main.rs` | 829 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL, вызов `nasm` и `ld` |
+| `src/main.rs` | 850 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL, вызов `nasm` и `ld` |
 | `src/lib.rs` | 26 | библиотека компилятора: общие модули для CLI и эталонной модели |
 | `src/interp.rs` | 1 162 | эталонная модель семантики: L1 (`eval`) и интерпретатор AST L2–L5 (`run_program`) |
 | `src/memory.rs` | 165 | модель памяти L3: регионы, `alloc_aligned` по месту вызова, read-only литералы |
@@ -70,7 +70,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/slgen.rs` | 1 404 | генератор типизированных случайных программ (L1–L6) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 750 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель, repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–49, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**386** интеграционных + 8 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–49, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**388** интеграционных + 8 unit-тестов) |
 | `SPEC.md` | — | спецификация языка и JSON-контрактов — документация для LLM |
 
 Пайплайн: `.sl` → лексер → парсер (AST) → семантический анализ → **выход для
@@ -476,7 +476,7 @@ A/B-дифф — две замены `2`→`3`); закрыт `A46-05`, част
 ### Тесты и CLI
 
 ```bash
-cargo test    # 394 теста: 386 интеграционных (ELF, differential, модель L1–L5, стенд) + 8 unit
+cargo test    # 396 теста: 388 интеграционных (ELF, differential, модель L1–L5, стенд) + 8 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -493,7 +493,7 @@ sandyc --dump-capabilities            # машинный ответ возмож
 sandyc prog.sl --diagnostics=json
 ```
 
-CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--diagnostics=text|json] [--llm] [--bounds-check] [--no-inline] [--no-vec] [--vec-reduce]`; `sandyc --llm --context [<файл.sl>] [--token-budget N]`; `sandyc [--llm] --dump-capabilities`; `sandyc --dump-spec`
+CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--diagnostics=text|json] [--llm] [--bounds-check] [--no-inline] [--no-vec] [--vec-reduce] [--strip]`; `sandyc --llm --context [<файл.sl>] [--token-budget N]`; `sandyc [--llm] --dump-capabilities`; `sandyc --dump-spec`
 
 | Опция | Значение |
 |---|---|
@@ -511,6 +511,7 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 | `--no-inline` | отключить автоинлайнинг малых функций; явные `inline fn` встраиваются всегда |
 | `--no-vec` | отключить автовекторизацию элемент-wise циклов `f64`/`f32` |
 | `--vec-reduce` | разрешить реассоциацию сумм `f64`/`f32` в редукциях (меняет порядок округления; при `--no-vec`/`--bounds-check` игнорируется) |
+| `--strip` | минимальный ELF: `ld -s -z noseparate-code` — без таблицы символов и без раздельных страниц кода/данных (поведение прежнее; символы для отладки пропадают; с `-S`/`--check` не действует) |
 | `-h`, `--help` | справка в stdout, код 0, в любом режиме (включая JSON/`--llm`/`--dump-spec`); JSON при этом не печатается |
 
 JSON-отчёт схемы 3 (`--diagnostics=json`/`--llm`) описан в `SPEC.md` §9.1:
@@ -580,6 +581,16 @@ scripts/check-determinism.sh   # побайтовое совпадение .asm 
 ffprobe projects/synth/track.wav      # pcm_s16le, 48000 Hz, 2 ch, 16.00 s
 ```
 
+Минимальный ELF (без таблицы символов и без раздельных страниц кода/данных):
+
+```bash
+./target/release/sandyc --strip projects/snake/snake.sl -o projects/snake/snake
+./projects/snake/snake --self-test    # для snake: 37 248 -> 12 536 байт
+```
+
+`--strip --no-inline` для `snake` даёт 11 776 байт (автоинлайнинг `expect`
+в самопроверке дублирует его тело 12 раз).
+
 ### Проверка границ
 
 ```bash
@@ -640,7 +651,7 @@ JSON-отчёт сборки (схема 3, §9.1).
 (`--dump-spec` схемы 3, `--context` и `--dump-capabilities` схемы 1, отчёт
 схемы 3 со `suggestions` и полными `details`) и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 394 тестами, включая 386 проверок
+зависимостей, с детерминированной сборкой, обязательным CI и 396 тестами, включая 388 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия
