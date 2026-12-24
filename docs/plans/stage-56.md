@@ -175,7 +175,7 @@
   (`src_files: 33`, `tests: 444`, `test_files: 60`).
 * **Проверки**: `cargo fmt --check`, `cargo build --release`,
   `env -u DISPLAY cargo test` — 0 failed; `env -u DISPLAY ./scripts/ci.sh` —
-  `CI OK`; GitHub Actions — см. `docs/results.md`.
+  `CI OK`; GitHub Actions на `master` — success (run 51598639222, `3bfab69`).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `AGENTS.md` (правка
   согласована пользователем), `docs/plans/README.md`, `docs/results.md`,
   `docs/plans/stage-56.md`, `docs/architecture/multi-target-design.md`.

@@ -1515,8 +1515,8 @@
   (426 интеграционных + 18 unit, 60 файлов тестов); `status.py --write`
   (`tests: 444`, `test_files: 60`, `src_files: 33`).
 * **CI**: `scripts/ci.sh` — `CI OK` (444 теста, 44/44 сборок, ELF/ISA 0,
-  детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, verify-smoke); GitHub Actions —
-  см. запись после публикации.
+  детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, verify-smoke). GitHub Actions —
+  **success** (run 51598639222, `3bfab69`).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `AGENTS.md`,
   `docs/plans/README.md`, `docs/plans/stage-56.md`, `docs/results.md`,
   `docs/architecture/multi-target-design.md`.
