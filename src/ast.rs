@@ -86,8 +86,9 @@ impl Ty {
         }
     }
 
-    /// 256-битный вектор (YMM). Только для float/double — AVX 1.0.
-    pub fn is_ymm(&self) -> bool {
+    /// 256-битный вектор (длинная форма вектора). Только для float/double —
+    /// AVX 1.0; имя без привязки к регистру (`YMM` — деталь backend'а x86-64).
+    pub fn is_256bit(&self) -> bool {
         matches!(self, Ty::Vec8f | Ty::Vec4d)
     }
 }

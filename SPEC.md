@@ -22,7 +22,10 @@
 
 Факты цели в коде заданы один раз — в `src/target/sandybridge.rs`
 (`TargetDescription`, этап 55); кодоген, `spec` (`--dump-spec`), `context`,
-`sema`, диагностика и справка читают их оттуда.
+`sema`, диагностика и справка читают их оттуда. Генерация `.asm` — backend
+`x86_64` в `src/backend/x86_64/` (трейт `sandyc::backend::Backend`,
+`active().emit()`), вызов `nasm`/`ld` — платформенный слой
+`src/platform/linux_x86_64.rs` (этап 56).
 
 ### 1.1. Что ЗАПРЕЩЕНО (SIGILL на целевом CPU)
 

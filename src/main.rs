@@ -4,12 +4,12 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use sandyc::diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
 use sandyc::vectorize::OptimizationNote;
 use sandyc::{
-    codegen, context, inline, lexer, limits, parser, sema, spec, target, vectorize, verify,
+    backend, context, inline, lexer, limits, parser, platform, sema, spec, target, vectorize,
+    verify,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -934,12 +934,12 @@ fn compile(opts: Options) -> CompileReport {
             prog.fns.len()
         );
     }
-    let cfg = codegen::CodegenConfig {
+    let emit_options = backend::EmitOptions {
         bounds_check: opts.bounds_check,
         source_path: Some(input.to_string_lossy().into_owned()),
     };
-    let asm = match codegen::generate_with(&prog, cfg) {
-        Ok(asm) => asm,
+    let asm = match backend::active().emit(&prog, &emit_options) {
+        Ok(artifact) => artifact.asm,
         Err(errors) => {
             report.diagnostics = errors;
             report.summary = Some("ошибка кодогенерации".into());
@@ -981,99 +981,77 @@ fn compile(opts: Options) -> CompileReport {
         println!("[7/7] nasm + ld");
     }
 
-    let Some(nasm) = find_tool("nasm", "SANDY_NASM") else {
+    let Some(nasm) = platform::linux_x86_64::find_assembler() else {
         let message = "не найден `nasm`. Установите его: `sudo pacman -S nasm` (или укажите путь в SANDY_NASM)";
         report.fail(
             Diagnostic::new(DiagnosticCode::ToolNotFound, Stage::Assemble, None, message)
-                .with_detail("tool", "nasm")
-                .with_detail("env", "SANDY_NASM"),
+                .with_detail("tool", platform::linux_x86_64::ASSEMBLER_NAME)
+                .with_detail("env", platform::linux_x86_64::ASSEMBLER_ENV),
             message,
         );
         return report;
     };
-    let Some(ld) = find_tool("ld", "SANDY_LD") else {
+    let Some(ld) = platform::linux_x86_64::find_linker() else {
         let message = "не найден `ld` (binutils)";
         report.fail(
             Diagnostic::new(DiagnosticCode::ToolNotFound, Stage::Link, None, message)
-                .with_detail("tool", "ld")
-                .with_detail("env", "SANDY_LD"),
+                .with_detail("tool", platform::linux_x86_64::LINKER_NAME)
+                .with_detail("env", platform::linux_x86_64::LINKER_ENV),
             message,
         );
         return report;
     };
 
-    let out = match Command::new(&nasm)
-        .args(["-f", "elf64", "-o"])
-        .arg(&obj_path)
-        .arg(&asm_path)
-        .output()
-    {
-        Ok(out) => out,
-        Err(error) => {
-            let message = format!("не удалось запустить nasm: {error}");
-            report.fail(
-                Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Assemble, None, &message)
-                    .with_detail("tool", "nasm")
-                    .with_detail("env", "SANDY_NASM")
-                    .with_detail("reason", "spawn_failed"),
-                message,
-            );
-            return report;
-        }
-    };
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let assembled = platform::linux_x86_64::assemble(&nasm, &asm_path, &obj_path);
+    if let Some(error) = &assembled.spawn_error {
+        let message = format!("не удалось запустить nasm: {error}");
+        report.fail(
+            Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Assemble, None, &message)
+                .with_detail("tool", platform::linux_x86_64::ASSEMBLER_NAME)
+                .with_detail("env", platform::linux_x86_64::ASSEMBLER_ENV)
+                .with_detail("reason", "spawn_failed"),
+            message,
+        );
+        return report;
+    }
+    if !assembled.ok {
         let summary = "nasm завершился с ошибкой";
-        let message = tool_message(&stderr, &stdout, summary);
-        report.tool_output = vec![stderr, stdout];
+        let message = tool_message(&assembled.stderr, &assembled.stdout, summary);
+        report.tool_output = vec![assembled.stderr.clone(), assembled.stdout.clone()];
         let mut diagnostic =
             Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Assemble, None, message)
-                .with_detail("tool", "nasm")
-                .with_detail("env", "SANDY_NASM")
+                .with_detail("tool", platform::linux_x86_64::ASSEMBLER_NAME)
+                .with_detail("env", platform::linux_x86_64::ASSEMBLER_ENV)
                 .with_detail("reason", "nonzero_exit");
-        if let Some(code) = out.status.code() {
+        if let Some(code) = assembled.exit_code {
             diagnostic = diagnostic.with_detail("exit_code", code.to_string());
         }
         report.fail(diagnostic, summary);
         return report;
     }
 
-    let mut ld_cmd = Command::new(&ld);
-    ld_cmd.arg("-o").arg(&exe_path);
-    if opts.strip {
-        // Минимальный ELF: без таблицы символов (ld -s) и без раздельных
-        // страниц кода/данных (-z noseparate-code): заголовки, .text и
-        // .rodata укладываются без выравнивания на 4 КБ.
-        ld_cmd.args(["-s", "-z", "noseparate-code"]);
+    let linked = platform::linux_x86_64::link(&ld, &obj_path, &exe_path, opts.strip);
+    if let Some(error) = &linked.spawn_error {
+        let message = format!("не удалось запустить ld: {error}");
+        report.fail(
+            Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Link, None, &message)
+                .with_detail("tool", platform::linux_x86_64::LINKER_NAME)
+                .with_detail("env", platform::linux_x86_64::LINKER_ENV)
+                .with_detail("reason", "spawn_failed"),
+            message,
+        );
+        return report;
     }
-    ld_cmd.arg(&obj_path);
-    let out = match ld_cmd.output() {
-        Ok(out) => out,
-        Err(error) => {
-            let message = format!("не удалось запустить ld: {error}");
-            report.fail(
-                Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Link, None, &message)
-                    .with_detail("tool", "ld")
-                    .with_detail("env", "SANDY_LD")
-                    .with_detail("reason", "spawn_failed"),
-                message,
-            );
-            return report;
-        }
-    };
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !linked.ok {
         let summary = "ld завершился с ошибкой";
-        let message = tool_message(&stderr, &stdout, summary);
-        report.tool_output = vec![stderr];
+        let message = tool_message(&linked.stderr, &linked.stdout, summary);
+        report.tool_output = vec![linked.stderr.clone()];
         let mut diagnostic =
             Diagnostic::new(DiagnosticCode::ToolFailed, Stage::Link, None, message)
-                .with_detail("tool", "ld")
-                .with_detail("env", "SANDY_LD")
+                .with_detail("tool", platform::linux_x86_64::LINKER_NAME)
+                .with_detail("env", platform::linux_x86_64::LINKER_ENV)
                 .with_detail("reason", "nonzero_exit");
-        if let Some(code) = out.status.code() {
+        if let Some(code) = linked.exit_code {
             diagnostic = diagnostic.with_detail("exit_code", code.to_string());
         }
         report.fail(diagnostic, summary);
@@ -1102,32 +1080,4 @@ fn with_ext(p: &Path, ext: &str) -> PathBuf {
     let mut out = p.to_path_buf();
     out.set_extension(ext);
     out
-}
-
-fn find_tool(name: &str, env_var: &str) -> Option<PathBuf> {
-    if let Ok(p) = env::var(env_var) {
-        let path = PathBuf::from(p);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    if let Ok(path_env) = env::var("PATH") {
-        for dir in path_env.split(':') {
-            if dir.is_empty() {
-                continue;
-            }
-            let cand = Path::new(dir).join(name);
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-    }
-    // Запасной вариант: ~/.local/bin (наша сборка без root).
-    if let Ok(home) = env::var("HOME") {
-        let cand = Path::new(&home).join(".local/bin").join(name);
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    None
 }

@@ -1474,3 +1474,49 @@
   `docs/README.md`, `docs/plans/README.md`, `docs/plans/stage-55.md`,
   `docs/architecture/multi-target-design.md`; `AGENTS.md` не менялся
   (защищённый файл, запись отклонена).
+
+## Этап 56 — backend trait, `backend/x86_64` и платформенный слой — 24.12.2026
+
+* **Код**: `src/backend/mod.rs` (трейт `Backend`: `name`, `target`, `emit`;
+  `Artifact { asm }`, `EmitOptions { bounds_check, source_path }`,
+  `active() -> &'static dyn Backend`), `src/backend/x86_64/` — `mod.rs`
+  (`X86_64Backend`/`X86_64`, делегация в `codegen::generate_with`),
+  `codegen.rs` (перенос `src/codegen.rs` 1:1 через `git mv`, 4 918 строк),
+  `abi.rs` (`ARG_REGS`, `XMM_REGS`, 11 строк), `registers.rs` (`vec_mnemonic`,
+  `is_vec_bin_op`, `vec_commutative`, 83), `runtime.rs` (`RT_*`, `MMAP_CAP`,
+  682), `peephole.rs` (`operand_words`, `operand_mentions`, `line_rw`,
+  `deferred_insert_offset`, `stmt_blocks_deferred`, `expr_blocks_deferred`,
+  125); `src/codegen.rs` — совместимый реэкспорт (10 строк).
+  `src/platform/mod.rs` + `src/platform/linux_x86_64.rs` (118 строк):
+  `ASSEMBLER_NAME`/`ASSEMBLER_ENV` (`nasm`/`SANDY_NASM`), `LINKER_NAME`/
+  `LINKER_ENV` (`ld`/`SANDY_LD`), `ToolRun { ok, stdout, stderr, exit_code,
+  spawn_error }`, `find_tool`, `find_assembler`, `find_linker`,
+  `assemble` (`nasm -f elf64 -o <obj> <asm>`), `link` (`ld -o <exe>
+  [-s -z noseparate-code] <obj>`). `main.rs` (1 083 строки) вызывает
+  `backend::active().emit` и `platform::linux_x86_64::*`; диагностики
+  `E_TOOL_NOT_FOUND`/`E_TOOL_FAILED` (`details.tool/env/reason/exit_code`,
+  `tool_output`, `tool_message`) не изменились. Для стража границы переименованы
+  два имени без изменения логики: локальная переменная `rsp` → `reduction_span`
+  в `vectorize.rs` и метод `Ty::is_ymm` → `Ty::is_256bit` в `ast.rs` (8 вызовов
+  в codegen).
+* **Инварианты (проверено)**: `--dump-spec` побайтово — 37 371 Б, sha256
+  `8a546eb9936ff7efc689849f517ee9b797982a3737ff5655657b2504a7c2c6d1`;
+  `.asm` всех 29 исходников побайтово = baseline этапа 55 (`c21538bd…`);
+  `-h` и тексты диагностик без изменений; `-S` без тулчейна работает,
+  сборка без `nasm` даёт `E_TOOL_NOT_FOUND` (`tool: nasm`, `env: SANDY_NASM`,
+  код 1).
+* **Тесты**: `tests/e2e_stage56.rs` — 8 тестов (контракт трейта и совпадение
+  `emit` с `codegen::generate_with`; baseline `.asm` двух примеров по sha256;
+  страж границы backend'а — вне `src/backend/`, `src/target/`, `src/platform/`
+  нет x86-регистров в коде; перенос тулчейна в платформу; round-trip
+  `assemble` → `link` → запуск ELF (42) и `--strip` (ELF меньше);
+  неизменность CLI-поведения при отсутствии тулчейна; детерминизм `.asm`/ELF;
+  закрытие этапа). Всего `cargo test` — **444 passed, 0 failed, 66 suites**
+  (426 интеграционных + 18 unit, 60 файлов тестов); `status.py --write`
+  (`tests: 444`, `test_files: 60`, `src_files: 33`).
+* **CI**: `scripts/ci.sh` — `CI OK` (444 теста, 44/44 сборок, ELF/ISA 0,
+  детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, verify-smoke); GitHub Actions —
+  см. запись после публикации.
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `AGENTS.md`,
+  `docs/plans/README.md`, `docs/plans/stage-56.md`, `docs/results.md`,
+  `docs/architecture/multi-target-design.md`.

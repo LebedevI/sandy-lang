@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **436 тестами**: 418 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 18 — unit-теста.
+закреплена **444 тестами**: 426 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 18 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -62,8 +62,17 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/context.rs` | 735 | контекстная помощь LLM (этап 48): глобальный и локальный контекст `--context` (схема 1), 5 проверяемых примеров, бюджет токенов `ceil(len/4)` и усечение, `--dump-capabilities` |
 | `src/inline.rs` | 747 | явный и автоматический инлайнинг на AST, уникальные имена `__inl_*`; функции с `alloc_aligned` не встраиваются (буфер на место вызова) |
 | `src/vectorize.rs` | 2 350 | автовекторизация, точные причины/span и категории применения/отказа |
-| `src/codegen.rs` | 5 792 | аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия; `reason`-теги ошибок кодогенерации |
-| `src/main.rs` | 1 121 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`, `--verify`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL, вызов `nasm` и `ld` |
+| `src/backend/mod.rs` | 49 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`), `Artifact`, `EmitOptions`, `active()` |
+| `src/backend/x86_64/mod.rs` | 41 | backend `x86_64` (этап 56): `X86_64Backend`/`X86_64`, делегация в `codegen::generate_with` |
+| `src/backend/x86_64/codegen.rs` | 4 918 | кодогенератор, перенесённый из `src/codegen.rs` 1:1 (этап 56): аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия; `reason`-теги ошибок кодогенерации |
+| `src/backend/x86_64/abi.rs` | 11 | таблицы System V AMD64: `ARG_REGS`, `XMM_REGS` |
+| `src/backend/x86_64/registers.rs` | 83 | классификация векторных операций: `vec_mnemonic`, `is_vec_bin_op`, `vec_commutative` |
+| `src/backend/x86_64/runtime.rs` | 682 | asm-шаблоны рантайм-хелперов (`RT_CHECK_BOUNDS_HEAD`, `RT_PRINT_*`, `RT_MMAP_TABLE`, `MMAP_CAP`) |
+| `src/backend/x86_64/peephole.rs` | 125 | текстовые проходы по готовому `.asm`: `line_rw`, `deferred_insert_offset`, `stmt_blocks_deferred` |
+| `src/platform/mod.rs` | 9 | платформенный слой (этап 56): ОС/ABI-зависимые части отдельно от backend |
+| `src/platform/linux_x86_64.rs` | 118 | тулчейн linux/x86-64: `find_assembler`/`find_linker` (`SANDY_NASM`/`SANDY_LD`), `assemble` (`nasm -f elf64`), `link` (`ld`, `--strip`), `ToolRun` |
+| `src/codegen.rs` | 10 | совместимый реэкспорт `backend::x86_64::codegen` (этап 56) |
+| `src/main.rs` | 1 083 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`, `--verify`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL; кодоген — `backend::active().emit`, тулчейн — `platform::linux_x86_64` |
 | `src/lib.rs` | 28 | библиотека компилятора: общие модули для CLI и эталонной модели |
 | `src/interp.rs` | 1 225 | эталонная модель семантики: L1 (`eval`) и интерпретатор AST L2–L5 (`run_program`, лимиты шагов и вывода) |
 | `src/memory.rs` | 165 | модель памяти L3: регионы, `alloc_aligned` по месту вызова, read-only литералы, `MAX_MEMORY` |
@@ -74,12 +83,14 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/slgen.rs` | 1 404 | генератор типизированных случайных программ (L1–L6) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–50, 54 и 55, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**418** интеграционных + 18 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–50, 54–56, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**426** интеграционных + 18 unit-тестов) |
 | `SPEC.md` | — | спецификация языка и JSON-контрактов — документация для LLM |
 
 Пайплайн: `.sl` → лексер → парсер (AST) → семантический анализ → **выход для
 `--check`** → явный и автоматический инлайнинг → автовекторизация → NASM `.asm`
-→ `nasm -f elf64` → `ld` → статический ELF без libc.
+→ `nasm -f elf64` → `ld` → статический ELF без libc. Генерация `.asm` —
+backend `x86_64` (`sandyc::backend`, `active().emit`), вызов `nasm`/`ld` —
+платформенный слой `src/platform/linux_x86_64.rs`.
 
 ### Ключевые гарантии и оптимизации
 
@@ -475,6 +486,22 @@ A/B-дифф — две замены `2`→`3`); закрыт `A46-05`, част
 `tests/e2e_stage49.rs` (7 тестов), всего 394 теста (386 интеграционных +
 8 unit), 61 suite; `.asm` 27 исходников побайтово совпал с `96772997…`.
 
+Этап 56 (завершён 24.12.2026): граница «frontend → backend → platform →
+тулчейн». Кодогенератор перенесён 1:1 в `src/backend/x86_64/codegen.rs`
+(`git mv`), из него выделены `abi.rs` (ARG_REGS/XMM_REGS), `registers.rs`
+(`vec_mnemonic` и классификация векторных операций), `runtime.rs` (`RT_*`,
+`MMAP_CAP`), `peephole.rs` (`line_rw`, `deferred_insert_offset`, …); появился
+трейт `sandyc::backend::Backend` (`name`, `target`, `emit`) с `EmitOptions`,
+`Artifact` и `active()`, `src/codegen.rs` оставлен совместимым реэкспортом.
+Тулчейн (`find_tool`, `nasm -f elf64`, `ld`, `--strip`, `SANDY_NASM`/`SANDY_LD`)
+вынесен из `main.rs` в `src/platform/linux_x86_64.rs` (`ToolRun`,
+`assemble`/`link`). Логика не менялась: `--dump-spec` побайтово (37 371 Б,
+`8a546eb9…`), `.asm` всех 29 исходников совпал с baseline (`c21538bd…`),
+тексты диагностик и справка те же. `tests/e2e_stage56.rs` (8 тестов): контракт
+трейта, baseline `.asm`, стражи границы backend'а и платформы, round-trip
+nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 теста
+(426 интеграционных + 18 unit), 66 suites, `src` — 33 файла.
+
 Этап 55 (завершён 24.12.2026): `TargetDescription` — единый источник истины
 о цели сборки. Новый `src/target/` (`mod.rs`, `sandybridge.rs`): ОС, архитектура,
 микроархитектура, разрешённые/запрещённые наборы ISA, ширина вектора (256),
@@ -518,7 +545,7 @@ A/B-дифф — две замены `2`→`3`); закрыт `A46-05`, част
 ### Тесты и CLI
 
 ```bash
-cargo test    # 436 теста: 418 интеграционных (ELF, differential, модель L1–L5, стенд) + 18 unit
+cargo test    # 444 теста: 426 интеграционных (ELF, differential, модель L1–L5, стенд) + 18 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -706,7 +733,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 436 тестами, включая 418 проверок
+зависимостей, с детерминированной сборкой, обязательным CI и 444 тестами, включая 426 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

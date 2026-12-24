@@ -623,8 +623,11 @@ impl VecFn {
 
         let external_accs = find_acc_sets(&mid, scope, &elem, ind);
         if !self.opts.vec_reduce && !external_accs.is_empty() {
-            let (reason, sp) = if let Some(rsp) = float_reduction_span(&mid, scope) {
-                (OptimizationReason::FloatReassociationDisabled, rsp)
+            let (reason, sp) = if let Some(reduction_span) = float_reduction_span(&mid, scope) {
+                (
+                    OptimizationReason::FloatReassociationDisabled,
+                    reduction_span,
+                )
             } else {
                 (OptimizationReason::ExternalAccumulator, external_accs[0].1)
             };

@@ -10,6 +10,7 @@
 //! differential-стендом (`tests/model_l1.rs` и последующие этапы 39).
 
 pub mod ast;
+pub mod backend;
 pub mod codegen;
 pub mod context;
 pub mod diagnostic;
@@ -19,6 +20,7 @@ pub mod lexer;
 pub mod limits;
 pub mod memory;
 pub mod parser;
+pub mod platform;
 pub mod sema;
 pub mod simd;
 pub mod slgen;

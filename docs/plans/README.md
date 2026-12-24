@@ -8,6 +8,15 @@
 помощь, структурированные диагностики/исправления, верификация и безопасность
 недоверенного ввода, объяснимость оптимизаций, MCP-интеграция и `docs/ai/*`
 с итоговой приёмкой; этапы **46–50 завершены**, первый следующий этап — **51**.
+Этап **56 «Backend trait, `backend/x86_64` и платформенный слой» завершён
+24.12.2026** (план — [`stage-56.md`](stage-56.md): трейт
+`sandyc::backend::Backend` (`name`/`target`/`emit`, `Artifact`, `EmitOptions`,
+`active()`), кодогенератор перенесён 1:1 в `src/backend/x86_64/` с выделением
+`abi.rs`/`registers.rs`/`runtime.rs`/`peephole.rs`, `src/codegen.rs` —
+совместимый реэкспорт, тулчейн — в `src/platform/linux_x86_64.rs` (`ToolRun`,
+`assemble`, `link`); `--dump-spec` побайтово `8a546eb9…`, `.asm` 29 исходников
+совпал с baseline; 8 тестов `tests/e2e_stage56.rs`; всего **444 теста,
+66 suites**, `src_files` 33).
 Этап **55 «Target Description: единый источник истины о цели сборки» завершён
 24.12.2026** (план — [`stage-55.md`](stage-55.md), RFC —
 [`docs/architecture/multi-target-design.md`](../architecture/multi-target-design.md):
@@ -128,6 +137,7 @@ benchmark-инфраструктура» завершён 21.12.2026.
 | [50](stage-50.md) | Верификация программ и безопасность недоверенного ввода | Завершён 23.12.2026; отчёт верификации схемы 1, `src/verify.rs`/`src/limits.rs`, 425 тестов |
 | [54](stage-54.md) | Эргономика разработки: диагностика границ, регистры, const/import, stdlib, f32-литералы | В работе (E54-01 закрыт 23.12.2026); `E54-02…E54-08` запланированы, вне очереди 46–53 |
 | [55](stage-55.md) | Target Description: единый источник истины о цели сборки | Завершён 24.12.2026; `src/target/`, 436 тестов, 65 suites, `--dump-spec` и `.asm` побайтово |
+| [56](stage-56.md) | Backend trait, `backend/x86_64` и платформенный слой | Завершён 24.12.2026; `src/backend/`, `src/platform/`, 444 теста, 66 suites, `.asm`/`--dump-spec` побайтово |
 
 Новые этапы добавляются по шаблону имени `stage-N.md` и регистрируются в этой
 таблице. Фактические результаты записываются в [`docs/results.md`](../results.md).

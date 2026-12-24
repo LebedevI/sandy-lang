@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 436 (integration: 418, unit: 18)
-- test_files: 59
+- tests: 444 (integration: 426, unit: 18)
+- test_files: 60
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 24
-- src_loc: 22800
+- src_files: 33
+- src_loc: 23010
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -111,6 +111,15 @@
   `suggestions`, `simd` и справка читают профиль; `--dump-spec` и `.asm` не
   изменились побайтово; тест-страж запрещает некомментарные литералы цели вне
   `src/target/`.
+* Backend и платформа (этап 56): трейт `sandyc::backend::Backend` (`name`,
+  `target`, `emit`; `Artifact`, `EmitOptions`, `active()` → `X86_64`),
+  кодогенератор в `src/backend/x86_64/` (`codegen.rs` перенесён 1:1; `abi.rs`,
+  `registers.rs`, `runtime.rs`, `peephole.rs` — выделенные блоки),
+  `src/codegen.rs` — совместимый реэкспорт. Тулчейн (`nasm -f elf64`, `ld`,
+  `--strip`, `SANDY_NASM`/`SANDY_LD`, `find_tool`) — в
+  `src/platform/linux_x86_64.rs` (`ToolRun`, `assemble`, `link`); frontend и
+  эталонная модель не содержат x86-сущностей (страж `tests/e2e_stage56.rs`).
+  Поведение, `.asm` и `--dump-spec` не изменились.
 * Объяснимость автовекторизации: заметки `optimizations` с точным `span`
   операции, `loop_span` цикла, категориями `applied`/`unsafe`/`unsupported`/
   `not_implemented` и стабильными причинами отказа.

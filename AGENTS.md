@@ -112,7 +112,11 @@ cargo build --release
 ```
 
 - Пайплайн: `.sl` → лексер → парсер → sema → inline → vectorize → `.asm` →
-  `nasm -f elf64` → `ld` → статический ELF без libc.
+  `nasm -f elf64` → `ld` → статический ELF без libc. Генерация `.asm` — backend
+  `x86_64` (`src/backend/x86_64/`, трейт `sandyc::backend::Backend`,
+  `active().emit`), вызов `nasm`/`ld` — платформа
+  `src/platform/linux_x86_64.rs`; `src/codegen.rs` — только совместимый
+  реэкспорт (новый код ходит через `backend`).
 - Флаги отладки/замеров: `--bounds-check` (проверка границ всех обращений к
   памяти: нарушение → `PANIC` в stderr и код 101; замедляет, отключает
   автовекторизацию и `cmov`), `--no-inline`, `--no-vec`, `--vec-reduce`
@@ -216,7 +220,12 @@ cargo build --release
   YMM — только для float/double (`vec8f`, `vec4d`); целочисленных 256-битных
   векторов в языке нет. Попытка запрещённой операции — `E_SEMA_UNSUPPORTED_
   INSTRUCTION` (`details.feature` = `avx2`/`fma`/`bmi`/`avx512`); готовый ELF
-  проверяется `scripts/check-elf.py`.
+  проверяется `scripts/check-elf.py`. Факты цели — только в
+  `src/target/sandybridge.rs` (`TargetDescription`); кодоген —
+  `src/backend/x86_64/` (трейт `sandyc::backend::Backend`, `active().emit`),
+  тулчейн — `src/platform/linux_x86_64.rs` (`SANDY_NASM`/`SANDY_LD`); стражи
+  `tests/e2e_stage55.rs`/`e2e_stage56.rs` не пускают литералы цели и
+  x86-регистры в код вне `target/`/`backend/`/`platform/`.
 - **Типы** (`--dump-spec` → `types`): `i64`, `u64`, `f32`, `f64`, `ptr`,
   `vec4i` (4×i32), `vec4f`, `vec8f`, `vec4d`, `void` (только возврат), `!` —
   внутренний «never». Неявных приведений нет: `i64` и `u64` разные, `f32` и
