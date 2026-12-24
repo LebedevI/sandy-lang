@@ -420,13 +420,27 @@ pub fn recommendation_for(
             ),
             None => "Проверьте написание имени операции по `operations` в `sandyc --dump-spec`; возможно, такой операции в языке нет.".into(),
         },
-        DiagnosticCode::SemaUnsupportedInstruction => match detail(details, "feature") {
-            Some("avx2") => "Sandy Bridge не поддерживает AVX2: используйте SSE/AVX 1.0 (`vec4i`, `vec8f`, `vec4d`); 256-битные целочисленные операции запрещены.".into(),
-            Some("fma") => "Sandy Bridge не поддерживает FMA3/FMA4: разложите `a*b+c` на отдельные умножение и сложение.".into(),
-            Some("bmi") => "Sandy Bridge не поддерживает BMI1/BMI2: используйте `i64.shl`/`i64.shr`/`i64.sar` и явные маски.".into(),
-            Some("avx512") => "Sandy Bridge не поддерживает AVX-512: используйте 128/256-битные SSE/AVX-операции (`vec4i`, `vec8f`, `vec4d`).".into(),
-            _ => "Операция не поддерживается Sandy Bridge: выберите допустимую из `operations` в `sandyc --dump-spec` (запрещены AVX2, FMA, BMI1/BMI2, AVX-512, VAES).".into(),
-        },
+        DiagnosticCode::SemaUnsupportedInstruction => {
+            let target = crate::target::active();
+            let name = target.microarch_display;
+            match detail(details, "feature") {
+                Some("avx2") => format!(
+                    "{name} не поддерживает AVX2: используйте SSE/AVX 1.0 (`vec4i`, `vec8f`, `vec4d`); 256-битные целочисленные операции запрещены."
+                ),
+                Some("fma") => format!(
+                    "{name} не поддерживает FMA3/FMA4: разложите `a*b+c` на отдельные умножение и сложение."
+                ),
+                Some("bmi") => format!(
+                    "{name} не поддерживает BMI1/BMI2: используйте `i64.shl`/`i64.shr`/`i64.sar` и явные маски."
+                ),
+                Some("avx512") => format!(
+                    "{name} не поддерживает AVX-512: используйте 128/256-битные SSE/AVX-операции (`vec4i`, `vec8f`, `vec4d`)."
+                ),
+                _ => format!(
+                    "Операция не поддерживается {name}: выберите допустимую из `operations` в `sandyc --dump-spec` (запрещены AVX2, FMA, BMI1/BMI2, AVX-512, VAES)."
+                ),
+            }
+        }
         DiagnosticCode::SemaInvalidControlFlow => {
             "Уберите операторы после `ret`, `sys.exit` или расходящейся ветви `if`: код после точки завершения недостижим.".into()
         }
@@ -724,7 +738,7 @@ mod tests {
         let mut details = BTreeMap::new();
         details.insert("feature", "avx2".to_string());
         let unsupported = recommendation_for(DiagnosticCode::SemaUnsupportedInstruction, &details);
-        assert!(unsupported.contains("Sandy Bridge"));
+        assert!(unsupported.contains(crate::target::active().microarch_display));
         assert!(unsupported.contains("AVX2"));
     }
 

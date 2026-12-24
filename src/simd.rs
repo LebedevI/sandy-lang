@@ -399,9 +399,10 @@ pub fn eval(op: &str, args: &[Value]) -> Result<Value, SimdError> {
             }
             Ok(Value::Vec8f(out))
         }
-        "avx.rsqrt_ps" => Err(SimdError::Unsupported(
-            "avx.rsqrt_ps не моделируется: приближённая инструкция (~12 бит), зависит от таблицы Sandy Bridge; генератор её не порождает".to_string(),
-        )),
+        "avx.rsqrt_ps" => Err(SimdError::Unsupported(format!(
+            "avx.rsqrt_ps не моделируется: приближённая инструкция (~12 бит), зависит от таблицы {}; генератор её не порождает",
+            crate::target::active().microarch_display
+        ))),
         "avx.and_ps" | "avx.or_ps" | "avx.xor_ps" => {
             let (a, b) = need2(args)?;
             let (a, b) = (get8f(a)?, get8f(b)?);
@@ -436,15 +437,17 @@ pub fn eval(op: &str, args: &[Value]) -> Result<Value, SimdError> {
             Ok(Value::Vec8f(out))
         }
         "avx.all_ones_ps" => Ok(Value::Vec8f([f32::from_bits(0xFFFF_FFFF); 8])),
-        "avx.all_ones_pd" => Ok(Value::Vec4d(
-            [f64::from_bits(0xFFFF_FFFF_FFFF_FFFF); 4],
-        )),
+        "avx.all_ones_pd" => Ok(Value::Vec4d([f64::from_bits(0xFFFF_FFFF_FFFF_FFFF); 4])),
         "avx.blendv_ps" => {
             let (a, b, m) = need3(args)?;
             let (a, b, m) = (get8f(a)?, get8f(b)?, get8f(m)?);
             let mut out = [0f32; 8];
             for i in 0..8 {
-                out[i] = if m[i].to_bits() >> 31 != 0 { b[i] } else { a[i] };
+                out[i] = if m[i].to_bits() >> 31 != 0 {
+                    b[i]
+                } else {
+                    a[i]
+                };
             }
             Ok(Value::Vec8f(out))
         }
@@ -453,7 +456,11 @@ pub fn eval(op: &str, args: &[Value]) -> Result<Value, SimdError> {
             let (a, b, m) = (get4d(a)?, get4d(b)?, get4d(m)?);
             let mut out = [0f64; 4];
             for i in 0..4 {
-                out[i] = if m[i].to_bits() >> 63 != 0 { b[i] } else { a[i] };
+                out[i] = if m[i].to_bits() >> 63 != 0 {
+                    b[i]
+                } else {
+                    a[i]
+                };
             }
             Ok(Value::Vec4d(out))
         }

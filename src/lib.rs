@@ -24,5 +24,6 @@ pub mod simd;
 pub mod slgen;
 pub mod spec;
 pub mod suggestions;
+pub mod target;
 pub mod vectorize;
 pub mod verify;

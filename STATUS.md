@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 425 (integration: 410, unit: 15)
-- test_files: 58
+- tests: 436 (integration: 418, unit: 18)
+- test_files: 59
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 22
-- src_loc: 22596
+- src_files: 24
+- src_loc: 22800
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -102,6 +102,15 @@
   `too_large`/`invalid_utf8`/`not_found`/`permission_denied`/`io_error`);
   `sldiff` переведён на общие примитивы `verify` без изменения CLI и
   протокола; `interp::Outcome::OutputLimit` и `Options::max_output_bytes`.
+* Описание цели сборки (этап 55, [`src/target/`](src/target/mod.rs)):
+  `TargetDescription` — единственный источник истины о платформе (ОС, `arch`,
+  микроархитектура, `features`/`forbidden`, ширина вектора 256, кэш-линия 64,
+  ABI, синтаксис NASM, пулы 9 GPR / 16 XMM-YMM, заголовок `.asm`); профиль
+  `sandybridge` — в `src/target/sandybridge.rs`; `target::active()` — точка
+  выбора. Кодоген, `spec` (`--dump-spec`), `context`, `sema`, диагностика,
+  `suggestions`, `simd` и справка читают профиль; `--dump-spec` и `.asm` не
+  изменились побайтово; тест-страж запрещает некомментарные литералы цели вне
+  `src/target/`.
 * Объяснимость автовекторизации: заметки `optimizations` с точным `span`
   операции, `loop_span` цикла, категориями `applied`/`unsafe`/`unsupported`/
   `not_implemented` и стабильными причинами отказа.

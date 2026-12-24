@@ -659,12 +659,14 @@ pub fn suggestions_for(
             SuggestionKind::UseSupportedOperation,
             match detail(details, "feature") {
                 Some("avx2") => format!(
-                    "Замените `{}` допустимой на Sandy Bridge операцией: используйте 128-битные `vec4i`/`vec4f` или скалярные `i64`-операции.",
-                    operation.unwrap_or("операцию")
+                    "Замените `{}` допустимой на {} операцией: используйте 128-битные `vec4i`/`vec4f` или скалярные `i64`-операции.",
+                    operation.unwrap_or("операцию"),
+                    crate::target::active().microarch_display
                 ),
                 Some("fma") => format!(
-                    "Замените `{}` отдельными умножением и сложением: FMA на Sandy Bridge запрещена.",
-                    operation.unwrap_or("операцию")
+                    "Замените `{}` отдельными умножением и сложением: FMA на {} запрещена.",
+                    operation.unwrap_or("операцию"),
+                    crate::target::active().microarch_display
                 ),
                 Some("bmi") => format!(
                     "Замените `{}` комбинацией `i64.shl`/`i64.shr`/`i64.sar` и масок: BMI1/BMI2 запрещены.",

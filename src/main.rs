@@ -8,7 +8,9 @@ use std::process::Command;
 
 use sandyc::diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
 use sandyc::vectorize::OptimizationNote;
-use sandyc::{codegen, context, inline, lexer, limits, parser, sema, spec, vectorize, verify};
+use sandyc::{
+    codegen, context, inline, lexer, limits, parser, sema, spec, target, vectorize, verify,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiagnosticsMode {
@@ -70,9 +72,9 @@ impl CompileReport {
     }
 }
 
-const USAGE_TEXT: &str = "\
-sandyc — компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)
-
+/// Справка без первой строки: заголовок собирается в [`usage_text`] из профиля
+/// цели (`sandyc::target`) и версии пакета.
+const USAGE_BODY: &str = "\
 Использование:
   sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--bounds-check] [--check]
   sandyc <файл.sl> [--diagnostics=text|json]
@@ -140,6 +142,16 @@ sandyc — компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)
                   прежнее; с -S/--check не действует (компоновки нет)
   -h, --help      эта справка (stdout, код 0 в любом режиме)
 ";
+
+/// Полный текст справки: заголовок — из профиля цели и версии пакета.
+fn usage_text() -> String {
+    let target = target::active();
+    format!(
+        "sandyc — компилятор SandyLang v{} ({})\n\n{USAGE_BODY}",
+        env!("CARGO_PKG_VERSION"),
+        target.display()
+    )
+}
 
 fn cli_diagnostic_details(
     code: DiagnosticCode,
@@ -236,7 +248,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         };
         match a_text {
             "-h" | "--help" => {
-                print!("{USAGE_TEXT}");
+                print!("{}", usage_text());
                 std::process::exit(0);
             }
             "-S" | "--asm-only" => asm_only = true,
@@ -708,7 +720,7 @@ fn main() {
         arg.to_str()
             .is_some_and(|text| text == "-h" || text == "--help")
     }) {
-        print!("{USAGE_TEXT}");
+        print!("{}", usage_text());
         std::process::exit(0);
     }
     let requested_json = args.iter().any(|arg| {
@@ -726,7 +738,7 @@ fn main() {
             } else {
                 eprintln!("ошибка: {}", diagnostic.message);
                 if missing_input {
-                    eprint!("{USAGE_TEXT}");
+                    eprint!("{}", usage_text());
                 }
             }
             std::process::exit(2);

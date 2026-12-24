@@ -1439,3 +1439,37 @@
   Sandy Bridge) — коммит `98a83e4`. Повторный прогон `51407200051` (`98a83e4`)
   — **success** (CI OK: 425 тестов, 44/44 сборки, ELF/ISA 0, детерминизм,
   `sldiff` L1–L6 `ok=4 fail=0`, verify-smoke).
+
+## Этап 55 — Target Description: единый источник истины о цели — 24.12.2026
+
+* **Код**: новый `src/target/` — `mod.rs` (`TargetDescription`, `Registers`,
+  `active()`, `display()`, 3 unit-теста) и `sandybridge.rs` (профиль
+  `SANDYBRIDGE`: ОС, `arch`, микроархитектура, `features`/`forbidden`, 256 бит,
+  кэш-линия 64 Б, `System V AMD64 ABI`, `NASM`, пулы 9 GPR / 16 XMM-YMM,
+  заголовок `.asm`). Потребители: `codegen.rs` (пулы и заголовок `.asm`),
+  `spec.rs` (`target`, `unsupported.instruction_sets`, шаблон `{target}` в
+  правилах семантики), `sema.rs::hint_unsupported`, `diagnostic.rs`,
+  `suggestions.rs`, `simd.rs`, `main.rs::usage_text()`.
+* **Инварианты (проверено)**: `--dump-spec` побайтово — 37 371 Б, sha256
+  `8a546eb9936ff7efc689849f517ee9b797982a3737ff5655657b2504a7c2c6d1`
+  (совпал с `HEAD 0fc8a02`); `.asm` всех 29 исходников (`examples/*.sl` 6,
+  `projects/*/*.sl` 16, `bench/vs_c/b*.sl` 7) побайтово совпал с baseline
+  (сводный sha256 листинга `c21538bda04b276cf911c93b5a7c3ac341171b68d7b37fbf809aec2bb0d97e41`,
+  27 без `snake_10x10_ai` — `d9ce2080…`); справка: первая строка «sandyc —
+  компилятор SandyLang v3.0.0 (x86-64 / Sandy Bridge)»; диагностики
+  `E_SEMA_UNSUPPORTED_INSTRUCTION` сохранили тексты (имя микроархитектуры — из
+  профиля).
+* **Тесты**: `tests/e2e_stage55.rs` (8 тестов: контракт профиля; baseline
+  `--dump-spec` с sha256 и совпадение CLI/библиотеки; `spec` и `context` из
+  профиля; страж — вне `src/target/` нет некомментарных литералов цели;
+  заголовок `.asm` и sha256 эталона `examples/02_while_sum.sl`; справка; 4
+  диагностики; закрытие этапа в документации) + 3 unit-теста `src/target/mod.rs`;
+  всего `cargo test` — **436 passed, 0 failed, 65 suites** (418 интеграционных
+  + 18 unit, 59 файлов тестов); `status.py --write` (`tests: 436`,
+  `test_files: 59`, `src_files: 24`).
+* **CI**: `scripts/ci.sh` — `CI OK` (436 тестов, 44/44 сборок, ELF/ISA 0,
+  детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, verify-smoke); GitHub Actions —
+  см. запись ниже после публикации.
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `AGENTS.md`,
+  `docs/README.md`, `docs/plans/README.md`, `docs/plans/stage-55.md`,
+  `docs/architecture/multi-target-design.md`.

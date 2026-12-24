@@ -20,6 +20,8 @@ use std::fmt::Write as _;
 use crate::ast::{Expr, FnDef, Program, Span, Stmt, Ty};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Stage};
 use crate::sema;
+use crate::target;
+use crate::target::{INT_POOL, INT_POOL8, INT_POOL16, INT_POOL32, VEC_POOL};
 
 pub type CodegenError = Diagnostic;
 
@@ -195,15 +197,9 @@ const XMM_REGS: [&str; 8] = [
     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
 ];
 
-/// Пул скретч-регистров общего назначения: всё, кроме `rsp` и `rbp`.
-const INT_POOL: [&str; 9] = ["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"];
-const INT_POOL32: [&str; 9] = [
-    "eax", "ecx", "edx", "esi", "edi", "r8d", "r9d", "r10d", "r11d",
-];
-const INT_POOL8: [&str; 9] = ["al", "cl", "dl", "sil", "dil", "r8b", "r9b", "r10b", "r11b"];
-const INT_POOL16: [&str; 9] = ["ax", "cx", "dx", "si", "di", "r8w", "r9w", "r10w", "r11w"];
-/// Количество векторных регистров (xmm0–xmm15 / ymm0–ymm15).
-const VEC_POOL: usize = 16;
+/// Пул скретч-регистров общего назначения (`INT_POOL` и его формы по ширине),
+/// число векторных регистров и остальные факты цели — в профиле
+/// `src/target/sandybridge.rs`.
 
 /// Рантайм: печать знакового i64 с переводом строки (значение в rdi).
 /// Только caller-saved регистры, поэтому хелперу нечего сохранять.
@@ -1613,12 +1609,16 @@ impl Codegen {
     }
 
     fn emit_header(&mut self, prog: &Program) {
+        let target = target::active();
         self.out
             .push_str("; Сгенерировано компилятором SandyLang\n");
-        self.out
-            .push_str("; Цель: x86-64 (Sandy Bridge, AVX 1.0, без AVX2/FMA/BMI)\n");
-        self.out
-            .push_str("; Синтаксис: NASM, System V AMD64 ABI\n\n");
+        self.out.push_str(target.asm_target_comment);
+        self.out.push('\n');
+        let _ = writeln!(
+            self.out,
+            "; Синтаксис: {}, {}\n",
+            target.asm_syntax, target.abi
+        );
         self.out.push_str("default rel\n");
         if prog.fns.iter().any(|f| f.name == "_start") {
             self.out.push_str("global _start\n");

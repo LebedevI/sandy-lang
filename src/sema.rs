@@ -756,15 +756,17 @@ mod builtin_tests {
     }
 }
 
-fn hint_unsupported(op: &str) -> Option<(&'static str, &'static str)> {
+fn hint_unsupported(op: &str) -> Option<(&'static str, String)> {
+    let target = crate::target::active();
+    let name = target.microarch_display;
     let lower = op.to_ascii_lowercase();
     if lower.contains("avx2") || lower.contains("epi32_256") || lower.contains("epi64") {
         Some((
             "avx2",
-            "AVX2 и 256-битные целочисленные операции на Sandy Bridge недопустимы",
+            format!("AVX2 и 256-битные целочисленные операции на {name} недопустимы"),
         ))
     } else if lower.contains("fma") {
-        Some(("fma", "FMA3/FMA4 на Sandy Bridge не поддерживается"))
+        Some(("fma", format!("FMA3/FMA4 на {name} не поддерживается")))
     } else if lower.starts_with("bmi")
         || lower.contains("tzcnt")
         || lower.contains("lzcnt")
@@ -773,13 +775,13 @@ fn hint_unsupported(op: &str) -> Option<(&'static str, &'static str)> {
         || lower.contains("shlx")
         || lower.contains("shrx")
     {
-        Some(("bmi", "BMI1/BMI2 на Sandy Bridge не поддерживается"))
+        Some(("bmi", format!("BMI1/BMI2 на {name} не поддерживается")))
     } else if lower.contains("avx512") || lower.contains("zmm") {
-        Some(("avx512", "AVX-512 на Sandy Bridge не поддерживается"))
+        Some(("avx512", format!("AVX-512 на {name} не поддерживается")))
     } else if lower.contains("ymm") && lower.contains("epi") {
         Some((
             "avx2",
-            "256-битные целочисленные операции (YMM + целые) требуют AVX2",
+            "256-битные целочисленные операции (YMM + целые) требуют AVX2".to_string(),
         ))
     } else {
         None
@@ -1002,7 +1004,7 @@ impl<'a> FnCtx<'a> {
 
         let Some(sig) = builtin_sig(op) else {
             let unsupported = hint_unsupported(op);
-            let msg = match unsupported {
+            let msg = match &unsupported {
                 Some((_, hint)) => format!("операция `{op}` запрещена: {hint}"),
                 None => format!("неизвестная операция `{op}`"),
             };

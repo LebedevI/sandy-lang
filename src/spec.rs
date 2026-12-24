@@ -225,7 +225,7 @@ const SEMANTIC_RULES: &[(&str, &str, &str)] = &[
     ),
     (
         "unsupported_instruction",
-        "операции запрещённых для Sandy Bridge наборов отвергаются",
+        "операции запрещённых для {target} наборов отвергаются",
         "E_SEMA_UNSUPPORTED_INSTRUCTION",
     ),
 ];
@@ -318,9 +318,17 @@ fn json_object_array(rows: &[(&str, &str, &str)]) -> String {
     out
 }
 
-/// `target` из `--dump-spec`.
+/// `target` из `--dump-spec` (поля — из профиля `src/target/sandybridge.rs`).
 pub(crate) fn target_json() -> String {
-    "{\"os\":\"linux\",\"arch\":\"x86_64\",\"microarchitecture\":\"sandybridge\",\"features\":[\"x86-64-v2\",\"AVX\",\"SSE4.2\",\"AES-NI\",\"PCLMULQDQ\",\"POPCNT\"],\"forbidden\":[\"AVX2\",\"FMA\",\"BMI1\",\"BMI2\",\"AVX-512\",\"VAES\"]}".to_string()
+    let target = crate::target::active();
+    format!(
+        "{{\"os\":{},\"arch\":{},\"microarchitecture\":{},\"features\":{},\"forbidden\":{}}}",
+        jstr(target.os),
+        jstr(target.arch),
+        jstr(target.microarch),
+        json_str_array(target.features),
+        json_str_array(target.forbidden)
+    )
 }
 
 /// `types` из `--dump-spec` (11 типов в фиксированном порядке).
@@ -504,10 +512,12 @@ fn semantic_rules_json() -> String {
         .iter()
         .map(|(id, requirement, codes)| {
             let code_list: Vec<&str> = codes.split(',').collect();
+            let requirement =
+                requirement.replace("{target}", crate::target::active().microarch_display);
             format!(
                 "{{\"id\":{},\"requirement\":{},\"diagnostics\":{}}}",
                 jstr(id),
-                jstr(requirement),
+                jstr(&requirement),
                 json_str_array(&code_list)
             )
         })
@@ -720,7 +730,7 @@ pub(crate) fn unsupported_json() -> String {
     let _ = write!(
         out,
         "\"instruction_sets\":{},\"language\":{},\"vector_types\":{},\"function_rules\":{},\"ai_commands\":{}",
-        json_str_array(&["AVX2", "FMA", "BMI1", "BMI2", "AVX-512", "VAES"]),
+        json_str_array(crate::target::active().forbidden),
         json_str_array(&[
             "замыкания",
             "структуры",
