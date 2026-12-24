@@ -1468,8 +1468,9 @@
   + 18 unit, 59 файлов тестов); `status.py --write` (`tests: 436`,
   `test_files: 59`, `src_files: 24`).
 * **CI**: `scripts/ci.sh` — `CI OK` (436 тестов, 44/44 сборок, ELF/ISA 0,
-  детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, verify-smoke); GitHub Actions —
-  см. запись ниже после публикации.
-* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `AGENTS.md`,
+  детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, verify-smoke). GitHub Actions —
+  **success** (run 51595162695, `fbe9a69`).
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1,
   `docs/README.md`, `docs/plans/README.md`, `docs/plans/stage-55.md`,
-  `docs/architecture/multi-target-design.md`.
+  `docs/architecture/multi-target-design.md`; `AGENTS.md` не менялся
+  (защищённый файл, запись отклонена).

@@ -162,7 +162,8 @@
   `status.py --write` (`src_files: 24`).
 * **Проверки**: `cargo fmt --check`, `cargo build --release`,
   `env -u DISPLAY cargo test` — 0 failed; `env -u DISPLAY ./scripts/ci.sh` —
-  `CI OK`; GitHub Actions на `master` — см. `docs/results.md`.
-* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `AGENTS.md`,
+  `CI OK`; GitHub Actions на `master` — success (run 51595162695, `fbe9a69`).
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1,
   `docs/README.md`, `docs/results.md`, `docs/plans/README.md`,
-  `docs/architecture/multi-target-design.md`.
+  `docs/architecture/multi-target-design.md`; `AGENTS.md` не менялся
+  (защищённый файл, запись отклонена).
