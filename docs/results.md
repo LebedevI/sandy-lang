@@ -1557,7 +1557,7 @@
   `status.py --write` (`tests: 454`, `test_files: 61`, `src_files: 34`).
 * **CI**: `scripts/ci.sh` — шаг 11 «Отчёт об оптимизациях (`--llm
   --opt-report`)» (схема 1, `kind: optimization_report`, без артефактов);
-  `CI OK`. GitHub Actions — см. запись после публикации.
+  `CI OK`. GitHub Actions — **success** (run 51602436426, `7105090`).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` (§10, §10.3, §10.5),
   `AGENTS.md`, `docs/README.md`, `docs/optimization-loop.md`,
   `docs/plans/README.md`, `docs/plans/stage-57.md`,

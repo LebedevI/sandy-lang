@@ -216,8 +216,8 @@ JSON-результат) и документ `docs/optimization-loop.md`. Пов
   `test_files: 61`).
 * **Проверки**: `cargo fmt --check`, `cargo build --release`,
   `env -u DISPLAY cargo test` — 0 failed; `env -u DISPLAY ./scripts/ci.sh` —
-  `CI OK` (добавлен шаг 11: смоук `--llm --opt-report`); GitHub Actions —
-  см. `docs/results.md`.
+  `CI OK` (добавлен шаг 11: смоук `--llm --opt-report`); GitHub Actions на
+  `master` — success (run 51602436426, `7105090`).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` (§10, §10.3, §10.5),
   `AGENTS.md`, `docs/README.md`, `docs/optimization-loop.md`,
   `docs/plans/README.md`, `docs/results.md`,
