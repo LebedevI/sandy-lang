@@ -1438,6 +1438,7 @@ sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR]
                  [--max-steps N] [--max-output-bytes N]
 sandyc --dump-spec
 sandyc --llm --context [<файл.sl>] [--token-budget N]
+sandyc <файл.sl> --llm --opt-report
 sandyc [--llm] --dump-capabilities
 ```
 
@@ -1453,6 +1454,7 @@ sandyc [--llm] --dump-capabilities
 | `--token-budget N` | бюджет токенов контекста (только с `--context`): целое `256..=200000`, по умолчанию 4000; иначе `E_CLI_USAGE` |
 | `--dump-capabilities` | машинный ответ возможностей (схема 1, §10.3), совпадает с `capabilities` из `--dump-spec`; допустим с `--llm` и без него |
 | `--verify` | верификация программы (только в JSON-режиме: `--llm` или `--diagnostics=json`; §10.4): сборка ELF, запуск под лимитами, сравнение с эталонной моделью L1–L5 по `exit_status`/`stdout`/`stderr`; отчёт схемы 1, код 0 только при `status: "verified"`; натив не компилируется и не запускается без `--allow-exec` |
+| `--opt-report` | машинный отчёт об оптимизациях (схема 1, §10.5, `kind: "optimization_report"`): только в JSON-режиме (`--llm` или `--diagnostics=json`), несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`, `--verify`; совместим с `--no-inline`, `--no-vec`, `--vec-reduce`; артефакты не создаются, `nasm`/`ld` не запускаются, код 0 при `status: "ok"`, 1 при ошибке исходника/IO |
 | `--allow-exec` | осознанное согласие компилировать и запускать нативный ELF в ограниченной среде (rlimit, таймаут, cwd — приватный временный каталог, `env_clear`, stdin null, `argv[0] = "prog"`); это не песочница ОС; без флага `status: "denied"` (только с `--verify`) |
 | `--compile-timeout-ms N` | таймаут компиляции в верификаторе: `1..=600000`, по умолчанию 10000 (только с `--verify`) |
 | `--compile-memory-bytes N` | лимит памяти компиляции в верификаторе: `1..=8589934592`, по умолчанию 536870912 |
@@ -1481,7 +1483,13 @@ sandyc [--llm] --dump-capabilities
 `-v`, `--bounds-check`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--strip`
 (`E_CLI_CONFLICT`, `flag: "--verify"`, `conflicts_with: "<флаг>"`); без
 JSON-режима (`--llm`/`--diagnostics=json`) — `E_CLI_USAGE`
-(`option: "--verify"`, `reason: "verify_requires_json_mode"`). Флаги
+(`option: "--verify"`, `reason: "verify_requires_json_mode"`). `--opt-report`
+несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`,
+`--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`,
+`--verify` (`E_CLI_CONFLICT`, `flag: "--opt-report"`,
+`conflicts_with: "<флаг>"`); без JSON-режима — `E_CLI_USAGE`
+(`option: "--opt-report"`, `reason: "opt_report_requires_json_mode"`).
+Флаги
 `--allow-exec`, лимиты верификатора и `--repro-dir` без `--verify` —
 `E_CLI_USAGE` (`option`, `reason: "requires_verify"`). Некорректное значение
 лимита — `E_CLI_USAGE` (`option`, `value`, `reason: "invalid_value"`).
@@ -1699,11 +1707,12 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 ```
 
 `capabilities` — та же функция и порядок полей, что в
-`--dump-spec.capabilities` (18 полей): `compile`, `check`, `asm_only`,
+`--dump-spec.capabilities` (19 полей): `compile`, `check`, `asm_only`,
 `dump_spec`, `llm_json`, `llm_dump_spec`, `report_schema_version`, `context`,
-`verify`, `explain`, `dump_capabilities`, `mcp`, `docs_ai`, `bounds_check`,
-`auto_vectorization`, `inline`, `model_levels`, `generator_levels`; с этапа 48
-`context` и `dump_capabilities` равны `true`, с этапа 50 `verify` — `true`,
+`verify`, `opt_report`, `explain`, `dump_capabilities`, `mcp`, `docs_ai`,
+`bounds_check`, `auto_vectorization`, `inline`, `model_levels`,
+`generator_levels`; с этапа 48 `context` и `dump_capabilities` равны `true`,
+с этапа 50 `verify` — `true`, с этапа 57 `opt_report` — `true`,
 `explain`/`mcp`/`docs_ai` — `false`. `--dump-capabilities` несовместим с
 входным файлом, `--dump-spec`, `--context`, `-o`, `-S`, `--check`,
 `--bounds-check` и флагами оптимизаций (`E_CLI_CONFLICT`).
@@ -1814,6 +1823,44 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
    `timeout` → `exit_status` `mismatch`, `native: "timeout"`);
 9. `--repro-dir`: запись repro (см. выше); `sldiff`-совместимый отчёт и
    исходник пригодны для повторного `sandyc --llm --verify <файл> --allow-exec`.
+
+### 10.5. Отчёт об оптимизациях (`--llm --opt-report`, схема 1)
+
+`sandyc <файл.sl> --llm --opt-report` (или `--diagnostics=json --opt-report`)
+печатает один детерминированный JSON-объект схемы **1** (`schema_version: 1`,
+`kind: "optimization_report"`), `stderr` пуст, артефакты не создаются,
+`nasm`/`ld` не запускаются; выполняется лексер → парсер → sema → inline →
+vectorize. Код 0 при `status: "ok"`, 1 при ошибке исходника/IO
+(`status: "error"`, `diagnostics` схемы 3).
+
+Порядок полей: `schema_version`, `kind`, `status`, `file`, `target`,
+`options`, `summary`, `optimizations`, `diagnostics`.
+
+* `target` — тот же объект, что `target` в `--dump-spec` (§10.1).
+* `options` — `{"inline": bool, "vectorize": bool, "vec_reduce": bool}`:
+  отражает `--no-inline`, `--no-vec`, `--vec-reduce` (при `vectorize: false`
+  массив `optimizations` пуст).
+* `summary` — `{"total": N, "applied": A, "rejected": R}`; согласован с
+  массивом `optimizations`.
+* `optimizations[]` — по одной записи на заметку `vectorize` (в порядке
+  обхода функций и циклов), поля: `function`, `optimization`
+  (`"auto_vectorization"`), `status` (`applied`/`rejected`), `reason` (12
+  стабильных кодов §9.3), `category` (`applied`/`unsafe`/`unsupported`/
+  `not_implemented`), `strategy`, `span`, `loop_span`, `target`
+  (идентификатор микроархитектуры, `sandybridge`), `estimated_speedup`.
+* `strategy` — `avx_256` (`applied_elementwise`), `masked`
+  (`applied_masked`), `reduction` (`applied_reduction`), `scalar` (любой
+  `rejected`).
+* `estimated_speedup` — всегда `null`: компилятор не выдаёт прогнозов;
+  выигрыш подтверждается только замером (`scripts/opt-loop.sh`,
+  [`docs/optimization-loop.md`](docs/optimization-loop.md)).
+* `diagnostics[]` — диагностики схемы 3 (пусто при `status: "ok"`).
+* Флаг допустим только в JSON-режиме; без него — `E_CLI_USAGE`
+  (`details.reason: "opt_report_requires_json_mode"`, `option:
+  "--opt-report"`). Несовместимые флаги — `E_CLI_CONFLICT` (`flag:
+  "--opt-report"`, `conflicts_with: "<флаг>"`), см. §10.
+* Новых операций и преобразований отчёт не вводит: `operations` — 171,
+  причины и категории — те же 12/4, что в `optimization_catalog`.
 
 ---
 

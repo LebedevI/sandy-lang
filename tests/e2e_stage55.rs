@@ -16,9 +16,10 @@ use sandyc::target::{INT_POOL, INT_POOL8, INT_POOL16, INT_POOL32, SANDYBRIDGE, V
 
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 
-/// Baseline `--dump-spec` (схема 3), снят с `HEAD 0fc8a02` до этапа 55.
-const SPEC_BYTES: usize = 37_371;
-const SPEC_SHA256: &str = "8a546eb9936ff7efc689849f517ee9b797982a3737ff5655657b2504a7c2c6d1";
+/// Baseline `--dump-spec` (схема 3) после этапа 57: к `HEAD 0fc8a02` (37 371 Б,
+/// `8a546eb9…`) добавлено ровно поле `capabilities.opt_report: true`.
+const SPEC_BYTES: usize = 37_389;
+const SPEC_SHA256: &str = "89ee73d81d351b1c47eef4c23561696eadcae0cb53751a22b0bdf237fcf68023";
 /// Baseline `.asm` для `examples/02_while_sum.sl` (кодоген не менялся).
 const ASM_02_WHILE_SUM_SHA256: &str =
     "ae73a6ab033cbe47944478f05653409029023766aaa2a5591a6d3bc8dad6f69a";

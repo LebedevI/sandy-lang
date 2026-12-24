@@ -9,7 +9,9 @@
 #   8) детерминизм .asm и ELF (scripts/check-determinism.sh);
 #   9) ограниченный differential-прогон sldiff L1–L6 с сохранением repro в
 #   target/ci-repro; 10) быстрый смоук верификации `--llm --verify` на
-#   эталоне (схема 1, status=verified, без временных каталогов). Расширенный
+#   эталоне (схема 1, status=verified, без временных каталогов); 11) смоук
+#   отчёта об оптимизациях `--llm --opt-report` (схема 1,
+#   kind=optimization_report, без артефактов). Расширенный
 #   прогон — отдельно: scripts/diff-fuzz.sh.
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
@@ -136,5 +138,43 @@ if [ -n "$(ls -A "$VERIFY_TMP")" ]; then
   exit 1
 fi
 echo "верификация эталона: verified, схема 1"
+
+say "Отчёт об оптимизациях (--llm --opt-report)"
+OPT_SRC="$WORK/opt-src"
+rm -rf "$OPT_SRC"
+mkdir -p "$OPT_SRC"
+cp examples/03_vec8f.sl "$OPT_SRC/03_vec8f.sl"
+opt_out="$WORK/opt-report.json"
+if ! "$SANDYC" "$OPT_SRC/03_vec8f.sl" --llm --opt-report >"$opt_out" 2>"$WORK/opt-report.err"; then
+  echo "ci: --llm --opt-report завершился с ошибкой" >&2
+  cat "$WORK/opt-report.err" >&2 || true
+  exit 1
+fi
+if [ -s "$WORK/opt-report.err" ]; then
+  echo "ci: --llm --opt-report написал в stderr" >&2
+  exit 1
+fi
+python3 - "$opt_out" <<'PY'
+import json
+import sys
+
+raw = open(sys.argv[1], "rb").read()
+assert raw.endswith(b"\n") and raw.count(b"\n") == 1, "ожидался один JSON-объект"
+obj = json.loads(raw)
+assert obj["schema_version"] == 1, obj.get("schema_version")
+assert obj["kind"] == "optimization_report", obj.get("kind")
+assert obj["status"] == "ok", obj.get("status")
+assert obj["options"] == {"inline": True, "vectorize": True, "vec_reduce": False}
+assert obj["summary"]["total"] == len(obj["optimizations"])
+for note in obj["optimizations"]:
+    assert note["optimization"] == "auto_vectorization"
+    assert note["estimated_speedup"] is None
+    assert note["target"] == "sandybridge"
+PY
+if [ "$(ls -A "$OPT_SRC")" != "03_vec8f.sl" ]; then
+  echo "ci: --llm --opt-report создал артефакты: $(ls -A "$OPT_SRC")" >&2
+  exit 1
+fi
+echo "отчёт об оптимизациях: схема 1, kind=optimization_report, без артефактов"
 
 say "CI OK"

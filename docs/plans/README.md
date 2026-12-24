@@ -8,6 +8,16 @@
 помощь, структурированные диагностики/исправления, верификация и безопасность
 недоверенного ввода, объяснимость оптимизаций, MCP-интеграция и `docs/ai/*`
 с итоговой приёмкой; этапы **46–50 завершены**, первый следующий этап — **51**.
+Этап **57 «Optimization Report и измерительный контур для LLM» завершён
+24.12.2026** (план — [`stage-57.md`](stage-57.md): `sandyc <файл.sl> --llm
+--opt-report` — схема 1 `kind: "optimization_report"` (`src/optreport.rs`,
+`strategy` `avx_256`/`masked`/`reduction`/`scalar`, `estimated_speedup: null`,
+артефактов нет), `capabilities.opt_report: true` (19 полей, `--dump-spec`
+37 389 Б `89ee73d8…`), `scripts/opt-loop.sh` + `scripts/opt_loop.py` (гейты
+verify/sldiff/outputs, медиана `taskset` × 7, порог 2 %, JSON
+`optimization_loop`), `docs/optimization-loop.md`; 8 тестов
+`tests/e2e_stage57.rs` + 2 unit-теста; всего **454 теста, 67 suites**,
+`src_files` 34).
 Этап **56 «Backend trait, `backend/x86_64` и платформенный слой» завершён
 24.12.2026** (план — [`stage-56.md`](stage-56.md): трейт
 `sandyc::backend::Backend` (`name`/`target`/`emit`, `Artifact`, `EmitOptions`,
@@ -138,6 +148,7 @@ benchmark-инфраструктура» завершён 21.12.2026.
 | [54](stage-54.md) | Эргономика разработки: диагностика границ, регистры, const/import, stdlib, f32-литералы | В работе (E54-01 закрыт 23.12.2026); `E54-02…E54-08` запланированы, вне очереди 46–53 |
 | [55](stage-55.md) | Target Description: единый источник истины о цели сборки | Завершён 24.12.2026; `src/target/`, 436 тестов, 65 suites, `--dump-spec` и `.asm` побайтово |
 | [56](stage-56.md) | Backend trait, `backend/x86_64` и платформенный слой | Завершён 24.12.2026; `src/backend/`, `src/platform/`, 444 теста, 66 suites, `.asm`/`--dump-spec` побайтово |
+| [57](stage-57.md) | Optimization Report и измерительный контур для LLM | Завершён 24.12.2026; `--llm --opt-report` (схема 1), `scripts/opt-loop.sh`, `docs/optimization-loop.md`, 454 теста, 67 suites |
 
 Новые этапы добавляются по шаблону имени `stage-N.md` и регистрируются в этой
 таблице. Фактические результаты записываются в [`docs/results.md`](../results.md).

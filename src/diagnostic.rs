@@ -569,7 +569,7 @@ pub fn escape_json(text: &str) -> String {
     out
 }
 
-fn render_span(span: Option<Span>) -> String {
+pub fn render_span(span: Option<Span>) -> String {
     match span {
         Some(span) => format!("{{\"line\":{},\"column\":{}}}", span.line, span.col),
         None => "null".into(),

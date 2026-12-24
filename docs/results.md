@@ -1520,3 +1520,45 @@
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `AGENTS.md`,
   `docs/plans/README.md`, `docs/plans/stage-56.md`, `docs/results.md`,
   `docs/architecture/multi-target-design.md`.
+
+## Этап 57 — Optimization Report и измерительный контур для LLM — 24.12.2026
+
+* **Код**: `src/optreport.rs` — `--llm --opt-report`, схема 1
+  (`schema_version: 1`, `kind: "optimization_report"`): поля `status`, `file`,
+  `target` (= `--dump-spec.target`), `options {inline, vectorize, vec_reduce}`,
+  `summary {total, applied, rejected}`, `optimizations[]` (`function`,
+  `optimization: "auto_vectorization"`, `status`, `reason`, `category`,
+  `strategy` `avx_256`/`masked`/`reduction`/`scalar`, `span`, `loop_span`,
+  `target: "sandybridge"`, `estimated_speedup: null`), `diagnostics` схемы 3;
+  артефакты не создаются, `nasm`/`ld` не запускаются. `main.rs` — флаг
+  `--opt-report` (только JSON-режим; конфликты с `-o`, `-S`, `--check`,
+  `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`,
+  `--bounds-check`, `--strip`, `--verify`), справка; `spec.rs` —
+  `capabilities.opt_report: true` (19 полей). `diagnostic::render_span`,
+  `spec::target_json` — `pub`.
+* **Контур**: `scripts/opt-loop.sh` + `scripts/opt_loop.py` — гейты
+  `--llm --verify --allow-exec` (`verified`), `sldiff` L1–L6
+  (`--count 4 --seed 9000`), совпадение stdout/кода с baseline, замер
+  `taskset -c 2` × 7, медиана, `improvement >= threshold` (0.02); JSON
+  `kind: "optimization_loop"`; коды 0 accepted/measured, 1 rejected, 2 ошибка
+  использования, 3 gate_failed. Документ — `docs/optimization-loop.md`.
+* **Инварианты**: `.asm` 29 исходников побайтово = `c21538bd…`; `--dump-spec`
+  37 389 Б, sha256
+  `89ee73d81d351b1c47eef4c23561696eadcae0cb53751a22b0bdf237fcf68023`
+  (к `8a546eb9…` добавлено ровно `capabilities.opt_report: true`;
+  `operations` 171, `types` 11, причины 12/4 не менялись).
+* **Тесты**: `tests/e2e_stage57.rs` — 8 тестов (схема/детерминизм/null-прогноз;
+  стратегии и span = отчёту сборки; отказы integer/float_to_int/alias и флаги
+  `--no-vec`/`--no-inline`/`--vec-reduce`; ошибки без артефактов; конфликты
+  CLI и `capabilities.opt_report`; контур: measured/rejected/accepted с
+  baseline; verify-гейт `nondeterministic` и ошибки использования; закрытие
+  этапа) + 2 unit-теста `src/optreport.rs`; всего `cargo test` — **454 passed,
+  0 failed, 67 suites** (434 интеграционных + 20 unit, 61 файл);
+  `status.py --write` (`tests: 454`, `test_files: 61`, `src_files: 34`).
+* **CI**: `scripts/ci.sh` — шаг 11 «Отчёт об оптимизациях (`--llm
+  --opt-report`)» (схема 1, `kind: optimization_report`, без артефактов);
+  `CI OK`. GitHub Actions — см. запись после публикации.
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` (§10, §10.3, §10.5),
+  `AGENTS.md`, `docs/README.md`, `docs/optimization-loop.md`,
+  `docs/plans/README.md`, `docs/plans/stage-57.md`,
+  `docs/architecture/multi-target-design.md`.

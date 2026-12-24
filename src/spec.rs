@@ -318,8 +318,9 @@ fn json_object_array(rows: &[(&str, &str, &str)]) -> String {
     out
 }
 
-/// `target` из `--dump-spec` (поля — из профиля `src/target/sandybridge.rs`).
-pub(crate) fn target_json() -> String {
+/// `target` из `--dump-spec` (поля — из профиля `src/target/sandybridge.rs`);
+/// переиспользуется отчётом об оптимизациях (этап 57).
+pub fn target_json() -> String {
     let target = crate::target::active();
     format!(
         "{{\"os\":{},\"arch\":{},\"microarchitecture\":{},\"features\":{},\"forbidden\":{}}}",
@@ -769,7 +770,7 @@ pub(crate) fn capabilities_json() -> String {
     );
     let _ = write!(
         out,
-        "\"context\":true,\"verify\":true,\"explain\":false,\"dump_capabilities\":true,\"mcp\":false,\"docs_ai\":false,"
+        "\"context\":true,\"verify\":true,\"opt_report\":true,\"explain\":false,\"dump_capabilities\":true,\"mcp\":false,\"docs_ai\":false,"
     );
     let _ = write!(
         out,

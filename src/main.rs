@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use sandyc::diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
 use sandyc::vectorize::OptimizationNote;
 use sandyc::{
-    backend, context, inline, lexer, limits, parser, platform, sema, spec, target, vectorize,
-    verify,
+    backend, context, inline, lexer, limits, optreport, parser, platform, sema, spec, target,
+    vectorize, verify,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,6 +35,7 @@ struct Options {
     vec_reduce: bool,
     strip: bool,
     verify: bool,
+    opt_report: bool,
     allow_exec: bool,
     compile_timeout_ms: Option<u64>,
     compile_memory_bytes: Option<u64>,
@@ -80,6 +81,7 @@ const USAGE_BODY: &str = "\
   sandyc <файл.sl> [--diagnostics=text|json]
   sandyc <файл.sl> --llm [--check] [-S] [-o <исполняемый>]
   sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR]
+  sandyc <файл.sl> --llm --opt-report
          [--compile-timeout-ms N] [--compile-memory-bytes N]
          [--timeout-ms N] [--memory-bytes N] [--max-steps N] [--max-output-bytes N]
   sandyc --dump-spec
@@ -108,6 +110,13 @@ const USAGE_BODY: &str = "\
                   в диапазоне 256..=200000, по умолчанию 4000
   --dump-capabilities  машинный ответ возможностей (схема v1), совпадает с
                   capabilities из --dump-spec; допустим с --llm и без него
+  --opt-report    машинный отчёт об оптимизациях (схема 1, kind:
+                  optimization_report, только с --llm/--diagnostics=json):
+                  заметки vectorize с reason/category/strategy/span/loop_span,
+                  target, summary и diagnostics схемы 3; estimated_speedup всегда
+                  null; артефакты не создаются, nasm/ld не запускаются; несовместим
+                  с -o, -S, --check, --dump-spec, --context, --dump-capabilities,
+                  --bounds-check, --strip, --verify и -v
   --verify        верификация программы (только в JSON-режиме --llm или
                   --diagnostics=json): сборка ELF, сравнение с эталонной
                   моделью L1–L5 по exit_status/stdout/stderr; отчёт схемы 1
@@ -219,6 +228,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
     let mut vec_reduce = false;
     let mut strip = false;
     let mut verify = false;
+    let mut opt_report = false;
     let mut allow_exec = false;
     let mut compile_timeout_ms: Option<u64> = None;
     let mut compile_memory_bytes: Option<u64> = None;
@@ -311,6 +321,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--vec-reduce" => vec_reduce = true,
             "--strip" => strip = true,
             "--verify" => verify = true,
+            "--opt-report" => opt_report = true,
             "--allow-exec" => allow_exec = true,
             "--compile-timeout-ms" => {
                 index += 1;
@@ -520,6 +531,54 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             ));
         }
     }
+    if opt_report {
+        let json_mode = llm || diagnostics == DiagnosticsMode::Json;
+        let conflict = if output.is_some() {
+            Some("-o")
+        } else if asm_only {
+            Some("-S")
+        } else if check {
+            Some("--check")
+        } else if dump_spec {
+            Some("--dump-spec")
+        } else if context {
+            Some("--context")
+        } else if dump_capabilities {
+            Some("--dump-capabilities")
+        } else if token_budget.is_some() {
+            Some("--token-budget")
+        } else if verbose {
+            Some("-v")
+        } else if bounds_check {
+            Some("--bounds-check")
+        } else if strip {
+            Some("--strip")
+        } else if verify {
+            Some("--verify")
+        } else {
+            None
+        };
+        if let Some(other) = conflict {
+            return Err(cli_diagnostic_details(
+                DiagnosticCode::CliConflict,
+                format!("`--opt-report` несовместим с `{other}`"),
+                &[
+                    ("flag", "--opt-report".to_string()),
+                    ("conflicts_with", other.to_string()),
+                ],
+            ));
+        }
+        if !json_mode {
+            return Err(cli_diagnostic_details(
+                DiagnosticCode::CliUsage,
+                "`--opt-report` допустим только в JSON-режиме (`--llm` или `--diagnostics=json`)",
+                &[
+                    ("reason", "opt_report_requires_json_mode".to_string()),
+                    ("option", "--opt-report".to_string()),
+                ],
+            ));
+        }
+    }
     if dump_spec
         && (input.is_some()
             || output.is_some()
@@ -702,6 +761,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         vec_reduce,
         strip,
         verify,
+        opt_report,
         allow_exec,
         compile_timeout_ms,
         compile_memory_bytes,
@@ -791,6 +851,22 @@ fn main() {
         println!("{json}");
         if code != 0 {
             std::process::exit(code);
+        }
+        return;
+    }
+    if opts.opt_report {
+        let input = opts.input.clone().expect("входной файл проверен в CLI");
+        let report = optreport::build(
+            &input,
+            optreport::Options {
+                auto_inline: !opts.no_inline,
+                vectorize: !opts.no_vec,
+                vec_reduce: opts.vec_reduce,
+            },
+        );
+        println!("{}", report.json);
+        if !report.ok {
+            std::process::exit(1);
         }
         return;
     }

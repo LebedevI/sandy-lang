@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **444 тестами**: 426 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 18 — unit-теста.
+закреплена **454 тестами**: 434 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 20 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -79,11 +79,12 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/simd.rs` | 660 | модель SIMD L4: `vec*`, `sse.*`/`avx.*`/`aes.*`/`sse4.crc32_u64` |
 | `src/limits.rs` | 303 | лимиты недоверенного ввода (этап 50): `read_source_limited` (жёсткий предел 2 МиБ, `E_IO` с `reason`), приватный `TempDir` (0700, RAII), `safe_stem`, `write_new` (без перезаписи/симлинков) |
 | `src/verify.rs` | 1 731 | верификация и общий движок (этап 50): `run_elf_limited` (rlimit/таймаут/лимит вывода), `run_model_limited`, `compare_observables`, `collect_coverage`, отчёт схемы 1 `--llm --verify` с политикой `--allow-exec` и repro |
+| `src/optreport.rs` | 220 | отчёт об оптимизациях (этап 57): `--llm --opt-report` схема 1 `kind: "optimization_report"` — `build`/`Options`, `strategy` (`avx_256`/`masked`/`reduction`/`scalar`), `estimated_speedup: null`; только из заметок `vectorize` |
 | `src/bin/slref.rs` | 171 | CLI эталонного интерпретатора `slref` (L1–L5, `-- арг…`) |
 | `src/slgen.rs` | 1 404 | генератор типизированных случайных программ (L1–L6) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–50, 54–56, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**426** интеграционных + 18 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–50, 54–57, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**434** интеграционных + 20 unit-тестов) |
 | `SPEC.md` | — | спецификация языка и JSON-контрактов — документация для LLM |
 
 Пайплайн: `.sl` → лексер → парсер (AST) → семантический анализ → **выход для
@@ -486,6 +487,24 @@ A/B-дифф — две замены `2`→`3`); закрыт `A46-05`, част
 `tests/e2e_stage49.rs` (7 тестов), всего 394 теста (386 интеграционных +
 8 unit), 61 suite; `.asm` 27 исходников побайтово совпал с `96772997…`.
 
+Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
+для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
+"optimization_report"` (`src/optreport.rs`): `target` из профиля, `options`
+(`inline`/`vectorize`/`vec_reduce`), `summary`, записи `optimizations[]`
+(`function`, `optimization: "auto_vectorization"`, `status`, `reason`,
+`category`, `strategy` `avx_256`/`masked`/`reduction`/`scalar`, `span`,
+`loop_span`, `target`, `estimated_speedup: null`), `diagnostics` схемы 3;
+артефактов не создаёт, `nasm`/`ld` не запускает; `capabilities.opt_report:
+true` (19 полей). Контур `scripts/opt-loop.sh` (`scripts/opt_loop.py`): гейты
+`--llm --verify --allow-exec` (только `verified`), `sldiff` L1–L6,
+совпадение вывода с baseline, замер `taskset -c 2` × 7 и медиана, порог 2 %,
+JSON `kind: "optimization_loop"` (коды 0 accepted/measured, 1 rejected,
+2 ошибка, 3 gate_failed); контракт — `docs/optimization-loop.md`. Новых
+преобразований и операций нет (`operations` 171); `--dump-spec` 37 389 Б,
+sha256 `89ee73d8…` (добавлено только `capabilities.opt_report`), `.asm` 29
+исходников `c21538bd…`; `tests/e2e_stage57.rs` (8 тестов) + 2 unit-теста;
+всего 454 теста (434 интеграционных + 20 unit), 67 suites, `src` — 34 файла.
+
 Этап 56 (завершён 24.12.2026): граница «frontend → backend → platform →
 тулчейн». Кодогенератор перенесён 1:1 в `src/backend/x86_64/codegen.rs`
 (`git mv`), из него выделены `abi.rs` (ARG_REGS/XMM_REGS), `registers.rs`
@@ -545,12 +564,13 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 444 теста: 426 интеграционных (ELF, differential, модель L1–L5, стенд) + 18 unit
+cargo test    # 454 теста: 434 интеграционных (ELF, differential, модель L1–L5, стенд) + 20 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
 cargo run -q --bin slgen -- --seed 1 --level 3 --out prog.sl   # генератор программ (L1–L6)
 scripts/diff-fuzz.sh 2 100 1          # расширенный differential-прогон (вне cargo test)
+scripts/opt-loop.sh candidate.sl baseline.sl   # гейты verify+sldiff и замер медиан (JSON, этап 57)
 
 sandyc prog.sl --llm --check          # то же, что --check --diagnostics=json (схема 3)
 sandyc prog.sl --llm                  # полная сборка, JSON-отчёт с artifact
@@ -558,6 +578,7 @@ sandyc prog.sl --check --diagnostics=json
 sandyc prog.sl --llm --verify         # верификация: только модель, натив не запускается (схема 1)
 sandyc prog.sl --llm --verify --allow-exec   # + сборка и запуск ELF под лимитами (status verified)
 sandyc prog.sl --llm --verify --allow-exec --repro-dir /tmp/repro   # repro при mismatch/timeout/limit
+sandyc prog.sl --llm --opt-report      # отчёт об оптимизациях (схема 1): reason/strategy/span, без артефактов
 sandyc --dump-spec                    # манифест схемы 3: грамматика, семантика, лимиты, capabilities
 sandyc --llm --context                # глобальный контекст для LLM (схема 1, бюджет 4000 токенов)
 sandyc --llm --context prog.sl --token-budget 8000   # + локальный анализ файла
@@ -565,7 +586,7 @@ sandyc --dump-capabilities            # машинный ответ возмож
 sandyc prog.sl --diagnostics=json
 ```
 
-CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--diagnostics=text|json] [--llm] [--bounds-check] [--no-inline] [--no-vec] [--vec-reduce] [--strip]`; `sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR] [лимиты]`; `sandyc --llm --context [<файл.sl>] [--token-budget N]`; `sandyc [--llm] --dump-capabilities`; `sandyc --dump-spec`
+CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--diagnostics=text|json] [--llm] [--bounds-check] [--no-inline] [--no-vec] [--vec-reduce] [--strip]`; `sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR] [лимиты]`; `sandyc <файл.sl> --llm --opt-report`; `sandyc --llm --context [<файл.sl>] [--token-budget N]`; `sandyc [--llm] --dump-capabilities`; `sandyc --dump-spec`. Контур замера для LLM-цикла — `scripts/opt-loop.sh` (`docs/optimization-loop.md`).
 
 | Опция | Значение |
 |---|---|
@@ -579,6 +600,7 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 | `--token-budget N` | бюджет токенов контекста (только с `--context`): целое `256..=200000`, по умолчанию 4000 |
 | `--dump-capabilities` | машинный ответ возможностей (схема 1), совпадает с `capabilities` из `--dump-spec`; допустим с `--llm` и без него |
 | `--verify` | верификация (только с `--llm`/`--diagnostics=json`, §10.4): отчёт схемы 1 `kind: "verification"`, код 0 только при `status: "verified"`; без `--allow-exec` натив не компилируется и не запускается (`denied`) |
+| `--opt-report` | отчёт об оптимизациях (только с `--llm`/`--diagnostics=json`, §10.5): схема 1 `kind: "optimization_report"` — заметки `vectorize` с `reason`/`category`/`strategy`/`span`/`loop_span`, `target`, `summary`, `estimated_speedup: null`; артефактов нет; несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--bounds-check`, `--strip`, `--verify`, `-v` |
 | `--allow-exec` | разрешить компиляцию и запуск ELF под лимитами (rlimit, таймаут, приватный cwd, `env_clear`, `argv[0]="prog"`); не песочница ОС; только с `--verify` |
 | лимиты `--verify` | `--compile-timeout-ms` (1..=600000, 10000), `--compile-memory-bytes` (1..=8589934592, 536870912), `--timeout-ms` (1..=600000, 5000), `--memory-bytes` (1..=8589934592, 268435456), `--max-steps` (1..=1000000000, 5000000), `--max-output-bytes` (1..=67108864, 1048576); `--repro-dir DIR` — repro при `mismatch`/`timeout`/`limit` |
 | `-v` | печать этапов компиляции в text-режиме |
@@ -598,7 +620,8 @@ JSON-отчёт схемы 3 (`--diagnostics=json`/`--llm`) описан в `SPE
 отображение `code → suggestions` и `details` — §9.2. Манифест `--dump-spec`
 схемы 3 — §10.1; контекст для LLM (`--context`, схема 1) — §10.2, машинный
 ответ возможностей (`--dump-capabilities`, схема 1) — §10.3, отчёт
-верификации (`--llm --verify`, схема 1) — §10.4.
+верификации (`--llm --verify`, схема 1) — §10.4, отчёт об оптимизациях
+(`--llm --opt-report`, схема 1) — §10.5.
 
 Короткий машинный цикл для LLM: `--dump-capabilities` / `--dump-spec` →
 `--llm --context [<файл.sl>]` → генерация `.sl` → `--llm --check` (или
@@ -607,7 +630,12 @@ JSON-отчёт схемы 3 (`--diagnostics=json`/`--llm`) описан в `SPE
 запуск ELF → `--llm --verify [--allow-exec]` (отчёт схемы 1; `verified` —
 совпадение `exit_status`/`stdout`/`stderr`, память не сравнивается).
 В `optimizations` возвращаются применённые виды векторизации либо стабильные
-причины отказа для float-циклов-кандидатов.
+причины отказа для float-циклов-кандидатов. Отчёт `--llm --opt-report` даёт
+то же отдельным документом (со `strategy` и `estimated_speedup: null`), а
+кандидат на ручную оптимизацию проверяется и измеряется контуром
+`scripts/opt-loop.sh`: гейты `--llm --verify --allow-exec` и `sldiff` L1–L6,
+совпадение вывода с baseline, медиана `taskset` 7 повторов, порог 2 %
+(`docs/optimization-loop.md`).
 
 ### CI и воспроизводимость
 
@@ -733,7 +761,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 444 тестами, включая 426 проверок
+зависимостей, с детерминированной сборкой, обязательным CI и 454 тестами, включая 434 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

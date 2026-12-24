@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 444 (integration: 426, unit: 18)
-- test_files: 60
+- tests: 454 (integration: 434, unit: 20)
+- test_files: 61
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 33
-- src_loc: 23010
+- src_files: 34
+- src_loc: 23314
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -120,6 +120,16 @@
   `src/platform/linux_x86_64.rs` (`ToolRun`, `assemble`, `link`); frontend и
   эталонная модель не содержат x86-сущностей (страж `tests/e2e_stage56.rs`).
   Поведение, `.asm` и `--dump-spec` не изменились.
+* Отчёт об оптимизациях и контур замера (этап 57): `sandyc <файл.sl> --llm
+  --opt-report` — схема 1 `kind: "optimization_report"` (`src/optreport.rs`):
+  заметки `vectorize` с `strategy` (`avx_256`/`masked`/`reduction`/`scalar`),
+  `span`/`loop_span`, `target`, `options`, `summary`,
+  `estimated_speedup: null`, `diagnostics` схемы 3; артефактов не создаёт;
+  `capabilities.opt_report: true` (19 полей). `scripts/opt-loop.sh`
+  (+`scripts/opt_loop.py`): гейты `--llm --verify --allow-exec` и `sldiff`
+  L1–L6, совпадение вывода, медиана `taskset` (7 повторов), порог 2 %,
+  JSON `optimization_loop`; документация — `docs/optimization-loop.md`.
+  Новых преобразований и операций нет.
 * Объяснимость автовекторизации: заметки `optimizations` с точным `span`
   операции, `loop_span` цикла, категориями `applied`/`unsafe`/`unsupported`/
   `not_implemented` и стабильными причинами отказа.

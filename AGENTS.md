@@ -104,6 +104,7 @@ cargo build --release
 ./target/release/sandyc prog.sl --diagnostics=json # то же без флага --llm
 ./target/release/sandyc prog.sl --llm --verify     # верификация: только модель (натив не запускается)
 ./target/release/sandyc prog.sl --llm --verify --allow-exec   # + сборка и запуск ELF под лимитами
+./target/release/sandyc prog.sl --llm --opt-report # отчёт об оптимизациях, схема 1 (§10.5), без артефактов
 ./target/release/sandyc --dump-spec                # машинный манифест, схема 3
 ./target/release/sandyc --llm --context            # глобальный контекст LLM, схема 1 (бюджет 4000)
 ./target/release/sandyc --llm --context prog.sl --token-budget 8000   # + локальный анализ файла
@@ -160,6 +161,18 @@ cargo build --release
   stdout и код возврата → `--llm --verify` (см. ниже). `--context` без файла
   даёт глобальный срез по бюджету токенов (`--token-budget`, по умолчанию
   4000), новый файл `.sl` и артефакты не создаются.
+- Отчёт об оптимизациях и цикл замера (этап 57): `sandyc prog.sl --llm
+  --opt-report` — схема 1 `kind: "optimization_report"` (§10.5): заметки
+  `vectorize` с `reason`/`category`/`strategy` (`avx_256`/`masked`/
+  `reduction`/`scalar`), `span`/`loop_span`, `target`, `summary`,
+  `estimated_speedup: null`; артефактов нет. Альтернативу проверять и мерить
+  `scripts/opt-loop.sh [--out FILE] [--runs 7] [--cpu 2] [--threshold 0.02]
+  <candidate.sl> [<baseline.sl>]` — гейты `--llm --verify --allow-exec`
+  (только `verified`), `sldiff` L1–L6, совпадение вывода с baseline, медиана
+  `taskset`; коды 0 accepted/measured, 1 rejected (ниже порога), 2 ошибка
+  использования, 3 gate_failed; детали и границы (`full_equivalence: false`,
+  `memory_effects: not_compared`) — `docs/optimization-loop.md`. Принимать
+  правку только при `status: "accepted"`.
 - Верификация: `sandyc prog.sl --llm --verify` (модель, без запуска натива) или
   `--llm --verify --allow-exec` (только если политика исполнения это
   разрешает) — отчёт схемы 1 (`schema_version: 1`, `kind: "verification"`,

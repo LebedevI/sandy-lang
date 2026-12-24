@@ -925,6 +925,7 @@ fn dump_capabilities_matches_spec() {
         "llm_dump_spec",
         "context",
         "dump_capabilities",
+        "opt_report",
         "bounds_check",
         "auto_vectorization",
         "inline",
@@ -963,6 +964,7 @@ fn dump_capabilities_matches_spec() {
             "\"report_schema_version\":3",
             "\"context\":true",
             "\"verify\":true",
+            "\"opt_report\":true",
             "\"explain\":false",
             "\"dump_capabilities\":true",
             "\"mcp\":false",
@@ -976,8 +978,8 @@ fn dump_capabilities_matches_spec() {
     );
     assert_eq!(
         capabilities.keys().len(),
-        18,
-        "неожиданное число полей capabilities"
+        19,
+        "неожиданное число полей capabilities (этап 57 добавил opt_report)"
     );
 }
 

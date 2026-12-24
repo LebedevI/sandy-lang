@@ -15,9 +15,10 @@ Workflow не дублирует проверки: он ставит тулче�
 коммит `fe362ca`, этап 40) — **исторический**: rustc/cargo 1.100.1,
 NASM 2.16.01, GNU ld 2.42, Python 3.12.3; 326 тестов, 40/40 сборок,
 ELF/ISA — 0 нарушений, детерминизм и `sldiff` L1–L6 подтверждены; 1 мин 09 с.
-Текущее состояние (этап 50): **425 тестов, 64 suite**, 44/44 сборки, ELF/ISA 0,
-детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, смоук верификации `--llm --verify`
-(`status: "verified"`, схема 1), шаг `scripts/status.py --check`;
+Текущее состояние (этап 57): **454 теста, 67 suites**, 44/44 сборки, ELF/ISA 0,
+детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, смоуки `--llm --verify`
+(`status: "verified"`, схема 1) и `--llm --opt-report` (схема 1,
+`kind: "optimization_report"`), шаг `scripts/status.py --check`;
 прогон закрытия этапа 44 — run 51065416057 на `3a7c344` (success), актуальные
 прогоны этапа 45 — в [`docs/results.md`](results.md) и [`STATUS.md`](../STATUS.md).
 
@@ -35,6 +36,7 @@ ELF/ISA — 0 нарушений, детерминизм и `sldiff` L1–L6 п�
 | Детерминизм | `scripts/check-determinism.sh` (`fastgrep`, `mlp_engine`; `default` и `--bounds-check`) | два прогона `sandyc` с разными `-o` дают побайтово одинаковые `.asm` и ELF |
 | Differential | `sldiff --level 1..6 --count 4 --seed 9000` с `timeout 120` на уровень | нативный код совпадает с эталонной моделью L1–L5 и вариантами оптимизаций (`default`, `no-vec`, `no-inline`, `vec-reduce`, `no-vec-reduce`, `bounds-check`); L6 покрывает маски, редукции, хвосты, алиасы и границы N; при расхождении seed, исходник и отчёт сохраняются в `target/ci-repro` |
 | Верификация | `sandyc examples/exit42.sl --llm --verify --allow-exec` (TMPDIR — приватный каталог `target/ci-work/verify-tmp`) | ровно один JSON-объект схемы 1 одной строкой (`schema_version: 1`, `kind: "verification"`, `status: "verified"`, `reason: null`, `full_equivalence: false`), stderr пуст, код 0; временные каталоги `sandyc-verify-*` удалены; шаг занимает < 1 с и не пишет в рабочее дерево |
+| Отчёт об оптимизациях | `sandyc <копия examples/03_vec8f.sl> --llm --opt-report` в `target/ci-work/opt-src` | ровно один JSON-объект схемы 1 одной строкой (`schema_version: 1`, `kind: "optimization_report"`, `status: "ok"`, `options`, `summary.total == len(optimizations)`, у записей `optimization: "auto_vectorization"`, `estimated_speedup: null`, `target: "sandybridge"`), stderr пуст, код 0; артефакты (`.asm`/`.o`/ELF) не создаются |
 | Итог | `CI OK` | все шаги выше пройдены |
 
 Цена ограниченного differential-прогона в CI — 24 seed-а × 6 вариантов

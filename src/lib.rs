@@ -19,6 +19,7 @@ pub mod interp;
 pub mod lexer;
 pub mod limits;
 pub mod memory;
+pub mod optreport;
 pub mod parser;
 pub mod platform;
 pub mod sema;
