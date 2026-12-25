@@ -1067,8 +1067,12 @@ fn compile(opts: Options) -> CompileReport {
     }
 
     // С --bounds-check пропуск отключён: векторные интринсики не проходят
-    // проверку границ, ослаблять её нельзя.
-    let prog = if opts.no_vec || opts.bounds_check {
+    // проверку границ, ослаблять её нельзя. На пути `--ir` (E58-05) AST-проход
+    // пропускается: анализ циклов и план выполняются на IR после ir::inline.
+    let prog = if opts.no_vec || opts.bounds_check || opts.ir_path {
+        if verbose && !opts.ir_path && (opts.no_vec || opts.bounds_check) {
+            let _ = &prog;
+        }
         prog
     } else {
         if verbose {
@@ -1122,6 +1126,21 @@ fn compile(opts: Options) -> CompileReport {
         }
         if verbose {
             println!("        встроено вызовов (IR): {inlined_ir}");
+        }
+        if !opts.no_vec && !opts.bounds_check {
+            let notes = ir::loops::run(
+                &mut module,
+                target::active(),
+                ir::loops::Options {
+                    vec_reduce: opts.vec_reduce,
+                },
+            );
+            report.optimizations = notes;
+            if let Err(diagnostic) = verify_ir_checked(&module) {
+                let message = diagnostic.message.clone();
+                report.fail(diagnostic, message);
+                return report;
+            }
         }
     }
     if verbose {

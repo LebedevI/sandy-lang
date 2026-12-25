@@ -176,6 +176,18 @@ impl<'a> FnBuilder<'a> {
         self.blocks[self.cur.0].term = Some(term);
     }
 
+    /// Пометить корневую инструкцию оператора позицией самого оператора
+    /// (E58-05): IR-анализ циклов отличает `let`/`set` и позиции отказа от
+    /// позиций вложенных выражений.
+    fn mark_stmt_root(&mut self, block: BlockId, start: usize, span: Span) {
+        if let Some(block) = self.blocks.get_mut(block.0) {
+            if block.insts.len() > start {
+                let last = block.insts.len() - 1;
+                block.insts[last].stmt_span = Some(span);
+            }
+        }
+    }
+
     fn new_block(&mut self) -> BlockId {
         let id = BlockId(self.blocks.len());
         self.blocks.push(PendingBlock {
@@ -307,7 +319,10 @@ impl<'a> FnBuilder<'a> {
                     return Outcome::Unit;
                 }
                 let id = self.local_for_let(name, *ty, *span);
-                self.lower_expr(value, *ty, Place::Slot(id))
+                let start = self.blocks[self.cur.0].insts.len();
+                let flow = self.lower_expr(value, *ty, Place::Slot(id));
+                self.mark_stmt_root(self.cur, start, *span);
+                flow
             }
             Stmt::Set { name, value, span } => {
                 let Some(&id) = self.vars.get(name) else {
@@ -319,7 +334,10 @@ impl<'a> FnBuilder<'a> {
                     return Outcome::Unit;
                 };
                 let ty = self.slots[id.0].ty;
-                self.lower_expr(value, ty, Place::Slot(id))
+                let start = self.blocks[self.cur.0].insts.len();
+                let flow = self.lower_expr(value, ty, Place::Slot(id));
+                self.mark_stmt_root(self.cur, start, *span);
+                flow
             }
             Stmt::Ret { value, span } => self.lower_ret(value.as_ref(), *span),
             Stmt::If {
@@ -331,7 +349,10 @@ impl<'a> FnBuilder<'a> {
             Stmt::While { cond, body, span } => self.lower_while(cond, body, *span),
             Stmt::Expr(e) => {
                 if matches!(e, Expr::Call { .. }) {
-                    self.lower_expr(e, Ty::I64, Place::Discard)
+                    let start = self.blocks[self.cur.0].insts.len();
+                    let flow = self.lower_expr(e, Ty::I64, Place::Discard);
+                    self.mark_stmt_root(self.cur, start, e.span());
+                    flow
                 } else {
                     // Литерал/имя в позиции оператора не имеет эффекта.
                     Outcome::Unit
@@ -536,6 +557,8 @@ impl<'a> FnBuilder<'a> {
                                     value: Rvalue::Copy(id),
                                 },
                                 span: *span,
+                                stmt_span: None,
+                                arg_spans: Vec::new(),
                             });
                         }
                         Outcome::Value(Operand::Slot(dst))
@@ -564,6 +587,8 @@ impl<'a> FnBuilder<'a> {
                         value: Rvalue::Const(constant),
                     },
                     span,
+                    stmt_span: None,
+                    arg_spans: Vec::new(),
                 });
                 Outcome::Value(Operand::Slot(dst))
             }
@@ -594,6 +619,7 @@ impl<'a> FnBuilder<'a> {
             );
             return Outcome::Unit;
         }
+        let arg_spans: Vec<Span> = args.iter().map(|a| a.span()).collect();
         let mut operands = Vec::with_capacity(args.len());
         for (index, (arg, want)) in args.iter().zip(sig.params.iter()).enumerate() {
             match self.lower_expr(arg, *want, Place::Discard) {
@@ -613,7 +639,7 @@ impl<'a> FnBuilder<'a> {
             op: op.to_string(),
             args: operands,
         };
-        self.emit_rvalue(value, sig.ret, span, place)
+        self.emit_rvalue(value, sig.ret, span, place, arg_spans)
     }
 
     fn lower_user_call(&mut self, args: &[Expr], span: Span, place: Place) -> Outcome {
@@ -651,6 +677,7 @@ impl<'a> FnBuilder<'a> {
             );
             return Outcome::Unit;
         }
+        let arg_spans: Vec<Span> = given.iter().map(|a| a.span()).collect();
         let mut operands = Vec::with_capacity(given.len());
         for (index, (arg, param)) in given.iter().zip(callee.params.iter()).enumerate() {
             match self.lower_expr(arg, param.ty, Place::Discard) {
@@ -671,7 +698,7 @@ impl<'a> FnBuilder<'a> {
             args: operands,
         };
         let ret = callee.ret;
-        self.emit_rvalue(value, ret, span, place)
+        self.emit_rvalue(value, ret, span, place, arg_spans)
     }
 
     fn lower_spawn(&mut self, args: &[Expr], span: Span, place: Place) -> Outcome {
@@ -743,10 +770,18 @@ impl<'a> FnBuilder<'a> {
             stack_top,
             arg,
         };
-        self.emit_rvalue(value, Ty::I64, span, place)
+        let arg_spans = vec![args[1].span(), args[2].span()];
+        self.emit_rvalue(value, Ty::I64, span, place, arg_spans)
     }
 
-    fn emit_rvalue(&mut self, value: Rvalue, ret: Ty, span: Span, place: Place) -> Outcome {
+    fn emit_rvalue(
+        &mut self,
+        value: Rvalue,
+        ret: Ty,
+        span: Span,
+        place: Place,
+        arg_spans: Vec<Span>,
+    ) -> Outcome {
         match ret {
             Ty::Void => {
                 if let Place::Slot(dst) = place {
@@ -759,6 +794,8 @@ impl<'a> FnBuilder<'a> {
                 self.emit(Inst {
                     kind: InstKind::Eval { value },
                     span,
+                    stmt_span: None,
+                    arg_spans,
                 });
                 Outcome::Unit
             }
@@ -773,6 +810,8 @@ impl<'a> FnBuilder<'a> {
                 self.emit(Inst {
                     kind: InstKind::Eval { value },
                     span,
+                    stmt_span: None,
+                    arg_spans,
                 });
                 self.set_term(Term::Unreachable { span });
                 Outcome::Diverge
@@ -785,6 +824,8 @@ impl<'a> FnBuilder<'a> {
                 self.emit(Inst {
                     kind: InstKind::Assign { dst, value },
                     span,
+                    stmt_span: None,
+                    arg_spans,
                 });
                 Outcome::Value(Operand::Slot(dst))
             }

@@ -738,6 +738,8 @@ fn select_diamonds(f: &mut Func, stats: &mut Stats) {
                 },
             },
             span: plan.span,
+            stmt_span: None,
+            arg_spans: Vec::new(),
         };
         if let Some(branch) = f.blocks.get_mut(plan.branch.0) {
             branch.insts.extend(then_insts);

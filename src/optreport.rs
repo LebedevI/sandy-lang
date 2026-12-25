@@ -12,15 +12,18 @@
 
 use std::path::Path;
 
-use crate::diagnostic::{Diagnostic, escape_json, render_diagnostics, render_span};
+use crate::diagnostic::{
+    Diagnostic, DiagnosticCode, Stage, escape_json, render_diagnostics, render_span,
+};
 use crate::inline;
+use crate::ir;
 use crate::lexer;
 use crate::limits::read_source_limited;
 use crate::parser;
 use crate::sema;
 use crate::spec;
 use crate::target;
-use crate::vectorize::{self, OptimizationNote, OptimizationReason, OptimizationStatus};
+use crate::vectorize::{OptimizationNote, OptimizationReason, OptimizationStatus};
 
 /// Версия схемы отчёта (этап 57).
 pub const OPT_REPORT_SCHEMA_VERSION: u32 = 1;
@@ -89,13 +92,24 @@ fn analyze(src: &str, opts: Options) -> Result<Vec<OptimizationNote>, Vec<Diagno
     if !opts.vectorize {
         return Ok(Vec::new());
     }
-    let (_program, notes) = vectorize::run(
-        program,
-        vectorize::Options {
+    let module = ir::build(&program).map_err(|errors| {
+        vec![
+            Diagnostic::new(
+                DiagnosticCode::Codegen,
+                Stage::Codegen,
+                errors.first().and_then(|e| e.span),
+                "IR не построен для анализа векторизации",
+            )
+            .with_detail("reason", "ir_build_failed"),
+        ]
+    })?;
+    Ok(ir::loops::analyze(
+        &module,
+        target::active(),
+        ir::loops::Options {
             vec_reduce: opts.vec_reduce,
         },
-    );
-    Ok(notes)
+    ))
 }
 
 fn render_note(note: &OptimizationNote) -> String {

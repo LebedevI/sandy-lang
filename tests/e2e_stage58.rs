@@ -567,7 +567,7 @@ fn ir_module_is_target_neutral_and_deterministic() {
     let mut files = Vec::new();
     collect_rs(&repo().join("src/ir"), &mut files);
     files.sort();
-    assert_eq!(files.len(), 9, "ожидались 9 файлов src/ir: {files:?}");
+    assert_eq!(files.len(), 11, "ожидались 11 файлов src/ir: {files:?}");
     let names: BTreeSet<String> = files
         .iter()
         .map(|file| file.file_name().unwrap().to_string_lossy().to_string())
@@ -582,6 +582,8 @@ fn ir_module_is_target_neutral_and_deterministic() {
         "dump.rs",
         "opt.rs",
         "inline.rs",
+        "loops.rs",
+        "plan.rs",
     ] {
         assert!(names.contains(need), "нет src/ir/{need}");
     }
@@ -628,6 +630,16 @@ fn stage58_e58_01_closed_in_docs() {
     assert!(stage.contains("## Критерии приёмки"));
     assert!(stage.contains("### E58-01"));
     assert!(stage.contains("E58-02"));
+    assert!(stage.contains("### E58-05"));
+    assert!(stage.contains("ir::loops"));
+    assert!(
+        read("docs/results.md").contains("E58-05"),
+        "нет E58-05 в results.md"
+    );
+    assert!(
+        plans.contains("E58-05"),
+        "нет E58-05 в docs/plans/README.md"
+    );
     let results = read("docs/results.md");
     assert!(
         results.contains("## Этап 58"),
@@ -789,11 +801,11 @@ fn ir_lowering_asm_golden_and_deterministic() {
         combined.extend_from_slice(&asm);
     }
     // Сводный даigest 29 файлов в порядке `source_list()` — фиксируется в
-    // docs/results.md (E58-02, обновлён E58-03) и повторяется при каждом
+    // docs/results.md (E58-02, обновлён E58-03/E58-04/E58-05) и повторяется при каждом
     // прогоне.
     assert_eq!(
         sha256_hex(&combined),
-        "9de8c003690ad9134ac3e66c21e5ee110268e925bb8a1f63125e9fd282f6e363",
+        "56e36acb672ba1eb2ad2f1eee5c7377f04c53c22ab58f19bd4133b37f9612929",
         "сводный sha256 `.asm` пути --ir изменился"
     );
 
@@ -814,9 +826,14 @@ fn backend_emit_ir_matches_cli() {
     let dir = workdir("emit_ir");
     let src = read("examples/03_vec8f.sl");
     let prog = parse_program(&src);
-    let (vectorized, _) = vectorize::run(prog.clone(), vectorize::Options { vec_reduce: false });
-    let mut module = ir::build(&vectorized).expect("build");
+    // E58-05: путь `--ir` — `AST → IR → ir::inline → ir::loops → lowering`.
+    let mut module = ir::build(&prog).expect("build");
     ir::inline::run(&mut module, ir::inline::Options { auto_inline: true });
+    ir::loops::run(
+        &mut module,
+        target::active(),
+        ir::loops::Options { vec_reduce: false },
+    );
     ir::verify(&module, target::active()).expect("verify");
     let artifact = backend::active()
         .emit_ir(&module, &EmitOptions::default())
@@ -1089,4 +1106,240 @@ fn inline_ir_passes_all_sources_and_is_deterministic() {
             });
         }
     }
+}
+
+// ---------- E58-05: vectorize → ir::loops + ir::plan + lowering ----------
+
+/// Программа со всеми тремя стратегиями: поэлементный цикл (инициализация),
+/// маскированный (`if` по сравнению float) и редукция суммы под `--vec-reduce`.
+const VECTORIZE_SRC: &str = "(fn _start () void\n\
+  (let (p ptr) (alloc_aligned 256 64))\n\
+  (let (i i64) 0)\n\
+  (while (i64.lt i 8)\n\
+    (store.f64 p (i64.mul i 8) 2.0)\n\
+    (set i (i64.add i 1)))\n\
+  (let (k i64) 0)\n\
+  (while (i64.lt k 8)\n\
+    (let (v f64) (load.f64 p (i64.mul k 8)))\n\
+    (let (r f64) 0.0)\n\
+    (if (f64.gt v 1.0) (set r (f64.mul v 2.0)))\n\
+    (store.f64 p (i64.mul k 8) r)\n\
+    (set k (i64.add k 1)))\n\
+  (let (acc f64) 0.0)\n\
+  (let (j i64) 0)\n\
+  (while (i64.lt j 8)\n\
+    (set acc (f64.add acc (load.f64 p (i64.mul j 8))))\n\
+    (set j (i64.add j 1)))\n\
+  (print.f64 acc)\n\
+  (sys.exit (i64.and (f64.to_i64 acc) 127)))\n";
+
+/// `ir::loops::analyze` даёт те же заметки и точные `span`, что AST-проход
+/// `vectorize`, на всех 29 исходниках при `vec_reduce` и `--no-inline`
+/// (именно эти заметки печатает `--opt-report`).
+#[test]
+fn ir_loops_analysis_matches_ast_vectorizer_notes() {
+    let files = source_list();
+    assert_eq!(files.len(), 29);
+    for path in &files {
+        let src = fs::read_to_string(path).unwrap();
+        let prog = parse_program(&src);
+        for auto_inline in [true, false] {
+            let (inlined, _) = inline::run(prog.clone(), inline::Options { auto_inline });
+            let module = ir::build(&inlined).expect("build");
+            ir::verify(&module, target::active()).expect("verify");
+            for vec_reduce in [false, true] {
+                let (_, ast_notes) =
+                    vectorize::run(inlined.clone(), vectorize::Options { vec_reduce });
+                let ir_notes = ir::loops::analyze(
+                    &module,
+                    target::active(),
+                    ir::loops::Options { vec_reduce },
+                );
+                let key = |note: &sandyc::vectorize::OptimizationNote| {
+                    (
+                        note.function.clone(),
+                        note.span,
+                        note.loop_span,
+                        note.status.as_str(),
+                        note.reason.as_str(),
+                    )
+                };
+                let ast_keys: Vec<_> = ast_notes.iter().map(key).collect();
+                let ir_keys: Vec<_> = ir_notes.iter().map(key).collect();
+                assert_eq!(
+                    ast_keys,
+                    ir_keys,
+                    "{} (inline={auto_inline}, vec_reduce={vec_reduce}): заметки разошлись",
+                    path.display()
+                );
+                let again = ir::loops::analyze(
+                    &module,
+                    target::active(),
+                    ir::loops::Options { vec_reduce },
+                );
+                assert_eq!(ir_keys, again.iter().map(key).collect::<Vec<_>>());
+            }
+        }
+    }
+}
+
+/// Векторизация IR включается в `--ir`-конвейер: три стратегии дают
+/// `avx.*`-операции в IR/`.asm`, а поведение ELF совпадает с путём по
+/// умолчанию при `[]`, `--vec-reduce`, `--no-vec` и `--bounds-check`.
+#[test]
+fn ir_vectorize_emits_vector_code_and_preserves_behavior() {
+    // Библиотечный контур: заметки и содержимое дампа.
+    let prog = parse_program(VECTORIZE_SRC);
+    let mut m = ir::build(&prog).expect("build");
+    ir::inline::run(&mut m, ir::inline::Options { auto_inline: true });
+    let notes = ir::loops::run(
+        &mut m,
+        target::active(),
+        ir::loops::Options { vec_reduce: true },
+    );
+    ir::verify(&m, target::active()).expect("verify после ir::loops");
+    let reasons: Vec<_> = notes
+        .iter()
+        .map(|n| (n.status.as_str(), n.reason.as_str()))
+        .collect();
+    assert!(
+        reasons.contains(&("applied", "applied_elementwise")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons.contains(&("applied", "applied_masked")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons.contains(&("applied", "applied_reduction")),
+        "{reasons:?}"
+    );
+    let dump = ir::dump(&m);
+    for needle in [
+        "avx.load_pd",
+        "avx.store_pd",
+        "avx.blendv_pd",
+        "avx.reduce_add_pd",
+    ] {
+        assert!(dump.contains(needle), "в IR нет `{needle}`:\n{dump}");
+    }
+    // Повторная сборка даёт тот же дамп и те же заметки.
+    let mut m2 = ir::build(&prog).expect("build");
+    ir::inline::run(&mut m2, ir::inline::Options { auto_inline: true });
+    let notes2 = ir::loops::run(
+        &mut m2,
+        target::active(),
+        ir::loops::Options { vec_reduce: true },
+    );
+    assert_eq!(dump, ir::dump(&m2), "IR-векторизация недетерминирована");
+    assert_eq!(notes.len(), notes2.len());
+
+    // CLI: поведение `--ir` и default совпадает; `.asm` пути `--ir`
+    // содержит AVX-инструкции (vmovups/vbroadcastsd/vblendvpd).
+    let dir = workdir("vec_equiv");
+    for (index, flags) in [
+        vec![],
+        vec!["--vec-reduce"],
+        vec!["--no-vec"],
+        vec!["--bounds-check"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ast = compile_and_run(&dir, &format!("ast{index}"), VECTORIZE_SRC, &flags);
+        let mut ir_flags = flags.clone();
+        ir_flags.push("--ir");
+        let ir = compile_and_run(&dir, &format!("ir{index}"), VECTORIZE_SRC, &ir_flags);
+        assert_eq!(ir.0, ast.0, "{flags:?}: stdout");
+        assert_eq!(ir.1, ast.1, "{flags:?}: stderr");
+        assert_eq!(ir.2, ast.2, "{flags:?}: код возврата");
+    }
+    let plain = fs::read_to_string(dir.join("ir0.asm")).expect("asm ir0");
+    assert!(
+        plain.contains("vmovups"),
+        "нет векторных загрузок:\n{plain}"
+    );
+    assert!(
+        plain.contains("vblendvpd"),
+        "нет маскированного blend:\n{plain}"
+    );
+    let reduced = fs::read_to_string(dir.join("ir1.asm")).expect("asm ir1");
+    assert!(
+        reduced.contains("avx.reduce_add_pd") || reduced.contains("vhaddpd"),
+        "нет редукции:\n{reduced}"
+    );
+    let no_vec = fs::read_to_string(dir.join("ir2.asm")).expect("asm ir2");
+    assert!(
+        !no_vec.contains("avx.load_pd"),
+        "--no-vec не должен векторизовать:\n{no_vec}"
+    );
+}
+
+/// `ir::loops::run` проходит на всех 29 исходниках (после `ir::inline`,
+/// `vec_reduce=false/true`): IR верифицируется, заметки и дамп детерминированы.
+#[test]
+fn ir_vectorize_all_sources_verified_and_deterministic() {
+    let files = source_list();
+    assert_eq!(files.len(), 29);
+    for path in &files {
+        let src = fs::read_to_string(path).unwrap();
+        let prog = parse_program(&src);
+        for vec_reduce in [false, true] {
+            let build = || {
+                let mut m = ir::build(&prog).expect("build");
+                ir::inline::run(&mut m, ir::inline::Options { auto_inline: true });
+                m
+            };
+            let mut first = build();
+            let notes1 = ir::loops::run(
+                &mut first,
+                target::active(),
+                ir::loops::Options { vec_reduce },
+            );
+            ir::verify(&first, target::active()).unwrap_or_else(|errors| {
+                panic!("{} (vec={vec_reduce}): {errors:?}", path.display())
+            });
+            let dump1 = ir::dump(&first);
+            assert!(!dump1.is_empty());
+            let mut second = build();
+            let notes2 = ir::loops::run(
+                &mut second,
+                target::active(),
+                ir::loops::Options { vec_reduce },
+            );
+            let key = |n: &sandyc::vectorize::OptimizationNote| {
+                (n.span, n.loop_span, n.status.as_str(), n.reason.as_str())
+            };
+            assert_eq!(
+                notes1.iter().map(key).collect::<Vec<_>>(),
+                notes2.iter().map(key).collect::<Vec<_>>(),
+                "{}: заметки недетерминированы",
+                path.display()
+            );
+            assert_eq!(
+                dump1,
+                ir::dump(&second),
+                "{}: дамп недетерминирован",
+                path.display()
+            );
+        }
+    }
+}
+
+/// На 128-битной цели `vec4d`/`vec8f` не поддержаны: план не применяется,
+/// IR остаётся неизменным (и верифицируемым).
+#[test]
+fn ir_vectorize_respects_target_vector_width() {
+    let prog = parse_program(VECTORIZE_SRC);
+    let mut m = ir::build(&prog).expect("build");
+    let before = ir::dump(&m);
+    let mut narrow = *target::active();
+    narrow.vector_width_bits = 128;
+    let notes = ir::loops::run(&mut m, &narrow, ir::loops::Options { vec_reduce: true });
+    assert!(
+        notes.iter().all(|n| n.status.as_str() != "applied"),
+        "на 128-битной цели не должно быть applied: {notes:?}"
+    );
+    assert_eq!(before, ir::dump(&m), "IR изменён на неподдержанной цели");
+    ir::verify(&m, &narrow).expect("verify");
 }

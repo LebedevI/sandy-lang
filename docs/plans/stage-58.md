@@ -1,6 +1,6 @@
 # Этап 58. Typed IR и перенос оптимизаций
 
-Статус: **в работе (E58-01, E58-02, E58-03, E58-04 закрыты 25.12.2026; E58-05…E58-07 запланированы)**.
+Статус: **в работе (E58-01…E58-05 закрыты 25.12.2026; E58-06…E58-07 запланированы)**.
 Основание:
 [`docs/architecture/multi-target-design.md`](../architecture/multi-target-design.md)
 (§3, этап 58), `docs/plans/stage-55.md` (`src/target/`), `docs/plans/stage-56.md`
@@ -196,10 +196,17 @@ AST-проход `src/inline.rs` и AST-кодоген не тронуты до 
 
 ### E58-05. `vectorize` → `ir::loops` + `ir::plan` + lowering
 
-Запланирован. Анализ циклов и выбор стратегии (`applied_elementwise`,
-`applied_masked`, `applied_reduction`, 12 причин отказа) переносятся на IR;
-`--opt-report` остаётся побайтово прежним (схема 1), `slgen` L6/sldiff
-L1–L6 зелёные.
+Статус: **закрыт 25.12.2026**. Анализ естественных циклов по CFG IR и
+восстановление тела (`Val`/`StmtIr`) — `src/ir/loops.rs`; проверка правил,
+алиас-анализ по происхождению указателей IR, выбор стратегии по
+`TargetDescription` (`vector_width_bits`) и те же 12 причин отказа —
+`src/ir/plan.rs`; понижение плана обратно в IR-блоки (`vec_enter`/
+`vec_header`/`vec_body`/`vec_exit`/финализация редукции, broadcast-ы и guard
+в preheader, `avx.*` операции) — `lower_plan` в `src/ir/loops.rs`. На `--ir`
+AST-векторизация пропускается, `ir::loops::run` идёт после `ir::inline` и
+повторного `verify`; `--opt-report` строит заметки через
+`ir::loops::analyze` и остаётся побайтово прежним (схема 1), `slgen`
+L6/sldiff L1–L6 зелёные.
 
 ### E58-06. Текстовые пепхолы
 
@@ -454,3 +461,65 @@ golden, `bench/vs_c` в допуске, `--dump-spec`/JSON-схемы без и�
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`.
+
+
+### E58-05 (25.12.2026)
+
+* **Код**: `src/ir/loops.rs` (1853 строки, `pub mod loops`): естественные
+  циклы по доминантам CFG, восстановление `Val`/`StmtIr` из блоков builder'а,
+  порядок обхода/`span`/причины 1:1 с AST-проходом; `pub fn analyze` (заметки
+  без изменения модуля), `pub fn run` (анализ + понижение планов) и
+  `lower_plan` — preheader получает all-ones/нулевые векторные аккумуляторы/
+  broadcast-ы и guard `i64.ge N (i64::MIN+step)`, создаются блоки
+  `vec_enter` (`vid = i`), `vec_header` (`i64.le vid (N-step)`),
+  `vec_body` (векторные операции + `vid += step`), `vec_exit` (`i = vid`) и
+  финализация редукции, исходный цикл остаётся скалярным хвостом.
+  `src/ir/plan.rs` (1691 строка, `pub mod plan`): `Elem`/`elem_for_scalar` по
+  ширине вектора цели, `Strategy` (`avx_256`/`masked`/`reduction`), `Plan`/
+  `PlanOutcome`, порт валидации (`affine`, `validate_value`, `validate_mask`,
+  сканы `first_mem_op`/`has_conditional_*`/`find_acc_sets`/`detect_int_*`),
+  алиас-анализ `pointer_origins`/`independent_access` по IR и правила
+  `parse_ops`; те же 12 `OptimizationReason` и точные `span` (включая
+  `stmt_span`/`arg_spans` инструкций). `src/ir/inst.rs` — поля
+  `Inst::stmt_span`/`arg_spans` (builder помечает корень оператора и позиции
+  аргументов, `inline`/`opt` сохраняют; на кодоген/дамп не влияют).
+  `src/main.rs`: на `--ir` AST-векторизация пропускается, после
+  `ir::inline` и `verify` вызывается `ir::loops::run` и повторный
+  `verify_ir_checked`; `src/optreport.rs` строит заметки через
+  `ir::loops::analyze` на IR после AST-инлайна. AST-`src/vectorize.rs` и
+  путь по умолчанию не тронуты до E58-07.
+* **Инварианты**: `.asm` пути по умолчанию 29/29 байт-в-байт с `HEAD`
+  (`0cc6fde1…`), `--dump-spec` 37 389 Б `89ee73d8…`, `-h`/диагностики без
+  изменений; `--opt-report` побайтово совпал со старым на всех 29 исходниках ×
+  5 наборов флагов (`[]`, `--no-inline`, `--vec-reduce`, `--no-vec`,
+  `--no-inline --vec-reduce`); `--ir` `.asm` детерминирован, сводный sha256
+  29 файлов — `56e36acb672ba1eb2ad2f1eee5c7377f04c53c22ab58f19bd4133b37f9612929`
+  (`02_while_sum` `a9adbb2d…` и `03_vec8f` `4dfc3b28…` без изменений);
+  `verify` до/после `ir::inline`/`ir::loops` — 29/29.
+* **Эквивалентность**: представители трёх стратегий — `[]`, `--vec-reduce`,
+  `--no-vec`, `--bounds-check` (`stdout`/код возврата); bench `b4_axpy_f64`,
+  `b5_scale_f32`, `b6_dot_f64` (`--vec-reduce`), `b7_mask_f32` — тот же
+  вывод/код; `sldiff` L1–L6 через обёртку `sandyc --ir` (`--count 4 --seed
+  9000`) — 24/24 ok.
+* **Замер** (`perf stat -e instructions:u`, `taskset -c 0`, `--ir` E58-04 →
+  E58-05): `b1_int` 3 600 062 161 → 3 600 059 043, `b2_dot` 1 122 561 155 →
+  1 122 562 978, `b3_collatz` 4 371 345 744 → 4 371 345 554, `b4_axpy_f64`
+  1 918 506 520 → 1 918 500 672, `b5_scale_f32` 1 576 319 147 → 1 576 313 053,
+  `b6_dot_f64` 1 499 447 455 → 1 499 432 940, `b7_mask_f32` 2 166 155 249 →
+  2 166 149 496 — вклад переноса в производительность нейтрален (≤0.001 %).
+* **Тесты**: `tests/e2e_stage58.rs` — 21 тест (+4: совпадение заметок
+  `ir::loops::analyze` с AST-векторизатором на 29 исходниках × inline ×
+  `vec_reduce`; `--ir`-векторизация трёх стратегий, `avx.*` в IR/`.asm` и
+  эквивалентность поведения на 4 наборах флагов; 29 исходников через
+  `ir::inline` + `ir::loops::run` с `verify` и детерминизмом; отказ на
+  128-битной цели); unit-тесты `src/ir/loops.rs` (3) и `src/ir/plan.rs` (2);
+  всего **497 тестов, 68 suites** (455 интеграционных + 42 unit, 62 файла),
+  `status.py --write` (`tests: 497`, `test_files: 62`, `src_files: 46`,
+  `src_loc: 31841`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 497 passed / 0 failed / 68 suites;
+  `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`.
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
+  `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`, `docs/ci.md`.

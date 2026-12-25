@@ -23,7 +23,9 @@ pub mod builder;
 pub mod dump;
 pub mod inline;
 pub mod inst;
+pub mod loops;
 pub mod opt;
+pub mod plan;
 pub mod types;
 pub mod verify;
 

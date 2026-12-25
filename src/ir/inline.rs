@@ -272,6 +272,8 @@ impl Inliner {
                     value,
                 },
                 span,
+                stmt_span: None,
+                arg_spans: Vec::new(),
             });
         }
         f.blocks[bid].term = Term::Jump {
@@ -315,6 +317,8 @@ impl Inliner {
                                 value,
                             },
                             span: *span,
+                            stmt_span: None,
+                            arg_spans: Vec::new(),
                         });
                     }
                     Term::Jump {
@@ -402,6 +406,8 @@ fn remap_inst(inst: &Inst, map: &[SlotId]) -> Inst {
     Inst {
         kind,
         span: inst.span,
+        stmt_span: inst.stmt_span,
+        arg_spans: inst.arg_spans.clone(),
     }
 }
 

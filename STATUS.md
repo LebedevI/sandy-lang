@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 488 (integration: 451, unit: 37)
+- tests: 497 (integration: 455, unit: 42)
 - test_files: 62
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 44
-- src_loc: 28203
+- src_files: 46
+- src_loc: 31841
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -38,7 +38,8 @@
   приведений; полная спецификация — [`SPEC.md`](SPEC.md).
 * Компилятор на чистом Rust без внешних crate: `.sl` → AST → sema → `inline` →
   `vectorize` → NASM `.asm` → `nasm` + `ld` → статический ELF64 без libc,
-  детерминированная сборка (`.asm` и ELF побайтово повторяются).
+  детерминированная сборка (`.asm` и ELF побайтово повторяются); на `--ir`
+  путь `AST → IR → ir::inline → ir::loops → lowering` (E58-02…E58-05).
 * Кодогенератор под Intel Xeon E3-1270 (Sandy Bridge, AVX 1.0): регистровый
   аллокатор (9 целочисленных / 16 векторных), промоция и пиннинг локальных,
   `cmov` для простых ромбов, `inline fn` и автоинлайнинг (`--no-inline`).
@@ -152,6 +153,18 @@
   блок продолжения); на `--ir` AST-инлайн пропускается, IR-инлайн идёт после
   `check_ir` с повторным `verify`; путь по умолчанию байт-в-байт не изменился,
   `--ir` эквивалентен по поведению (29/29, `sldiff` L1–L6).
+* IR-векторизация (E58-05): `src/ir/loops.rs` (естественные циклы по CFG,
+  восстановление тела `Val`/`StmtIr`, `analyze`/`run`, `lower_plan`) +
+  `src/ir/plan.rs` (`Elem` по ширине вектора цели, стратегии
+  `avx_256`/`masked`/`reduction`, 12 причин отказа и точные `span`,
+  алиас-анализ по IR); lowering плана добавляет preheader (broadcast-ы,
+  нулевые аккумуляторы, guard) и блоки `vec_enter`/`vec_header`/`vec_body`/
+  `vec_exit`/финализация редукции, исходный цикл остаётся скалярным хвостом.
+  На `--ir` AST-векторизация пропускается (`ir::loops::run` после
+  `ir::inline`), `--opt-report` строит заметки через `ir::loops::analyze` и
+  остаётся побайтово прежним; путь по умолчанию байт-в-байт не изменился
+  (`.asm` 29/29 = `0cc6fde1…`), `--ir` эквивалентен по поведению (29/29
+  verify, `sldiff` L1–L6 24/24).
 * Объяснимость автовекторизации: заметки `optimizations` с точным `span`
   операции, `loop_span` цикла, категориями `applied`/`unsafe`/`unsupported`/
   `not_implemented` и стабильными причинами отказа.
@@ -290,10 +303,10 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
 
 ## Ближайшие приоритеты
 
-1. Этап 58 (E58-05…E58-07) по [`docs/plans/stage-58.md`](docs/plans/stage-58.md):
-   E58-01/E58-02/E58-03/E58-04 закрыты; следующий — E58-05 (`vectorize` →
-   `ir::loops` + `ir::plan` + lowering), затем пепхолы и переключение дефолта
-   с удалением старого AST-пути.
+1. Этап 58 (E58-06…E58-07) по [`docs/plans/stage-58.md`](docs/plans/stage-58.md):
+   E58-01…E58-05 закрыты (векторизация перенесена в `src/ir/loops.rs` +
+   `src/ir/plan.rs`); следующий — E58-06 (текстовые пепхолы), затем E58-07
+   (переключение дефолта на IR и удаление старого AST-пути).
 2. Этапы 51–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
    (реестр пробелов `A46-01…A46-12` — в
    [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): следующий — этап 51
