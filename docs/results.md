@@ -1737,7 +1737,7 @@
 * **Проверки**: `cargo fmt --check`, `cargo build --release`,
   `env -u DISPLAY cargo test` — 488 passed / 0 failed / 68 suites;
   `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
-  `CI OK`; GitHub Actions — **success** (run уточняется в docs-коммите).
+  `CI OK`; GitHub Actions — **success** (run 51813154219, `f824cc0`).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`.
