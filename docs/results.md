@@ -1889,3 +1889,33 @@ GitHub Actions: run 51824491525 — success (`cf31dad`).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1/§13,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`.
+
+## Этап 59, подэтап E59-01 (59а) — разделение SPEC.md на три контракта — 25.12.2026
+
+GitHub Actions: run дополняется после push; локально `CI OK`.
+
+* **Документы**: `SPEC.md` (языковой контракт: лексика, типы, грамматика,
+  формы, операции, семантика, память, диагностика, CLI, примеры, модель;
+  §1–§13 с прежней нумерацией) + `docs/spec/target-sandybridge.md` (ISA
+  Sandy Bridge, запреты SIGILL `AVX2`/`FMA`/`BMI1`/`BMI2`/`AVX-512`/`VAES`,
+  лимиты, стоимость инструкций) + `docs/spec/platform-linux-x86_64.md`
+  (ОС/инструменты, System V AMD64 ABI, системные вызовы, кодогенерация/ABI,
+  `--bounds-check`, ELF и рантайм). Перенесены полные тексты §1/1.1, §6.9,
+  §7.1–7.2 и §8 (без §8.1); в `SPEC.md` на их местах — заголовки-указатели с
+  прежними номерами и ссылками на контракты (`SPEC.md` 183 666 → 154 558 Б,
+  target 84 строки, platform 351 строка). Код компилятора и артефакты
+  `.asm`/ELF/`--dump-spec` не менялись.
+* **Тесты**: `tests/e2e_stage47.rs` сверяет лимиты/запреты с суммой трёх
+  контрактов; `tests/e2e_stage59.rs` (8 тестов) проверяет три файла и
+  перекрёстные ссылки, сохранение §1–§13 и заголовков-указателей, полноту
+  target/platform-контрактов, отсутствие дублированных нормативных текстов,
+  разрешение относительных markdown-ссылок и запись E59-01 в планах/статусе/
+  README/CI. Всего **506 тестов, 69 suites** (464 интеграционных + 42 unit,
+  63 файла тестов); `status.py --write` (`src_files: 44`, `src_loc: 29041`).
+* **Проверки**: `cargo fmt --check`, `env -u DISPLAY cargo test` — 506 passed
+  / 0 failed / 69 suites; `python3 scripts/status.py --check` — OK;
+  `env -u DISPLAY ./scripts/ci.sh` — `CI OK` (44/44 сборки, ELF/ISA 0,
+  `sldiff` L1–L6 24/24, verify и opt-report схемы 1).
+* **Документы-спутники**: `README.md`, `STATUS.md`, `docs/README.md`,
+  `docs/plans/README.md`, `docs/plans/stage-59.md`,
+  `docs/architecture/multi-target-design.md`, `docs/ci.md`.

@@ -1,12 +1,15 @@
 # SandyLang v4: план перехода к многоплатформенной архитектуре
 
-Статус: **принят; этапы 55–58 выполнены 25.12.2026** (`src/target/`,
+Статус: **принят; этапы 55–58 выполнены 25.12.2026, этап 59а (E59-01)
+закрыт 25.12.2026** (`src/target/`,
 `TargetDescription`; `src/backend/x86_64/`, трейт `Backend`;
 `src/platform/linux_x86_64.rs`; `--llm --opt-report` и `scripts/opt-loop.sh`;
 план этапа 58 — `docs/plans/stage-58.md`: E58-01…E58-07 закрыты, IR-путь —
 единственный и по умолчанию: `src/ir/` (`build`/`verify`/`opt`/`inline`/
 `loops`/`plan`), понижение IR → x86_64 `lower.rs`; AST-кодоген,
-AST-оптимизации и флаг `--ir` удалены); см.
+AST-оптимизации и флаг `--ir` удалены; 59а — `SPEC.md` разделён на
+языковой, target- и platform-контракты, план — `docs/plans/stage-59.md`);
+59б (`vec.*`) запланирован; см.
 `docs/plans/stage-55.md`, `docs/plans/stage-56.md`,
 `docs/plans/stage-57.md`, `docs/plans/stage-58.md` и `docs/results.md`.
 Дата: 24.12.2026.
@@ -197,6 +200,14 @@ target нужен.
   (~3000–4000 строк переноса), риск высокий, срок — недели, не дни.
 
 ### Этап 59. Разделение документации и универсальные `vec.*` операции
+
+**59а (E59-01) закрыт 25.12.2026:** `SPEC.md` разделён на языковой контракт,
+[`docs/spec/target-sandybridge.md`](../spec/target-sandybridge.md) (ISA,
+лимиты, запреты, стоимость инструкций) и
+[`docs/spec/platform-linux-x86_64.md`](../spec/platform-linux-x86_64.md)
+(ABI, syscall, ELF, рантайм); нумерация разделов и ссылки `SPEC.md §N`
+сохранены заголовками-указателями; 59б (`vec.*`) запланирован, см.
+[`docs/plans/stage-59.md`](../plans/stage-59.md).
 
 5а (документы, можно раньше 58): `SPEC.md` делится на три контракта без
 потери адресации — `SPEC.md` (язык: типы, грамматика, формы, семантика,

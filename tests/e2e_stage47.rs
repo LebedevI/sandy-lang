@@ -931,6 +931,10 @@ fn dump_spec_v3_consistent_with_spec_md() {
     let dir = workdir("specmd");
     let (json, _) = dump_spec(&dir);
     let spec = read("SPEC.md");
+    // Контракт цели и платформы вынесен в docs/spec/* (этап 59а, E59-01).
+    let target = read("docs/spec/target-sandybridge.md");
+    let platform = read("docs/spec/platform-linux-x86_64.md");
+    let contracts = format!("{spec}\n{target}\n{platform}");
 
     // Типы, коды диагностик, причины, категории и конверсии описаны в SPEC.md.
     for ty in json.get("types").array() {
@@ -965,12 +969,12 @@ fn dump_spec_v3_consistent_with_spec_md() {
         );
     }
 
-    // Лимиты и запрещённые наборы совпадают с текстом SPEC.md.
+    // Лимиты и запрещённые наборы совпадают с текстом контрактов (SPEC + target + platform).
     let abi = json.get("limits").get("abi");
     assert_eq!(abi.get("max_integer_params").number(), 6);
     assert_eq!(abi.get("max_vector_float_params").number(), 8);
-    assert!(spec.contains("не больше 6 целочисленных"));
-    assert!(spec.contains("не больше 8 векторных/плавающих"));
+    assert!(contracts.contains("не больше 6 целочисленных"));
+    assert!(contracts.contains("не больше 8 векторных/плавающих"));
     assert_eq!(
         json.get("limits")
             .get("compiler")
@@ -978,7 +982,7 @@ fn dump_spec_v3_consistent_with_spec_md() {
             .number(),
         256
     );
-    assert!(spec.contains("ограничена 256"));
+    assert!(contracts.contains("ограничена 256"));
     assert_eq!(
         json.get("memory")
             .get("bounds_check")
@@ -986,12 +990,12 @@ fn dump_spec_v3_consistent_with_spec_md() {
             .number(),
         64
     );
-    assert!(spec.contains("64 живых"));
+    assert!(contracts.contains("64 живых"));
     let forbidden = json.get("target").get("forbidden").strings();
     for feature in forbidden {
         assert!(
-            spec.contains(feature),
-            "SPEC.md не упоминает запрещённый набор {feature}"
+            contracts.contains(feature),
+            "контракты не упоминают запрещённый набор {feature}"
         );
     }
     // SPEC.md ссылается на схему 3 манифеста и разрешает --llm --dump-spec.

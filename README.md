@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **498 тестами**: 456 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 42 — unit-теста.
+закреплена **506 тестами**: 464 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 42 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -83,8 +83,8 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/slgen.rs` | 1 404 | генератор типизированных случайных программ (L1–L6) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–50, 54–58, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**456** интеграционных + 42 unit-тестов) |
-| `SPEC.md` | — | спецификация языка и JSON-контрактов — документация для LLM |
+| `tests/` | — | e2e по этапам 2–50, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**464** интеграционных + 42 unit-тестов) |
+| `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
 семантический анализ → **выход для `--check`** → построение и проверка
@@ -597,6 +597,17 @@ lowering. `src/ir/loops.rs` находит естественные циклы �
 такты 0.971–1.003×), `sldiff` L1–L6 24/24, CI OK; 498 тестов (456
 интеграционных + 42 unit), 68 suites, `src` — 44 файла.
 
+Этап 59а, E59-01 (закрыт 25.12.2026): `SPEC.md` разделён на три контракта —
+язык (`SPEC.md`), цель ([`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md))
+и платформа ([`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md));
+перенесены §1/1.1 (ISA, запреты, лимиты, стоимость), §6.9 (syscall), §7.1–7.2
+(`--bounds-check`) и §8 (ABI/кодогенерация, без §8.1); в `SPEC.md` остались
+заголовки-указатели с прежними номерами, поэтому ссылки `SPEC.md §N` не
+изменились. Код компилятора, `.asm` и `--dump-spec` не тронуты;
+`tests/e2e_stage47.rs` сверяет лимиты и запреты с суммой контрактов, добавлены
+8 тестов `tests/e2e_stage59.rs`; 506 тестов (464 интеграционных + 42 unit),
+69 suites, CI OK.
+
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
 "optimization_report"` (`src/optreport.rs`): `target` из профиля, `options`
@@ -674,7 +685,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 498 теста: 456 интеграционных (ELF, differential, модель L1–L5, стенд) + 42 unit
+cargo test    # 506 теста: 464 интеграционных (ELF, differential, модель L1–L5, стенд) + 42 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -696,7 +707,7 @@ sandyc --dump-capabilities            # машинный ответ возмож
 sandyc prog.sl --diagnostics=json
 ```
 
-CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--diagnostics=text|json] [--llm] [--bounds-check] [--no-inline] [--no-vec] [--vec-reduce] [--ir] [--strip]`; `sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR] [лимиты]`; `sandyc <файл.sl> --llm --opt-report`; `sandyc --llm --context [<файл.sl>] [--token-budget N]`; `sandyc [--llm] --dump-capabilities`; `sandyc --dump-spec`. Контур замера для LLM-цикла — `scripts/opt-loop.sh` (`docs/optimization-loop.md`).
+CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--diagnostics=text|json] [--llm] [--bounds-check] [--no-inline] [--no-vec] [--vec-reduce] [--strip]`; `sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR] [лимиты]`; `sandyc <файл.sl> --llm --opt-report`; `sandyc --llm --context [<файл.sl>] [--token-budget N]`; `sandyc [--llm] --dump-capabilities`; `sandyc --dump-spec`. Контур замера для LLM-цикла — `scripts/opt-loop.sh` (`docs/optimization-loop.md`).
 
 | Опция | Значение |
 |---|---|
@@ -847,12 +858,16 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 
 ## 4. Документация для LLM
 
-[`SPEC.md`](SPEC.md) — исчерпывающая спецификация: грамматика, типы, все
-операции с сигнатурами и точными x86-инструкциями, модель памяти и
-выравнивания (§7.1–7.2 — модель `--bounds-check` и её гарантии), ABI, ограничения Sandy Bridge,
-чек-лист генератора кода и правила, которым обязан следовать код на SandyLang.
-По ней любая языковая модель пишет валидный и быстрый код без доступа к
-исходникам компилятора. Машинные ответы для LLM: `--dump-spec` (схема 3,
+Спецификация разделена на три контракта (этап 59а, E59-01):
+[`SPEC.md`](SPEC.md) — язык: грамматика, типы, операции с сигнатурами,
+семантика, модель памяти, диагностика, CLI, примеры и чек-лист;
+[`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md) — цель
+сборки: ISA, лимиты, запреты (SIGILL) и стоимость инструкций;
+[`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md) —
+платформа: System V AMD64 ABI, syscall, ELF, рантайм и `--bounds-check`.
+Нумерация разделов `SPEC.md` и ссылки `SPEC.md §N` сохранены. По ним любая
+языковая модель пишет валидный и быстрый код без доступа к исходникам
+компилятора. Машинные ответы для LLM: `--dump-spec` (схема 3,
 §10.1), `--context` (схема 1, §10.2), `--dump-capabilities` (схема 1, §10.3),
 `--llm --verify` (схема 1, §10.4), JSON-отчёт сборки (схема 3, §9.1).
 
@@ -872,7 +887,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 498 тестами, включая 456 проверок
+зависимостей, с детерминированной сборкой, обязательным CI и 506 тестами, включая 464 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия
