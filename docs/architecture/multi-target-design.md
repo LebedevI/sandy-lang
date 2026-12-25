@@ -6,7 +6,8 @@
 `scripts/opt-loop.sh`; план этапа 58 — `docs/plans/stage-58.md`, E58-01…E58-05
 закрыты: `src/ir/`, понижение IR → x86_64 `lower.rs` с флагом `--ir`, IR-проходы
 `src/ir/opt.rs`, IR-инлайн `src/ir/inline.rs`, IR-векторизация
-`src/ir/loops.rs` + `src/ir/plan.rs` с lowering); см.
+`src/ir/loops.rs` + `src/ir/plan.rs` с lowering; текстовые пепхолы оставлены
+помеченным AST-only этапом до E58-07 по замеру); см.
 `docs/plans/stage-55.md`, `docs/plans/stage-56.md`,
 `docs/plans/stage-57.md`, `docs/plans/stage-58.md` и `docs/results.md`.
 Дата: 24.12.2026.
@@ -182,7 +183,9 @@ target нужен.
      `lowering` (выбор `avx.*` для Sandy Bridge);
   4) текстовые пепхолы (`line_rw`, `deferred_insert_offset`) — либо
      переписать на уровне IR-инструкций, либо оставить в `peephole.rs` с
-     явной пометкой «текстовый этап, удалить после IR».
+     явной пометкой «текстовый этап, удалить после IR». Решено в E58-06:
+     оставлены явно помеченным AST-only текстовым этапом (замер и пробный
+     IR-проход — `docs/results.md`, E58-06; удалить/заменить при E58-07).
 * Двойной путь: `--ir` (новый) рядом со старым, по умолчанию — старый.
   Переключение дефолта только после: побайтовое совпадение `.asm` на golden-
   наборе (или явно обоснованные отличия, каждое — с замером), `sldiff` L1–L6

@@ -23,7 +23,10 @@ AST→IR, верификатор (типы, определённость, дос
 (явные `inline fn` и автоинлайнинг на IR, `--ir` проходит его вместо
 AST-инлайна; 488 тестов, 68 suites); E58-05 (закрыт 25.12.2026) — векторизация
 на IR (`src/ir/loops.rs` + `src/ir/plan.rs` + lowering, `--opt-report` побайтово
-прежний; 497 тестов, 68 suites); E58-06…E58-07 запланированы. До этого:
+прежний; 497 тестов, 68 suites); E58-06 (закрыт 25.12.2026) — текстовые
+пепхолы оставлены явно помеченным AST-only текстовым этапом (замер: `b1_int`
+400 834 919 → 493 983 661 тактов, IR-прототип выигрыша не дал; 498 тестов,
+68 suites); E58-07 запланирован. До этого:
 Этап **57 «Optimization Report и измерительный контур для LLM» завершён
 24.12.2026** (план — [`stage-57.md`](stage-57.md): `sandyc <файл.sl> --llm
 --opt-report` — схема 1 `kind: "optimization_report"` (`src/optreport.rs`,
@@ -165,7 +168,7 @@ benchmark-инфраструктура» завершён 21.12.2026.
 | [55](stage-55.md) | Target Description: единый источник истины о цели сборки | Завершён 24.12.2026; `src/target/`, 436 тестов, 65 suites, `--dump-spec` и `.asm` побайтово |
 | [56](stage-56.md) | Backend trait, `backend/x86_64` и платформенный слой | Завершён 24.12.2026; `src/backend/`, `src/platform/`, 444 теста, 66 suites, `.asm`/`--dump-spec` побайтово |
 | [57](stage-57.md) | Optimization Report и измерительный контур для LLM | Завершён 24.12.2026; `--llm --opt-report` (схема 1), `scripts/opt-loop.sh`, `docs/optimization-loop.md`, 454 теста, 67 suites |
-| [58](stage-58.md) | Typed IR и перенос оптимизаций | В работе (E58-01…E58-05 закрыты 25.12.2026): `src/ir/` — AST→IR, верификатор, `check_ir`; понижение IR→x86_64 (`lower.rs`) и флаг `--ir`; IR-проходы `src/ir/opt.rs`; IR-инлайн `src/ir/inline.rs`; IR-векторизация `src/ir/loops.rs` + `src/ir/plan.rs` (12 причин/точные `span`, `--opt-report` побайтово прежний); 497 тестов, 68 suites; E58-06…E58-07 запланированы |
+| [58](stage-58.md) | Typed IR и перенос оптимизаций | В работе (E58-01…E58-06 закрыты 25.12.2026): `src/ir/` — AST→IR, верификатор, `check_ir`; понижение IR→x86_64 (`lower.rs`) и флаг `--ir`; IR-проходы `src/ir/opt.rs`; IR-инлайн `src/ir/inline.rs`; IR-векторизация `src/ir/loops.rs` + `src/ir/plan.rs`; `peephole.rs` оставлен помеченным AST-only текстовым этапом; 498 тестов, 68 suites; E58-07 запланирован |
 
 Новые этапы добавляются по шаблону имени `stage-N.md` и регистрируются в этой
 таблице. Фактические результаты записываются в [`docs/results.md`](../results.md).

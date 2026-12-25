@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **497 тестами**: 455 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 42 — unit-теста.
+закреплена **498 тестами**: 456 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 42 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -65,12 +65,12 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/ir/` | 7 855 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями |
 | `src/backend/mod.rs` | 58 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`, `emit_ir`), `Artifact`, `EmitOptions`, `active()` |
 | `src/backend/x86_64/mod.rs` | 53 | backend `x86_64` (этап 56): `X86_64Backend`/`X86_64`, делегация в `codegen::generate_with` и (путь `--ir`) в `codegen::lower::generate_ir` |
-| `src/backend/x86_64/codegen.rs` | 4 928 | кодогенератор, перенесённый из `src/codegen.rs` 1:1 (этап 56): аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия; `reason`-теги ошибок кодогенерации |
-| `src/backend/x86_64/lower.rs` | 469 | понижение IR → NASM (этап 58, E58-02/E58-03): слоты IR в кадре `[rbp-N]`, блоки/терминаторы `__ir_bb_*`, переиспользование эмиссии операций и рантайма AST-кодогена, прогон `ir::opt` перед понижением (`Select` → `test`+`cmovnz`, `MulAddConst` → `lea`); путь `--ir` |
+| `src/backend/x86_64/codegen.rs` | 4 941 | кодогенератор, перенесённый из `src/codegen.rs` 1:1 (этап 56): аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия; `reason`-теги ошибок кодогенерации |
+| `src/backend/x86_64/lower.rs` | 473 | понижение IR → NASM (этап 58, E58-02/E58-03): слоты IR в кадре `[rbp-N]`, блоки/терминаторы `__ir_bb_*`, переиспользование эмиссии операций и рантайма AST-кодогена, прогон `ir::opt` перед понижением (`Select` → `test`+`cmovnz`, `MulAddConst` → `lea`); путь `--ir` |
 | `src/backend/x86_64/abi.rs` | 11 | таблицы System V AMD64: `ARG_REGS`, `XMM_REGS` |
 | `src/backend/x86_64/registers.rs` | 83 | классификация векторных операций: `vec_mnemonic`, `is_vec_bin_op`, `vec_commutative` |
 | `src/backend/x86_64/runtime.rs` | 682 | asm-шаблоны рантайм-хелперов (`RT_CHECK_BOUNDS_HEAD`, `RT_PRINT_*`, `RT_MMAP_TABLE`, `MMAP_CAP`) |
-| `src/backend/x86_64/peephole.rs` | 125 | текстовые проходы по готовому `.asm`: `line_rw`, `deferred_insert_offset`, `stmt_blocks_deferred` |
+| `src/backend/x86_64/peephole.rs` | 159 | явно помеченный текстовый этап только AST-кодогена (E58-06: оставлен по замеру, удалить/заменить при E58-07): `line_rw`, `deferred_insert_offset`, `stmt_blocks_deferred` |
 | `src/platform/mod.rs` | 9 | платформенный слой (этап 56): ОС/ABI-зависимые части отдельно от backend |
 | `src/platform/linux_x86_64.rs` | 118 | тулчейн linux/x86-64: `find_assembler`/`find_linker` (`SANDY_NASM`/`SANDY_LD`), `assemble` (`nasm -f elf64`), `link` (`ld`, `--strip`), `ToolRun` |
 | `src/codegen.rs` | 10 | совместимый реэкспорт `backend::x86_64::codegen` (этап 56) |
@@ -86,7 +86,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/slgen.rs` | 1 404 | генератор типизированных случайных программ (L1–L6) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–50, 54–58, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**455** интеграционных + 42 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–50, 54–58, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**456** интеграционных + 42 unit-тестов) |
 | `SPEC.md` | — | спецификация языка и JSON-контрактов — документация для LLM |
 
 Пайплайн: `.sl` → лексер → парсер (AST) → семантический анализ → **выход для
@@ -574,6 +574,19 @@ lowering. `src/ir/loops.rs` находит естественные циклы �
 `.asm` `--ir` — `56e36acb…`. `tests/e2e_stage58.rs` (21 тест) + 42 unit-теста;
 всего 497 тестов (455 интеграционных + 42 unit), 68 suites, `src` — 46 файлов.
 
+Этап 58, E58-06 (закрыт 25.12.2026): текстовые пепхолы оставлены явно
+помеченным временным этапом только AST-кодогена. `peephole.rs`
+(`line_rw`/`deferred_insert_offset`/`stmt_blocks_deferred`) обслуживает
+единственную оптимизацию `try_deferred_increment`, опирается на промотированные
+регистры и имена NASM; на `--ir` не используется, удалить/заменить при E58-07.
+Замер отключения на пути по умолчанию: `b1_int` такты 400 834 919 → 493 983 661
+(+23 %), остальные бенчмарки в шуме; пробный IR-проход перестановки инкремента
+на стековом `--ir`-lowering выигрыша не дал (`b1_int` 1 632 735 267 →
+1 711 804 685 тактов). Пометки добавлены в `peephole.rs`/`codegen.rs`/`mod.rs`/
+`lower.rs`, поведение и `.asm` не изменились; `tests/e2e_stage58.rs` (22 теста)
++ 42 unit-теста; всего 498 тестов (456 интеграционных + 42 unit), 68 suites,
+`src` — 46 файлов.
+
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
 "optimization_report"` (`src/optreport.rs`): `target` из профиля, `options`
@@ -651,7 +664,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 497 теста: 455 интеграционных (ELF, differential, модель L1–L5, стенд) + 42 unit
+cargo test    # 498 теста: 456 интеграционных (ELF, differential, модель L1–L5, стенд) + 42 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -849,7 +862,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 497 тестами, включая 455 проверок
+зависимостей, с детерминированной сборкой, обязательным CI и 498 тестами, включая 456 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

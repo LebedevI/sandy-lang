@@ -1343,3 +1343,93 @@ fn ir_vectorize_respects_target_vector_width() {
     assert_eq!(before, ir::dump(&m), "IR изменён на неподдержанной цели");
     ir::verify(&m, &narrow).expect("verify");
 }
+
+// ---------- E58-06: текстовые пепхолы — явная пометка AST-only ----------
+
+/// Решение E58-06 зафиксировано в коде/документации: `peephole.rs` —
+/// явно помеченный временный текстовый этап только AST-кодогена; `--ir`-путь
+/// (`lower.rs` и `src/ir/`) от `peephole`/`deferred_insert_offset` не зависит;
+/// замер отключения и пробного IR-прохода записан в план и результаты.
+#[test]
+fn peephole_is_marked_ast_only_text_stage() {
+    let peephole = read("src/backend/x86_64/peephole.rs");
+    for needle in ["E58-06", "текстовый этап", "AST-кодоген", "E58-07", "--ir"]
+    {
+        assert!(
+            peephole.contains(needle),
+            "в peephole.rs нет пометки `{needle}`"
+        );
+    }
+    let codegen = read("src/backend/x86_64/codegen.rs");
+    for needle in ["E58-06", "E58-07", "text-only", "try_deferred_increment"] {
+        let needle = if needle == "text-only" {
+            "текстовый этап только AST-кодогена"
+        } else {
+            needle
+        };
+        assert!(
+            codegen.contains(needle),
+            "в codegen.rs нет пометки `{needle}`"
+        );
+    }
+    // AST-путь по умолчанию по-прежнему использует текстовый этап.
+    assert!(
+        codegen.contains("use super::peephole::{deferred_insert_offset, stmt_blocks_deferred};")
+    );
+    assert!(codegen.contains("try_deferred_increment(body)?"));
+
+    // `--ir` lowering не ссылается на текстовый пепхол (комментарии не в счёт).
+    let lower = read("src/backend/x86_64/lower.rs");
+    let lower_code = strip_code(&lower);
+    for banned in [
+        "peephole",
+        "deferred_insert_offset",
+        "stmt_blocks_deferred",
+        "try_deferred_increment",
+    ] {
+        assert!(
+            !lower_code.contains(banned),
+            "lower.rs ссылается на `{banned}`"
+        );
+    }
+    // Архитектурно-нейтральный src/ir/ не зависит от AST-пепхола.
+    let mut files = Vec::new();
+    collect_rs(&repo().join("src/ir"), &mut files);
+    files.sort();
+    for file in &files {
+        let text = fs::read_to_string(file).unwrap();
+        let code = strip_code(&text);
+        for banned in [
+            "peephole",
+            "deferred_insert_offset",
+            "stmt_blocks_deferred",
+            "try_deferred_increment",
+            "line_rw",
+        ] {
+            assert!(
+                !code.contains(banned),
+                "{}: ссылка на `{banned}` в src/ir/",
+                file.display()
+            );
+        }
+    }
+
+    // Документы фиксируют решение и замер.
+    let stage = read("docs/plans/stage-58.md");
+    assert!(stage.contains("### E58-06"));
+    assert!(stage.contains("Статус: **закрыт 25.12.2026**"));
+    for needle in [
+        "400 834 919",
+        "493 983 661",
+        "1 632 735 267",
+        "1 711 804 685",
+        "текстовым этапом",
+    ] {
+        assert!(stage.contains(needle), "в stage-58.md нет `{needle}`");
+    }
+    let results = read("docs/results.md");
+    assert!(results.contains("E58-06"));
+    for needle in ["400 834 919", "493 983 661"] {
+        assert!(results.contains(needle), "в results.md нет `{needle}`");
+    }
+}

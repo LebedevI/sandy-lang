@@ -1,6 +1,6 @@
 # Этап 58. Typed IR и перенос оптимизаций
 
-Статус: **в работе (E58-01…E58-05 закрыты 25.12.2026; E58-06…E58-07 запланированы)**.
+Статус: **в работе (E58-01…E58-06 закрыты 25.12.2026; E58-07 запланирован)**.
 Основание:
 [`docs/architecture/multi-target-design.md`](../architecture/multi-target-design.md)
 (§3, этап 58), `docs/plans/stage-55.md` (`src/target/`), `docs/plans/stage-56.md`
@@ -210,9 +210,16 @@ L6/sldiff L1–L6 зелёные.
 
 ### E58-06. Текстовые пепхолы
 
-Запланирован. `peephole.rs` (`line_rw`, `deferred_insert_offset`) либо
-переписывается на уровне IR-инструкций, либо остаётся текстовым этапом с
-явной пометкой; решение фиксируется замером.
+Статус: **закрыт 25.12.2026**. Решение по замеру: `peephole.rs` остаётся
+явно помеченным **временным текстовым этапом только AST-кодогена** (путь по
+умолчанию), на `--ir` не используется и удаляется/заменяется при E58-07.
+`line_rw`/`deferred_insert_offset` обслуживают единственную оптимизацию
+`codegen::try_deferred_increment` и опираются на промотированные регистры и
+имена NASM; перенос этого текстового анализа в `src/ir/` нарушил бы
+архитектурную нейтральность IR. Замер отключения: `b1_int` такты
+`400 834 919 → 493 983 661` (+23 %), остальные бенчмарки в шуме; пробный
+IR-проход перестановки инкремента на текущем стековом `--ir`-lowering
+выигрыша не дал (`b1_int` `1 632 735 267 → 1 711 804 685`).
 
 ### E58-07. Переключение пути по умолчанию и удаление старого
 
@@ -520,6 +527,52 @@ golden, `bench/vs_c` в допуске, `--dump-spec`/JSON-схемы без и�
   `env -u DISPLAY cargo test` — 497 passed / 0 failed / 68 suites;
   `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
   `CI OK`; GitHub Actions — **success** (run 51816527270, `d2839e4`).
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
+  `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`, `docs/ci.md`.
+
+### E58-06 (25.12.2026)
+
+* **Код**: изменения только в пометках/документации и тесте-страже (поведение
+  и `.asm` не менялись): `src/backend/x86_64/peephole.rs` — модульный
+  комментарий E58-06 о решении (текстовый этап только AST-кодогена,
+  опирается на промотированные регистры, на `--ir` не используется,
+  удалить/заменить при E58-07) и такие же пометки у `line_rw`/
+  `deferred_insert_offset`/`stmt_blocks_deferred`; `codegen.rs` — пометка у
+  `try_deferred_increment` и в модульном комментарии; `mod.rs` и `lower.rs` —
+  явное указание, что `--ir` от `peephole` не зависит. `line_rw`/
+  `deferred_insert_offset` в `src/ir/` не переносились.
+* **Замер** (`perf stat -e instructions:u,cycles:u`, `taskset -c 0`, min из 3,
+  путь по умолчанию; временное отключение `try_deferred_increment`):
+  `b1_int` инструкции 1 200 018 327 → 1 200 018 354, такты 400 834 919 →
+  493 983 661 (+23 %, +93 млн); `b2_dot` 286 792 473 → 286 792 471 инстр.,
+  410 942 386 → 405 618 143 тактов (`.asm` совпадает, шум); `b3_collatz`
+  799 606 858 → 799 606 858 инстр., 711 931 680 → 711 949 838 тактов
+  (`.asm` совпадает); `b4_axpy_f64` 295 246 607 → 295 246 609 инстр.,
+  388 274 835 → 388 313 726 тактов; `b5_scale_f32` 295 806 855 → 295 806 854,
+  343 507 446 → 343 330 357; `b6_dot_f64` (`--vec-reduce`) 184 548 454 →
+  184 548 453, 329 371 856 → 329 508 717; `b7_mask_f32` 541 587 875 →
+  541 587 875, 393 491 717 → 393 434 058. У b4–b7 `.asm` отличается на 4–6
+  строк (перестановка `add/sub` счётчика), но эффект в шуме. Пробный
+  IR-проход перестановки того же инкремента после последнего чтения слота на
+  `--ir` выигрыша не дал: `b1_int` 3 600 058 675 → 3 600 058 700 инстр.,
+  1 632 735 267 → 1 711 804 685 тактов (остальные в шуме), поэтому в
+  E58-06 не принят.
+* **Инварианты**: `.asm` пути по умолчанию 29/29 байт-в-байт с `HEAD`
+  (`0cc6fde1…`), `--dump-spec` 37 389 Б `89ee73d8…`, `--ir` сводный sha256
+  29 файлов — `56e36acb672ba1eb2ad2f1eee5c7377f04c53c22ab58f19bd4133b37f9612929`
+  (без изменений); `verify` 29/29, `sldiff` L1–L6 24/24.
+* **Тесты**: `tests/e2e_stage58.rs` — 22 теста (+1:
+  `peephole_is_marked_ast_only_text_stage` — пометки E58-06/E58-07, отсутствие
+  ссылок на `peephole`/`deferred_insert_offset`/`try_deferred_increment`/
+  `line_rw` в `lower.rs` и `src/ir/`, фиксация замера в плане и результатах,
+  сохранение AST-пути); unit-тестов без изменений (42); всего **498 тестов,
+  68 suites** (456 интеграционных + 42 unit, 62 файла), `status.py --write`
+  (`tests: 498`, `test_files: 62`, `src_files: 46`, `src_loc: 31896`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 498 passed / 0 failed / 68 suites;
+  `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`.
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`, `docs/ci.md`.

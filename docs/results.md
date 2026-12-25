@@ -1794,3 +1794,45 @@
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`, `docs/ci.md`.
+
+## Этап 58, подэтап E58-06 — текстовые пепхолы: явная пометка AST-only — 25.12.2026
+
+* **Решение и код**: по замеру `src/backend/x86_64/peephole.rs` (`line_rw`,
+  `deferred_insert_offset`, `stmt_blocks_deferred`) оставлен явно помеченным
+  **временным текстовым этапом только AST-кодогена** (путь по умолчанию):
+  функции обслуживают единственную оптимизацию
+  `codegen::try_deferred_increment` и опираются на промотированные регистры и
+  имена NASM; на `--ir` не используются (там слоты в кадре, промоции нет),
+  удалить/заменить при E58-07. Изменения — только комментарии/пометки в
+  `peephole.rs`, `codegen.rs`, `mod.rs`, `lower.rs` и тест-страж; поведение и
+  артефакты не менялись. В `src/ir/` текстовый анализ не переносился.
+* **Замер** (`perf stat -e instructions:u,cycles:u`, `taskset -c 0`, min из 3,
+  временное отключение `try_deferred_increment` на пути по умолчанию):
+  `b1_int` инструкции 1 200 018 327 → 1 200 018 354, такты 400 834 919 →
+  493 983 661 (+23 %, +93 млн); `b2_dot` 286 792 473 → 286 792 471 инстр.,
+  410 942 386 → 405 618 143 тактов (`.asm` совпадает); `b3_collatz`
+  799 606 858 → 799 606 858, 711 931 680 → 711 949 838 (`.asm` совпадает);
+  `b4_axpy_f64` 295 246 607 → 295 246 609, 388 274 835 → 388 313 726;
+  `b5_scale_f32` 295 806 855 → 295 806 854, 343 507 446 → 343 330 357;
+  `b6_dot_f64` (`--vec-reduce`) 184 548 454 → 184 548 453, 329 371 856 →
+  329 508 717; `b7_mask_f32` 541 587 875 → 541 587 875, 393 491 717 →
+  393 434 058. У b4–b7 `.asm` отличается на 4–6 строк, но эффект в шуме.
+  Пробный IR-проход перестановки того же инкремента после последнего чтения
+  слота на текущем стековом `--ir`-lowering выигрыша не дал: `b1_int`
+  3 600 058 675 → 3 600 058 700 инстр., 1 632 735 267 → 1 711 804 685 тактов
+  (остальные в шуме), поэтому не принят.
+* **Инварианты**: `.asm` пути по умолчанию 29/29 байт-в-байт (`0cc6fde1…`),
+  `--dump-spec` 37 389 Б `89ee73d8…`, `--ir` сводный sha256 29 файлов —
+  `56e36acb672ba1eb2ad2f1eee5c7377f04c53c22ab58f19bd4133b37f9612929`
+  (без изменений); `verify` 29/29, `sldiff` L1–L6 24/24.
+* **Тесты**: `tests/e2e_stage58.rs` — 22 теста (+1:
+  `peephole_is_marked_ast_only_text_stage`); всего **498 тестов, 68 suites**
+  (456 интеграционных + 42 unit, 62 файла); `status.py --write` (`tests: 498`,
+  `test_files: 62`, `src_files: 46`, `src_loc: 31896`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 498 passed / 0 failed / 68 suites;
+  `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`.
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
+  `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`, `docs/ci.md`.
