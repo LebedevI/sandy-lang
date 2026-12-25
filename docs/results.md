@@ -1690,9 +1690,9 @@
   62 файла); `status.py --write` (`tests: 482`, `test_files: 62`,
   `src_files: 43`, `src_loc: 27455`).
 * **Проверки**: `cargo fmt --check`, `cargo build --release`,
-  `env -u DISPLAY cargo test` — 482 passed / 0 failed / 68 suites;
-  `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
-  `CI OK`.
+  `env -u DISPLAY cargo test` — 482 passed / 0 failed / 68 suites,
+  `python3 scripts/status.py --check` — OK, `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`; GitHub Actions — **success** (run 51810873795, `c5b164d`).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`.
