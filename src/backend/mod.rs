@@ -13,6 +13,7 @@ pub mod x86_64;
 
 use crate::ast::Program;
 use crate::codegen::CodegenError;
+use crate::ir;
 use crate::target::TargetDescription;
 
 /// Результат кодогенерации backend'а.
@@ -41,6 +42,14 @@ pub trait Backend {
 
     /// Сгенерировать ассемблер; ошибки — структурированные диагностики кодогена.
     fn emit(&self, prog: &Program, opts: &EmitOptions) -> Result<Artifact, Vec<CodegenError>>;
+
+    /// Сгенерировать ассемблер из типизированного IR (этап 58, E58-02):
+    /// путь `--ir`, семантика и контракт те же, что у [`Backend::emit`].
+    fn emit_ir(
+        &self,
+        module: &ir::Module,
+        opts: &EmitOptions,
+    ) -> Result<Artifact, Vec<CodegenError>>;
 }
 
 /// Активный backend сборки — единственная точка выбора.

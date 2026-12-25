@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use sandyc::ast::Ty;
+use sandyc::backend::{self, Backend, EmitOptions};
 use sandyc::ir::{
     self, Block, BlockId, Const, Inst, InstKind, Operand, Rvalue, SlotId, SlotKind, Term,
 };
@@ -643,4 +644,236 @@ fn stage58_e58_01_closed_in_docs() {
     assert!(src_files >= 41, "src_files: {src_files}");
     let spec = read("SPEC.md");
     assert!(spec.contains("src/ir/") || spec.contains("IR"));
+}
+
+// ---------- E58-02: понижение IR → x86_64 и флаг --ir ----------
+
+/// Golden `.asm` пути `--ir` (E58-02): побайтовый baseline понижения.
+const ASM_IR_02_WHILE_SUM_SHA256: &str =
+    "a9adbb2dc9e420ca76f3079cb5c173a2388f1a0696291c7b20d5eb37f8c7d8fb";
+const ASM_IR_03_VEC8F_SHA256: &str =
+    "4dfc3b289caf608da8dbddf5ea1e7770f4cf0f6cfd446f34d29db6391288b2ba";
+
+/// Скомпилировать и запустить программу; вернуть (stdout, stderr, код).
+fn compile_and_run(
+    dir: &Path,
+    stem: &str,
+    src: &str,
+    flags: &[&str],
+) -> (String, String, Option<i32>) {
+    fs::write(dir.join(format!("{stem}.sl")), src).unwrap();
+    let mut args: Vec<String> = vec![format!("{stem}.sl")];
+    args.extend(flags.iter().map(|f| f.to_string()));
+    args.push("-o".to_string());
+    args.push(stem.to_string());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run(&refs, dir);
+    assert!(
+        out.status.success(),
+        "{stem}: сборка не удалась: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let exe = dir.join(stem);
+    let run_out = Command::new(&exe).current_dir(dir).output().expect("ELF");
+    (
+        String::from_utf8_lossy(&run_out.stdout).into_owned(),
+        String::from_utf8_lossy(&run_out.stderr).into_owned(),
+        run_out.status.code(),
+    )
+}
+
+/// `--ir` и путь по умолчанию дают одинаковые stdout/stderr/код возврата на
+/// `examples/` и с флагами `--no-vec`/`--no-inline`/`--vec-reduce`/`--bounds-check`.
+#[test]
+fn ir_lowering_matches_ast_behavior() {
+    let dir = workdir("lower");
+    for (rel, stem) in [
+        ("examples/02_while_sum.sl", "02_while_sum"),
+        ("examples/03_vec8f.sl", "03_vec8f"),
+        ("examples/04_vec4d.sl", "04_vec4d"),
+        ("examples/05_vec4i.sl", "05_vec4i"),
+        ("examples/demo_report.sl", "demo_report"),
+        ("examples/exit42.sl", "exit42"),
+    ] {
+        let src = read(rel);
+        let ast = compile_and_run(&dir, &format!("{stem}_ast"), &src, &[]);
+        let ir = compile_and_run(&dir, &format!("{stem}_ir"), &src, &["--ir"]);
+        assert_eq!(ir.0, ast.0, "{stem}: stdout разошёлся");
+        assert_eq!(ir.1, ast.1, "{stem}: stderr разошёлся");
+        assert_eq!(ir.2, ast.2, "{stem}: код возврата разошёлся");
+    }
+
+    // Варианты флагов: тот же исходник, те же флаги ± `--ir`.
+    let src = read("examples/03_vec8f.sl");
+    for (index, flags) in [
+        vec!["--no-vec"],
+        vec!["--no-inline"],
+        vec!["--vec-reduce"],
+        vec!["--bounds-check"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let ast = compile_and_run(&dir, &format!("var{index}_ast"), &src, flags);
+        let mut ir_flags = flags.clone();
+        ir_flags.push("--ir");
+        let ir = compile_and_run(&dir, &format!("var{index}_ir"), &src, &ir_flags);
+        assert_eq!(ir.0, ast.0, "{flags:?}: stdout");
+        assert_eq!(ir.1, ast.1, "{flags:?}: stderr");
+        assert_eq!(ir.2, ast.2, "{flags:?}: код возврата");
+    }
+}
+
+/// Семантика на программе с рекурсией, циклом, вызовом, f64 и `--bounds-check`.
+#[test]
+fn ir_lowering_preserves_semantics() {
+    const PROGRAM: &str = "(fn fib ((n i64)) i64\n\
+      (if (i64.lt n 2) (ret n) (else (set n (i64.add (call fib (i64.sub n 1)) (call fib (i64.sub n 2))))))\n\
+      (ret n))\n\
+      (fn _start () void\n\
+        (let (i i64) 0)\n\
+        (let (sum i64) 0)\n\
+        (while (i64.lt i 10)\n\
+          (set sum (i64.add sum (call fib i)))\n\
+          (set i (i64.add i 1)))\n\
+        (print.i64 sum)\n\
+        (let (x f64) 1.5)\n\
+        (let (y f64) (f64.mul x 2.0))\n\
+        (print.i64 (f64.to_i64 y))\n\
+        (sys.exit (i64.and sum 255)))\n";
+    let dir = workdir("semantics");
+    for (stem, flags) in [("plain", vec![]), ("bc", vec!["--bounds-check"])] {
+        let ast = compile_and_run(&dir, &format!("{stem}_ast"), PROGRAM, &flags);
+        let mut ir_flags = flags.clone();
+        ir_flags.push("--ir");
+        let ir = compile_and_run(&dir, &format!("{stem}_ir"), PROGRAM, &ir_flags);
+        assert_eq!(ast.0, "88\n3\n", "{stem}: эталонный вывод");
+        assert_eq!(ir.0, ast.0, "{stem}: stdout");
+        assert_eq!(ir.1, "", "{stem}: stderr");
+        assert_eq!(ir.2, Some(88), "{stem}: код возврата");
+    }
+}
+
+/// Golden `.asm` `--ir` и детерминизм: 29 исходников дают один и тот же
+/// сводный sha256 при повторной сборке; `-S`/`-o`/`--strip` работают.
+#[test]
+fn ir_lowering_asm_golden_and_deterministic() {
+    let dir = workdir("golden");
+    let files = source_list();
+    assert_eq!(files.len(), 29);
+    let mut combined = Vec::new();
+    for (index, path) in files.iter().enumerate() {
+        let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+        let sub = dir.join(format!("s{index}"));
+        fs::create_dir_all(&sub).unwrap();
+        let copy = sub.join(format!("{stem}.sl"));
+        fs::copy(path, &copy).unwrap();
+        let rel = format!("s{index}/{stem}.sl");
+        let out = run(&[&rel, "--ir", "-S"], &dir);
+        assert!(
+            out.status.success(),
+            "{rel}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let asm = fs::read(sub.join(format!("{stem}.asm"))).unwrap();
+        if stem == "02_while_sum" {
+            assert_eq!(sha256_hex(&asm), ASM_IR_02_WHILE_SUM_SHA256);
+        }
+        if stem == "03_vec8f" {
+            assert_eq!(sha256_hex(&asm), ASM_IR_03_VEC8F_SHA256);
+        }
+        assert!(
+            String::from_utf8_lossy(&asm).contains("__ir_bb_0_"),
+            "{stem}: в .asm нет IR-меток"
+        );
+        combined.extend_from_slice(&asm);
+    }
+    // Сводный даigest 29 файлов в порядке `source_list()` — фиксируется в
+    // docs/results.md (E58-02) и повторяется при каждом прогоне.
+    assert_eq!(
+        sha256_hex(&combined),
+        "46277490670531dfae25afdaef7a8b9bf7c1f30dd369ccb804d82e7cb9b41923",
+        "сводный sha256 `.asm` пути --ir изменился"
+    );
+
+    // Повторная сборка побайтово совпадает; -o и --strip работают.
+    let src = read("examples/03_vec8f.sl");
+    let one = compile_and_run(&dir, "det_a", &src, &["--ir", "--strip"]);
+    let two = compile_and_run(&dir, "det_b", &src, &["--ir", "--strip"]);
+    assert_eq!(one, two);
+    let asm_a = fs::read(dir.join("det_a.asm")).unwrap();
+    let asm_b = fs::read(dir.join("det_b.asm")).unwrap();
+    assert_eq!(asm_a, asm_b, ".asm пути --ir недетерминирован");
+}
+
+/// Контракт backend'а: `Backend::emit_ir` совпадает с CLI `--ir -S`, а
+/// `Backend::emit` по-прежнему равен прежнему `codegen::generate_with`.
+#[test]
+fn backend_emit_ir_matches_cli() {
+    let dir = workdir("emit_ir");
+    let src = read("examples/03_vec8f.sl");
+    let prog = parse_program(&src);
+    let (inlined, _) = inline::run(prog.clone(), inline::Options { auto_inline: true });
+    let (vectorized, _) = vectorize::run(inlined, vectorize::Options { vec_reduce: false });
+    let module = ir::build(&vectorized).expect("build");
+    ir::verify(&module, target::active()).expect("verify");
+    let artifact = backend::active()
+        .emit_ir(&module, &EmitOptions::default())
+        .expect("emit_ir");
+    fs::write(dir.join("v.sl"), &src).unwrap();
+    let out = run(&["v.sl", "--ir", "-S"], &dir);
+    assert!(out.status.success());
+    let cli = fs::read_to_string(dir.join("v.asm")).unwrap();
+    assert_eq!(artifact.asm, cli, "emit_ir разошёлся с CLI --ir -S");
+
+    let ast_emit = backend::active()
+        .emit(&prog, &EmitOptions::default())
+        .expect("emit");
+    let legacy = sandyc::codegen::generate_with(&prog, sandyc::codegen::CodegenConfig::default())
+        .expect("legacy");
+    assert_eq!(ast_emit.asm, legacy);
+    assert_ne!(
+        ast_emit.asm, artifact.asm,
+        "--ir должен быть отдельным путём кодогенерации"
+    );
+}
+
+/// CLI: `-h` знает `--ir`; конфликты с `--verify`/`--opt-report`/`--dump-spec`/
+/// `--context` дают `E_CLI_CONFLICT` (код 2), `--ir --check` разрешён.
+#[test]
+fn ir_flag_cli_contract() {
+    let dir = workdir("cli_ir");
+    let out = run(&["-h"], &dir);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("--ir"));
+
+    let src = "(fn _start () void (sys.exit 3))\n";
+    fs::write(dir.join("t.sl"), src).unwrap();
+    let ok = run(&["t.sl", "--ir", "--check"], &dir);
+    assert!(ok.status.success(), "--ir --check должен быть допустим");
+    let (out_txt, err_txt, code) = compile_and_run(&dir, "run3", src, &["--ir"]);
+    assert_eq!(
+        (out_txt.as_str(), err_txt.as_str(), code),
+        ("", "", Some(3))
+    );
+
+    for args in [
+        vec!["--llm", "--ir", "--dump-spec"],
+        vec!["--llm", "--ir", "--dump-capabilities"],
+        vec!["t.sl", "--llm", "--ir", "--context"],
+        vec!["t.sl", "--llm", "--ir", "--verify", "--allow-exec"],
+        vec!["t.sl", "--llm", "--ir", "--opt-report"],
+    ] {
+        let out = run(&args, &dir);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: код возврата");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("\"code\":\"E_CLI_CONFLICT\""),
+            "{args:?}: {text}"
+        );
+        assert!(
+            text.contains("\"conflicts_with\":\"--ir\"") || text.contains("\"flag\":\"--ir\""),
+            "{args:?}: {text}"
+        );
+    }
 }

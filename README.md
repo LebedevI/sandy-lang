@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **470 тестами**: 442 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 28 — unit-теста.
+закреплена **475 тестами**: 447 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 28 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -63,9 +63,10 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/inline.rs` | 747 | явный и автоматический инлайнинг на AST, уникальные имена `__inl_*`; функции с `alloc_aligned` не встраиваются (буфер на место вызова) |
 | `src/vectorize.rs` | 2 350 | автовекторизация, точные причины/span и категории применения/отказа |
 | `src/ir/` | 2 411 | типизированное IR (этап 58, E58-01): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп |
-| `src/backend/mod.rs` | 49 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`), `Artifact`, `EmitOptions`, `active()` |
-| `src/backend/x86_64/mod.rs` | 41 | backend `x86_64` (этап 56): `X86_64Backend`/`X86_64`, делегация в `codegen::generate_with` |
-| `src/backend/x86_64/codegen.rs` | 4 918 | кодогенератор, перенесённый из `src/codegen.rs` 1:1 (этап 56): аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия; `reason`-теги ошибок кодогенерации |
+| `src/backend/mod.rs` | 58 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`, `emit_ir`), `Artifact`, `EmitOptions`, `active()` |
+| `src/backend/x86_64/mod.rs` | 53 | backend `x86_64` (этап 56): `X86_64Backend`/`X86_64`, делегация в `codegen::generate_with` и (путь `--ir`) в `codegen::lower::generate_ir` |
+| `src/backend/x86_64/codegen.rs` | 4 928 | кодогенератор, перенесённый из `src/codegen.rs` 1:1 (этап 56): аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия; `reason`-теги ошибок кодогенерации |
+| `src/backend/x86_64/lower.rs` | 405 | понижение IR → NASM (этап 58, E58-02): слоты IR в кадре `[rbp-N]`, блоки/терминаторы `__ir_bb_*`, переиспользование эмиссии операций и рантайма AST-кодогена; путь `--ir` |
 | `src/backend/x86_64/abi.rs` | 11 | таблицы System V AMD64: `ARG_REGS`, `XMM_REGS` |
 | `src/backend/x86_64/registers.rs` | 83 | классификация векторных операций: `vec_mnemonic`, `is_vec_bin_op`, `vec_commutative` |
 | `src/backend/x86_64/runtime.rs` | 682 | asm-шаблоны рантайм-хелперов (`RT_CHECK_BOUNDS_HEAD`, `RT_PRINT_*`, `RT_MMAP_TABLE`, `MMAP_CAP`) |
@@ -73,7 +74,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/platform/mod.rs` | 9 | платформенный слой (этап 56): ОС/ABI-зависимые части отдельно от backend |
 | `src/platform/linux_x86_64.rs` | 118 | тулчейн linux/x86-64: `find_assembler`/`find_linker` (`SANDY_NASM`/`SANDY_LD`), `assemble` (`nasm -f elf64`), `link` (`ld`, `--strip`), `ToolRun` |
 | `src/codegen.rs` | 10 | совместимый реэкспорт `backend::x86_64::codegen` (этап 56) |
-| `src/main.rs` | 1 083 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`, `--verify`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL; кодоген — `backend::active().emit`, тулчейн — `platform::linux_x86_64` |
+| `src/main.rs` | 1 259 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`, `--ir`, `--verify`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL; кодоген — `backend::active().emit` (или `emit_ir` с `--ir`), тулчейн — `platform::linux_x86_64` |
 | `src/lib.rs` | 28 | библиотека компилятора: общие модули для CLI и эталонной модели |
 | `src/interp.rs` | 1 225 | эталонная модель семантики: L1 (`eval`) и интерпретатор AST L2–L5 (`run_program`, лимиты шагов и вывода) |
 | `src/memory.rs` | 165 | модель памяти L3: регионы, `alloc_aligned` по месту вызова, read-only литералы, `MAX_MEMORY` |
@@ -85,7 +86,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/slgen.rs` | 1 404 | генератор типизированных случайных программ (L1–L6) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–50, 54–58, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**442** интеграционных + 28 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–50, 54–58, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**447** интеграционных + 28 unit-тестов) |
 | `SPEC.md` | — | спецификация языка и JSON-контрактов — документация для LLM |
 
 Пайплайн: `.sl` → лексер → парсер (AST) → семантический анализ → **выход для
@@ -93,7 +94,9 @@ echo $?    # 45 — сумма чисел от 0 до 9
 и проверка типизированного IR (`src/ir/`, этап 58) → NASM `.asm`
 → `nasm -f elf64` → `ld` → статический ELF без libc. Генерация `.asm` —
 backend `x86_64` (`sandyc::backend`, `active().emit`), вызов `nasm`/`ld` —
-платформенный слой `src/platform/linux_x86_64.rs`.
+платформенный слой `src/platform/linux_x86_64.rs`. Флаг `--ir` (этап 58,
+E58-02) включает понижение из IR (`lower.rs`): тот же ELF и то же поведение,
+другой путь кодогенерации; по умолчанию путь прежний.
 
 ### Ключевые гарантии и оптимизации
 
@@ -500,10 +503,21 @@ A/B-дифф — две замены `2`→`3`); закрыт `A46-05`, част
 `sema::unsupported_feature` — обёртка над `hint_unsupported`; `check_ir()` в
 `src/main.rs` после `inline`/`vectorize` перед `backend::active().emit`
 (ошибка IR → `E_CODEGEN` с `details.reason` `ir_build_failed`/
-`ir_verify_failed`). Инварианты: `.asm` 29/29 = `e3c7e63b…`, `--dump-spec`
-37 389 Б `89ee73d8…`, `-h`/диагностики не менялись; `tests/e2e_stage58.rs`
-(8 тестов) + 8 unit-тестов `src/ir`; всего 470 теста (442 интеграционных +
-28 unit), 68 suites, `src` — 41 файл.
+`ir_verify_failed`).
+
+Этап 58, E58-02 (закрыт 25.12.2026): понижение IR → x86_64 и флаг `--ir`.
+`src/backend/x86_64/lower.rs` (`codegen::lower::generate_ir`) читает
+`ir::Module` и эмитит NASM: `Assign`/`Eval` вычисляют `Rvalue` в скретч-пул
+(та же эмиссия 171 операции, рантайм-хелперы и `alloc_aligned`, что у
+AST-кодогена), слоты IR — в кадре `[rbp-N]` (векторные слоты выровнены на 16
+байт — это нужно legacy-форме `aesenc xmm, m128`), блоки — метки
+`__ir_bb_<fn>_<id>`, терминаторы `jmp`/`jnz`/`leave; ret`, `Unreachable`
+после `sys.exit` без эпилога. `Backend::emit_ir` + `--ir` в CLI (конфликты —
+как у прочих флагов кодогена). Побайтовый baseline пути `--ir` и измеренный
+оверхед (стек вместо прижатых регистров и промоции циклов: `b2_dot` 9.7×,
+`b6_dot_f64` 5.9× — предмет E58-03…E58-06) — `docs/results.md`;
+`tests/e2e_stage58.rs` (13 тестов) + 8 unit-тестов `src/ir`; всего 475 теста
+(447 интеграционных + 28 unit), 68 suites, `src` — 42 файла.
 
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
@@ -521,7 +535,7 @@ JSON `kind: "optimization_loop"` (коды 0 accepted/measured, 1 rejected,
 преобразований и операций нет (`operations` 171); `--dump-spec` 37 389 Б,
 sha256 `89ee73d8…` (добавлено только `capabilities.opt_report`), `.asm` 29
 исходников `c21538bd…`; `tests/e2e_stage57.rs` (8 тестов) + 2 unit-теста;
-всего 470 теста (442 интеграционных + 28 unit), 68 suites, `src` — 41 файл.
+всего 475 теста (447 интеграционных + 28 unit), 68 suites, `src` — 42 файла.
 
 Этап 56 (завершён 24.12.2026): граница «frontend → backend → platform →
 тулчейн». Кодогенератор перенесён 1:1 в `src/backend/x86_64/codegen.rs`
@@ -582,7 +596,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 470 теста: 442 интеграционных (ELF, differential, модель L1–L5, стенд) + 28 unit
+cargo test    # 475 теста: 447 интеграционных (ELF, differential, модель L1–L5, стенд) + 28 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -604,7 +618,7 @@ sandyc --dump-capabilities            # машинный ответ возмож
 sandyc prog.sl --diagnostics=json
 ```
 
-CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--diagnostics=text|json] [--llm] [--bounds-check] [--no-inline] [--no-vec] [--vec-reduce] [--strip]`; `sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR] [лимиты]`; `sandyc <файл.sl> --llm --opt-report`; `sandyc --llm --context [<файл.sl>] [--token-budget N]`; `sandyc [--llm] --dump-capabilities`; `sandyc --dump-spec`. Контур замера для LLM-цикла — `scripts/opt-loop.sh` (`docs/optimization-loop.md`).
+CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--diagnostics=text|json] [--llm] [--bounds-check] [--no-inline] [--no-vec] [--vec-reduce] [--ir] [--strip]`; `sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR] [лимиты]`; `sandyc <файл.sl> --llm --opt-report`; `sandyc --llm --context [<файл.sl>] [--token-budget N]`; `sandyc [--llm] --dump-capabilities`; `sandyc --dump-spec`. Контур замера для LLM-цикла — `scripts/opt-loop.sh` (`docs/optimization-loop.md`).
 
 | Опция | Значение |
 |---|---|
@@ -622,6 +636,7 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 | `--allow-exec` | разрешить компиляцию и запуск ELF под лимитами (rlimit, таймаут, приватный cwd, `env_clear`, `argv[0]="prog"`); не песочница ОС; только с `--verify` |
 | лимиты `--verify` | `--compile-timeout-ms` (1..=600000, 10000), `--compile-memory-bytes` (1..=8589934592, 536870912), `--timeout-ms` (1..=600000, 5000), `--memory-bytes` (1..=8589934592, 268435456), `--max-steps` (1..=1000000000, 5000000), `--max-output-bytes` (1..=67108864, 1048576); `--repro-dir DIR` — repro при `mismatch`/`timeout`/`limit` |
 | `-v` | печать этапов компиляции в text-режиме |
+| `--ir` | понижать типизированное IR (`src/ir/`) в ассемблер вместо AST-кодогена (этап 58, E58-02): тот же ELF/вывод/код возврата; совместим с `-S`, `-o`, `--bounds-check`, `--strip`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--check`; несовместим с `--verify`, `--opt-report`, `--dump-spec`, `--context`, `--dump-capabilities` |
 | `--bounds-check` | проверка границ каждого обращения к памяти; выход за буфер — `PANIC` в stderr и код 101; без флага оверхед нулевой; отключает автовекторизацию и `cmov`-выбор |
 | `--no-inline` | отключить автоинлайнинг малых функций; явные `inline fn` встраиваются всегда |
 | `--no-vec` | отключить автовекторизацию элемент-wise циклов `f64`/`f32` |
@@ -779,7 +794,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 470 тестами, включая 442 проверок
+зависимостей, с детерминированной сборкой, обязательным CI и 475 тестами, включая 447 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

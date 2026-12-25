@@ -1592,3 +1592,44 @@
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/ci.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`.
+
+## Этап 58, подэтап E58-02 — понижение IR → x86_64 и флаг `--ir` — 25.12.2026
+
+* **Код**: `src/backend/x86_64/lower.rs` (405 строк, подмодуль `codegen`):
+  `generate_ir(&ir::Module, CodegenConfig)` эмитит NASM — кадр по слотам IR
+  (векторные слоты 16-байтно выровнены: `aesenc xmm, m128`), `Assign`/`Eval`
+  через `eval_op` (171 операция, `Call`/`Spawn`, рантайм-хелперы,
+  `alloc_aligned`), терминаторы `Jump`/`Branch`/`Ret`/`Unreachable`,
+  блоки — `__ir_bb_<fn>_<id>`; `Codegen::emit_header_for` — общий заголовок
+  (AST-путь байт-в-байт прежний); `Backend::emit_ir`, `Options.ir_path`,
+  `--ir` в CLI (совместим с `-S`/`-o`/`--strip`/`--bounds-check`/`--no-inline`/
+  `--no-vec`/`--vec-reduce`/`--check`, конфликты с `--verify`/`--opt-report`/
+  `--dump-spec`/`--context`/`--dump-capabilities` — `E_CLI_CONFLICT`).
+* **Инварианты**: путь по умолчанию байт-в-байт совпадает с `HEAD f61a670` на
+  29/29 исходниках (проверено `git worktree`); `--dump-spec` 37 389 Б
+  `89ee73d8…`; `.asm` `--ir` детерминирован: `02_while_sum` `a9adbb2d…`,
+  `03_vec8f` `4dfc3b28…`, сводный sha256 29 файлов (в порядке
+  `source_list()`) `46277490670531dfae25afdaef7a8b9bf7c1f30dd369ccb804d82e7cb9b41923`;
+  размер `.asm` `--ir`/AST: 24/29 больше (×1.06…×1.52), `demo_report` −2 %,
+  `http_server` −5 %, остальные — паритет.
+* **Эквивалентность**: 29/29 исходников под `--ir` дают тот же `stdout` и код
+  возврата (у `nbody`/`self_bench`/`synth` различаются только строки
+  тайминга; `mandelbrot_zoom`/`train_evo` — таймаут на обоих путях);
+  `--no-vec`/`--no-inline`/`--vec-reduce`/`--bounds-check` на представителях;
+  `sldiff` L1–L6 `--count 4 --seed 9000` с обёрткой `sandyc --ir` — 24/24 ok;
+  ELF 29/29 — `scripts/check-elf.py`: 0 нарушений.
+* **Замер** (min из 5, `taskset -c 0`, мс; AST → `--ir`): `b1_int` 0.9→0.9
+  (×1.03), `b2_dot` 46.0→445.4 (×9.67), `b3_collatz` 205.5→642.6 (×3.13),
+  `b4_axpy_f64` 85.4→402.4 (×4.71), `b5_scale_f32` 64.9→373.6 (×5.75),
+  `b6_dot_f64` 171.7→1011.1 (×5.89), `b7_mask_f32` 66.0→592.5 (×8.98);
+  `nbody` 12.5→22.1 с. Оверхед — стек вместо прижатых регистров, промоции
+  циклов, `cmov` и AST-свёрток (переносится на IR в E58-03…E58-06).
+* **Тесты**: `tests/e2e_stage58.rs` — 13 тестов (+5); всего **475 теста,
+  68 suites** (447 интеграционных + 28 unit, 62 файла); `status.py --write`
+  (`tests: 475`, `test_files: 62`, `src_files: 42`, `src_loc: 26271`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test`, `python3 scripts/status.py --check`,
+  `env -u DISPLAY ./scripts/ci.sh`.
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1/§10,
+  `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`.

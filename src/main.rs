@@ -33,6 +33,7 @@ struct Options {
     no_inline: bool,
     no_vec: bool,
     vec_reduce: bool,
+    ir_path: bool,
     strip: bool,
     verify: bool,
     opt_report: bool,
@@ -145,6 +146,10 @@ const USAGE_BODY: &str = "\
   --no-vec        отключить автовекторизацию элемент-wise циклов f64/f32
   --vec-reduce    разрешить реассоциацию сумм f64/f32 в редукциях (AVX);
                   меняет порядок округления float (при --no-vec/--bounds-check игнорируется)
+  --ir            понижать типизированное IR (`src/ir/`) в ассемблер вместо
+                  AST-кодогена (этап 58, E58-02): тот же ELF/поведение, другой
+                  путь кодогенерации; совместим с -S, -o, --bounds-check,
+                  --strip, --no-inline, --no-vec, --vec-reduce и --check
   --strip         минимальный ELF: ld -s -z noseparate-code (без таблицы
                   символов и без раздельных страниц кода/данных); символов
                   для отладки в бинарнике не остаётся, поведение программы
@@ -226,6 +231,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
     let mut no_inline = false;
     let mut no_vec = false;
     let mut vec_reduce = false;
+    let mut ir_path = false;
     let mut strip = false;
     let mut verify = false;
     let mut opt_report = false;
@@ -319,6 +325,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--no-inline" => no_inline = true,
             "--no-vec" => no_vec = true,
             "--vec-reduce" => vec_reduce = true,
+            "--ir" => ir_path = true,
             "--strip" => strip = true,
             "--verify" => verify = true,
             "--opt-report" => opt_report = true,
@@ -475,6 +482,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             Some("--no-vec")
         } else if vec_reduce {
             Some("--vec-reduce")
+        } else if ir_path {
+            Some("--ir")
         } else if strip {
             Some("--strip")
         } else {
@@ -551,6 +560,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             Some("-v")
         } else if bounds_check {
             Some("--bounds-check")
+        } else if ir_path {
+            Some("--ir")
         } else if strip {
             Some("--strip")
         } else if verify {
@@ -588,6 +599,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || no_inline
             || no_vec
             || vec_reduce
+            || ir_path
             || strip
             || context
             || dump_capabilities)
@@ -608,6 +620,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--no-vec"
         } else if vec_reduce {
             "--vec-reduce"
+        } else if ir_path {
+            "--ir"
         } else if strip {
             "--strip"
         } else if context {
@@ -633,6 +647,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || no_inline
             || no_vec
             || vec_reduce
+            || ir_path
             || strip
             || context)
     {
@@ -652,6 +667,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--no-vec"
         } else if vec_reduce {
             "--vec-reduce"
+        } else if ir_path {
+            "--ir"
         } else if strip {
             "--strip"
         } else {
@@ -674,6 +691,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || no_inline
             || no_vec
             || vec_reduce
+            || ir_path
             || strip)
     {
         let conflicts_with = if output.is_some() {
@@ -690,6 +708,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--no-vec"
         } else if vec_reduce {
             "--vec-reduce"
+        } else if ir_path {
+            "--ir"
         } else {
             "--strip"
         };
@@ -759,6 +779,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         no_inline,
         no_vec,
         vec_reduce,
+        ir_path,
         strip,
         verify,
         opt_report,
@@ -915,7 +936,7 @@ fn main() {
 /// только представление того же конвейера. Ошибка означает нарушение
 /// внутреннего инварианта и возвращается как `E_CODEGEN` с `details.reason`
 /// (`ir_build_failed`/`ir_verify_failed`), не меняя набор кодов диагностики.
-fn check_ir(prog: &sandyc::ast::Program) -> Result<(), Diagnostic> {
+fn check_ir(prog: &sandyc::ast::Program) -> Result<ir::Module, Diagnostic> {
     let module = match ir::build(prog) {
         Ok(module) => module,
         Err(errors) => {
@@ -959,7 +980,7 @@ fn check_ir(prog: &sandyc::ast::Program) -> Result<(), Diagnostic> {
         .with_detail("reason", "ir_verify_failed")
         .with_detail("operation", first.code));
     }
-    Ok(())
+    Ok(module)
 }
 
 fn compile(opts: Options) -> CompileReport {
@@ -1066,16 +1087,34 @@ fn compile(opts: Options) -> CompileReport {
     // Этап 58 (E58-01): IR строится и верифицируется для того AST, который
     // получает backend. На корректных программах артефакты не меняются;
     // ошибка здесь — нарушение внутреннего инварианта (E_CODEGEN с reason).
-    if let Err(diagnostic) = check_ir(&prog) {
-        let message = diagnostic.message.clone();
-        report.fail(diagnostic, message);
-        return report;
+    let module = match check_ir(&prog) {
+        Ok(module) => module,
+        Err(diagnostic) => {
+            let message = diagnostic.message.clone();
+            report.fail(diagnostic, message);
+            return report;
+        }
+    };
+    if verbose {
+        println!(
+            "      кодоген: {}",
+            if opts.ir_path {
+                "IR-lowering (--ir)"
+            } else {
+                "AST (по умолчанию)"
+            }
+        );
     }
     let emit_options = backend::EmitOptions {
         bounds_check: opts.bounds_check,
         source_path: Some(input.to_string_lossy().into_owned()),
     };
-    let asm = match backend::active().emit(&prog, &emit_options) {
+    let emitted = if opts.ir_path {
+        backend::active().emit_ir(&module, &emit_options)
+    } else {
+        backend::active().emit(&prog, &emit_options)
+    };
+    let asm = match emitted {
         Ok(artifact) => artifact.asm,
         Err(errors) => {
             report.diagnostics = errors;

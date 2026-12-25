@@ -38,4 +38,16 @@ impl Backend for X86_64Backend {
         };
         codegen::generate_with(prog, cfg).map(|asm| Artifact { asm })
     }
+
+    fn emit_ir(
+        &self,
+        module: &crate::ir::Module,
+        opts: &EmitOptions,
+    ) -> Result<Artifact, Vec<CodegenError>> {
+        let cfg = codegen::CodegenConfig {
+            bounds_check: opts.bounds_check,
+            source_path: opts.source_path.clone(),
+        };
+        codegen::lower::generate_ir(module, cfg).map(|asm| Artifact { asm })
+    }
 }

@@ -1,6 +1,6 @@
 # Этап 58. Typed IR и перенос оптимизаций
 
-Статус: **в работе (E58-01 закрыт 25.12.2026; E58-02…E58-07 запланированы)**.
+Статус: **в работе (E58-01, E58-02 закрыты 25.12.2026; E58-03…E58-07 запланированы)**.
 Основание:
 [`docs/architecture/multi-target-design.md`](../architecture/multi-target-design.md)
 (§3, этап 58), `docs/plans/stage-55.md` (`src/target/`), `docs/plans/stage-56.md`
@@ -137,16 +137,24 @@ frontend и backend появляется типизированное проме
 
 ### E58-02. Понижение IR → x86_64 и флаг `--ir`
 
-Запланирован. Новый lowering `src/backend/x86_64/lower.rs` (или `from_ir.rs`)
-читает `ir::Module` и эмитит NASM: целочисленные/float-операции, память,
-`Builtin`/`Call`/`Spawn`, ветвления/циклы, возвраты; `sys.exit`; рантайм-
-хелперы и `alloc_aligned` — те же, что у текущего кодогена. Флаг `--ir`
-выбирает новый путь (по умолчанию старый); `--ir` + `--no-inline`/
-`--no-vec`/`--bounds-check`/`-S`/`-o` работают. Критерии E58-02:
-`slgen`-L1–L6 + `examples/` + `projects/` дают одинаковый `stdout`/код
-возврата под `--ir` и default; `sldiff` всех вариантов зелёный; `.asm`
-побайтово совпадает на golden-наборе (или каждое отличие описано и
-обосновано замером).
+Статус: **закрыт 25.12.2026**.
+
+Новый lowering `src/backend/x86_64/lower.rs` (`codegen::lower::generate_ir`,
+подмодуль `codegen`, поэтому переиспользует приватные эмиттеры операций и
+рантайма) читает `ir::Module` и эмитит NASM: целочисленные/float/векторные
+операции, память, `Builtin`/`Call`/`Spawn`, ветвления/циклы, возвраты;
+`sys.exit`; рантайм-хелперы и `alloc_aligned` — те же, что у текущего кодогена.
+Слоты IR живут в кадре `[rbp-N]` (векторные слоты выровнены на 16 байт:
+`aesenc xmm, m128` — legacy-форма), операнды читаются из слотов до записи в
+`dst`, блоки — метки `__ir_bb_<fn>_<id>`, терминаторы `jmp`/`jnz`/`leave; ret`,
+`Unreachable` после `sys.exit` без эпилога. `Backend::emit_ir` и флаг `--ir`
+(по умолчанию путь прежний); `--ir` + `--no-inline`/`--no-vec`/`--vec-reduce`/
+`--bounds-check`/`-S`/`-o`/`--strip`/`--check` работают, конфликты с
+`--verify`/`--opt-report`/`--dump-spec`/`--context`/`--dump-capabilities` —
+`E_CLI_CONFLICT`. Критерии E58-02: `slgen`-L1–L6 + `examples/` + `projects/`
+дают одинаковый `stdout`/код возврата под `--ir` и default; `sldiff` всех
+вариантов зелёный; `.asm` побайтово совпадает на golden-наборе (или каждое
+отличие описано и обосновано замером).
 
 ### E58-03. AST-оптимизации кодогена → IR-проходы
 
@@ -266,3 +274,51 @@ golden, `bench/vs_c` в допуске, `--dump-spec`/JSON-схемы без и�
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`, `docs/ci.md`.
+
+### E58-02 (25.12.2026)
+
+* **Код**: `src/backend/x86_64/lower.rs` (405 строк, `codegen::lower`,
+  подключён как подмодуль `codegen` через `#[path = "lower.rs"]` — доступ к
+  приватной эмиссии операций); `Codegen::emit_header_for` (общий заголовок
+  AST- и IR-пути, `.asm` AST-пути не меняется); `Backend::emit_ir` в трейте
+  (`src/backend/mod.rs`) и его реализация в `X86_64Backend`; `check_ir()`
+  возвращает `ir::Module`, `compile()` выбирает `emit_ir` при `--ir`;
+  `Options.ir_path`, разбор `--ir`, конфликты, строка справки. Понижение:
+  кадр по слотам IR (векторные слоты 16-байтно выровнены), `Assign`/`Eval`
+  через `eval_op` (171 операция, `Call`/`Spawn` синтезируют форму AST),
+  терминаторы `Jump`/`Branch`/`Ret`/`Unreachable`, fallthrough без лишнего
+  `jmp`.
+* **Инварианты**: путь по умолчанию байт-в-байт совпадает с `HEAD` на всех 29
+  исходниках (проверено сборкой `git worktree` на `f61a670`), `--dump-spec`
+  37 389 Б `89ee73d8…`; `.asm` пути `--ir` детерминирован, `02_while_sum` —
+  `a9adbb2d…`, `03_vec8f` — `4dfc3b28…`, сводный sha256 29 файлов (в порядке
+  `source_list()`) — `46277490670531dfae25afdaef7a8b9bf7c1f30dd369ccb804d82e7cb9b41923`;
+  24/29 `.asm` больше AST-варианта (×1.06…×1.52), `demo_report` −2 %,
+  `http_server` −5 %.
+* **Эквивалентность**: `examples/` + `projects/` + `bench/vs_c/b*.sl` — 29/29
+  под `--ir` дают тот же `stdout`/код возврата (у `nbody`/`self_bench`/`synth`
+  различаются только строки с таймингом; `mandelbrot_zoom`/`train_evo`
+  упираются в таймаут на обоих путях); флаги `--no-vec`/`--no-inline`/
+  `--vec-reduce`/`--bounds-check` на representatives; `sldiff` L1–L6
+  `--count 4 --seed 9000` через обёртку `sandyc --ir` — 24/24 ok; ELF 29/29
+  проходят `scripts/check-elf.py` (Sandy Bridge ISA, 0 нарушений).
+* **Замер** (min из 5, `taskset -c 0`, мс; AST → IR): `b1_int` 0.9→0.9 (×1.03),
+  `b2_dot` 46.0→445.4 (×9.67), `b3_collatz` 205.5→642.6 (×3.13),
+  `b4_axpy_f64` 85.4→402.4 (×4.71), `b5_scale_f32` 64.9→373.6 (×5.75),
+  `b6_dot_f64` 171.7→1011.1 (×5.89), `b7_mask_f32` 66.0→592.5 (×8.98);
+  `nbody` 12.5→22.1 с. Причина — слоты IR в стеке вместо прижатых регистров,
+  промоции циклов, `cmov` и AST-свёрток адресов; это предмет E58-03…E58-06,
+  корректность при этом совпадает.
+* **Тесты**: `tests/e2e_stage58.rs` — 13 тестов (+5: поведение `--ir` vs
+  default на 6 примерах и 4 наборах флагов; семантика рекурсии/цикла/f64 и
+  `--bounds-check`; golden `.asm` + сводный sha256 29 файлов + детерминизм;
+  `Backend::emit_ir` = CLI `--ir -S`, `emit` = `codegen::generate_with`;
+  CLI-контракт `--ir`/конфликты/`-h`); всего **475 теста, 68 suites** (447
+  интеграционных + 28 unit, 62 файла), `status.py --write` (`tests: 475`,
+  `test_files: 62`, `src_files: 42`, `src_loc: 26271`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test`, `python3 scripts/status.py --check`,
+  `env -u DISPLAY ./scripts/ci.sh` — см. `docs/results.md`.
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1/§10,
+  `docs/results.md`, `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`.

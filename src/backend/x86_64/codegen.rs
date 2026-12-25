@@ -735,6 +735,13 @@ impl Codegen {
     }
 
     fn emit_header(&mut self, prog: &Program) {
+        let has_start = prog.fns.iter().any(|f| f.name == "_start");
+        self.emit_header_for(has_start);
+    }
+
+    /// Заголовок `.asm`: тот же, что у AST-пути, но признак `_start` задан
+    /// явно — IR-lowering (этап 58, E58-02) работает без `Program`.
+    fn emit_header_for(&mut self, has_start: bool) {
         let target = target::active();
         self.out
             .push_str("; Сгенерировано компилятором SandyLang\n");
@@ -746,7 +753,7 @@ impl Codegen {
             target.asm_syntax, target.abi
         );
         self.out.push_str("default rel\n");
-        if prog.fns.iter().any(|f| f.name == "_start") {
+        if has_start {
             self.out.push_str("global _start\n");
         }
         self.out.push_str("\nsection .text\n");
@@ -4916,3 +4923,6 @@ impl Codegen {
         Ok(())
     }
 }
+
+#[path = "lower.rs"]
+pub mod lower;
