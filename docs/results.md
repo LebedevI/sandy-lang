@@ -1628,8 +1628,9 @@
   68 suites** (447 интеграционных + 28 unit, 62 файла); `status.py --write`
   (`tests: 475`, `test_files: 62`, `src_files: 42`, `src_loc: 26271`).
 * **Проверки**: `cargo fmt --check`, `cargo build --release`,
-  `env -u DISPLAY cargo test`, `python3 scripts/status.py --check`,
-  `env -u DISPLAY ./scripts/ci.sh`.
+  `env -u DISPLAY cargo test` — 475 passed, 0 failed, 68 suites;
+  `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`; GitHub Actions — **success** (run 51807148854, `fc5a194`).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1/§10,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`.
