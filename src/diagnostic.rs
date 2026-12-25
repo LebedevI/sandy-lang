@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::ast::Span;
+use crate::optnote::OptimizationNote;
 use crate::suggestions::{Suggestion, suggestions_for};
-use crate::vectorize::OptimizationNote;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {

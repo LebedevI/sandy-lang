@@ -182,15 +182,26 @@ fn bench_crypto_compiles_and_runs() {
         "8 блоков × 9 раундов aes.enc"
     );
     assert_eq!(asm.matches("aesenclast ").count(), 8);
-    let start = asm.find("; ---- функция _start ----").expect("нет _start");
+    let start = asm.find("\n_start:\n").expect("нет _start");
     let body = &asm[start..];
-    let first = body.find("; (while ...)").expect("нет внешнего цикла");
-    let second = body[first + 1..]
-        .find("; (while ...)")
-        .expect("нет внутреннего цикла")
-        + first
-        + 1;
-    let hot = &body[second..];
+    let lines: Vec<&str> = body.lines().collect();
+    let cond = lines
+        .iter()
+        .position(|l| l.contains("; (условие)"))
+        .expect("нет внутреннего цикла");
+    let labels: Vec<usize> = (0..=cond)
+        .filter(|&i| lines[i].trim_start().starts_with("__ir_bb_"))
+        .collect();
+    let begin = labels[labels.len().saturating_sub(3)];
+    let mut end = cond;
+    while end < lines.len() {
+        let t = lines[end].trim();
+        if t.starts_with('j') && !t.starts_with("jmp") {
+            break;
+        }
+        end += 1;
+    }
+    let hot = lines[begin..=end].join("\n");
     assert!(
         !hot.contains("[rbp") && !hot.contains("[rsp"),
         "AES-цикл обращается к кадру:\n{hot}"

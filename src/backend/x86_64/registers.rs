@@ -51,11 +51,6 @@ pub(super) fn vec_mnemonic(op: &str, ty: Ty) -> Option<&'static str> {
     }
 }
 
-/// Операции, которые `vec_bin` умеет считать на месте (dst = первый операнд).
-pub(super) fn is_vec_bin_op(op: &str) -> bool {
-    vec_mnemonic(op, Ty::Vec4i).is_some() || vec_mnemonic(op, Ty::Vec8f).is_some()
-}
-
 /// Коммутативные операции: `(set v (op w v))` эквивалентно `(op v w)`,
 /// поэтому переменную можно оставить приёмником. `hadd` сюда НЕ входит:
 /// `vhaddps` складывает соседние пары внутри каждого операнда, порядок важен.

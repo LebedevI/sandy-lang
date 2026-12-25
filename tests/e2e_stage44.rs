@@ -887,7 +887,7 @@ fn report_v2_optimizations_and_determinism() {
 #[test]
 fn dump_spec_v2_catalog() {
     use sandyc::diagnostic::{DiagnosticCode, DiagnosticKind};
-    use sandyc::vectorize::{OptimizationCategory, OptimizationReason};
+    use sandyc::optnote::{OptimizationCategory, OptimizationReason};
 
     let dir = workdir("spec");
     let first = invoke(&dir, &["--dump-spec"]);

@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::Ty;
 use crate::ir::block::{Block, BlockId, Term, predecessors, reachable};
-use crate::ir::inst::{ConstValue, Inst, InstKind, Operand, Rvalue, Slot, SlotId, SlotKind};
+use crate::ir::inst::{Const, ConstValue, Inst, InstKind, Operand, Rvalue, Slot, SlotId, SlotKind};
 use crate::ir::{Func, Module};
 
 /// Счётчики срабатываний проходов (для тестов и диагностики).
@@ -43,23 +43,41 @@ pub struct Stats {
     pub cmov_rombus: usize,
     /// `hoist_loop_invariants` (аналог `zero_add_arms`).
     pub zero_hoist: usize,
+    /// `defer_latch_increment` (аналог отложенного инкремента счётчика цикла).
+    pub latch_defer: usize,
+}
+
+/// Настройки проходов IR, зависящие от режима сборки.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OptOptions {
+    /// С `--bounds-check` ромбы `if/else` не сворачиваются в `Select`
+    /// (как и в прежнем AST-кодогене: под флагом остаются обычные переходы).
+    pub bounds_check: bool,
 }
 
 /// Применить все проходы оптимизации ко всем функциям модуля.
 pub fn optimize(module: &mut Module) -> Stats {
+    optimize_opts(module, OptOptions::default())
+}
+
+/// То же с настройками режима сборки (`--bounds-check`).
+pub fn optimize_opts(module: &mut Module, opts: OptOptions) -> Stats {
     let mut stats = Stats::default();
     for f in &mut module.fns {
-        optimize_fn(f, &mut stats);
+        optimize_fn(f, opts, &mut stats);
     }
     stats
 }
 
-fn optimize_fn(f: &mut Func, stats: &mut Stats) {
+fn optimize_fn(f: &mut Func, opts: OptOptions, stats: &mut Stats) {
     canonicalize_commutative(f, stats);
     fuse_mul_add(f, stats);
     coalesce_left_spine(f, stats);
-    select_diamonds(f, stats);
+    if !opts.bounds_check {
+        select_diamonds(f, stats);
+    }
     hoist_loop_invariants(f, stats);
+    defer_latch_increment(f, stats);
 }
 
 // ---------- общие помощники над IR ----------
@@ -615,15 +633,16 @@ fn find_diamond(
             continue;
         }
         let available = available_before(f, &dom, block.id);
-        let Some((x_then, then_insts)) = pure_int_branch(f, tb, &available, uses, assigns) else {
-            continue;
+        let then_raw = pure_int_branch(f, tb, &available, uses, assigns);
+        let else_raw = pure_int_branch(f, eb, &available, uses, assigns);
+        // Пустая ветвь (например, `(else (set x x))` после коалесценции
+        // самокопии) — тождество: значение `x` остаётся прежним.
+        let (x_then, then_insts, else_insts) = match (then_raw, else_raw) {
+            (Some((x, a)), Some((y, b))) if x == y => (x, a, b),
+            (Some((x, a)), None) if eb.insts.is_empty() => (x, a, Vec::new()),
+            (None, Some((y, b))) if tb.insts.is_empty() => (y, Vec::new(), b),
+            _ => continue,
         };
-        let Some((x_else, else_insts)) = pure_int_branch(f, eb, &available, uses, assigns) else {
-            continue;
-        };
-        if x_then != x_else {
-            continue;
-        }
         // Времена ветвей не должны пересекаться.
         let then_temps: BTreeSet<SlotId> = then_insts
             .iter()
@@ -718,6 +737,28 @@ fn select_diamonds(f: &mut Func, stats: &mut Stats) {
         let else_temp = new_temp_slot(f, ty, plan.span);
         let mut then_insts = plan.then_insts;
         let mut else_insts = plan.else_insts;
+        if then_insts.is_empty() {
+            then_insts.push(Inst {
+                kind: InstKind::Assign {
+                    dst: plan.x,
+                    value: Rvalue::Copy(plan.x),
+                },
+                span: plan.span,
+                stmt_span: None,
+                arg_spans: Vec::new(),
+            });
+        }
+        if else_insts.is_empty() {
+            else_insts.push(Inst {
+                kind: InstKind::Assign {
+                    dst: plan.x,
+                    value: Rvalue::Copy(plan.x),
+                },
+                span: plan.span,
+                stmt_span: None,
+                arg_spans: Vec::new(),
+            });
+        }
         if let Some(last) = then_insts.last_mut() {
             if let InstKind::Assign { dst, .. } = &mut last.kind {
                 *dst = then_temp;
@@ -923,6 +964,160 @@ fn hoist_loop_invariants(f: &mut Func, stats: &mut Stats) {
             }
         }
     }
+}
+
+// ---------- defer_latch_increment (отложенный инкремент счётчика цикла) ----------
+
+/// Этап 58 (E58-07): аналог AST-оптимизации `try_deferred_increment`.
+///
+/// Если последняя инструкция latch-блока цикла — `c = i64.add|sub(c, K)`
+/// (`c` — целочисленный слот, `K` влезает в imm32), то прибавка переносится
+/// на позицию сразу после последнего упоминания `c` в этом блоке. Это не
+/// меняет семантику (между старой и новой позицией `c` никто не читает и не
+/// пишет), но снимает ожидание результата выражения цикла перед `cmp`
+/// условия: на Sandy Bridge `b1_int` это даёт ~20 % тактов.
+fn defer_latch_increment(f: &mut Func, stats: &mut Stats) {
+    let dom = dominators(f);
+    let reach = reachable(&f.blocks, f.entry);
+    let mut latches: BTreeSet<BlockId> = BTreeSet::new();
+    for block in &f.blocks {
+        if !reach.contains(&block.id) {
+            continue;
+        }
+        for succ in block.successors() {
+            if dom.get(block.id.0).is_some_and(|set| set.contains(&succ)) && succ != block.id {
+                latches.insert(block.id);
+            }
+        }
+    }
+    for latch in latches {
+        let Some(bi) = f.blocks.iter().position(|b| b.id == latch) else {
+            continue;
+        };
+        let block = &f.blocks[bi];
+        let Some(last_index) = block.insts.len().checked_sub(1) else {
+            continue;
+        };
+        let InstKind::Assign { dst, value } = &block.insts[last_index].kind else {
+            continue;
+        };
+        let dst = *dst;
+        if slot_ty(f, dst) != Some(Ty::I64) {
+            continue;
+        }
+        let Rvalue::Builtin { op, args } = value else {
+            continue;
+        };
+        if !matches!(op.as_str(), "i64.add" | "i64.sub") || args.len() != 2 {
+            continue;
+        }
+        let Operand::Slot(src) = args[0] else {
+            continue;
+        };
+        if src != dst {
+            continue;
+        }
+        let Operand::Const(Const { ty, value }) = &args[1] else {
+            continue;
+        };
+        let ConstValue::Int(k) = value else {
+            continue;
+        };
+        if *ty != Ty::I64 || i32::try_from(*k).is_err() {
+            continue;
+        }
+        if term_mentions_slot(&block.term, dst) {
+            continue;
+        }
+        // Только чисто целочисленные прямолинейные тела (как в b1_int):
+        // перенос инкремента сквозь векторные загрузки/записи ломает свёртку
+        // адресов и память-операнды в lowering, а выигрыша там нет.
+        let pure_int_latch = block
+            .insts
+            .iter()
+            .take(last_index)
+            .all(|inst| match &inst.kind {
+                InstKind::Assign { dst, value } => {
+                    slot_ty(f, *dst) == Some(Ty::I64)
+                        && match value {
+                            Rvalue::Builtin { op, .. } => {
+                                op.starts_with("i64.") || op.starts_with("u64.")
+                            }
+                            Rvalue::Const(_) | Rvalue::Copy(_) | Rvalue::MulAddConst { .. } => true,
+                            _ => false,
+                        }
+                }
+                InstKind::Eval { .. } => false,
+            });
+        if !pure_int_latch {
+            continue;
+        }
+        let mut last_mention: Option<usize> = None;
+        for (idx, inst) in block.insts.iter().enumerate().take(last_index) {
+            if inst_mentions_slot(inst, dst) {
+                last_mention = Some(idx);
+            }
+        }
+        let Some(q) = last_mention else {
+            continue;
+        };
+        if q + 1 == last_index {
+            continue;
+        }
+        // Не вклиниваем инкремент между `and`-маской и сравнением с нулём:
+        // такую пару lowering сворачивает в `test`/`setcc`, и перенос
+        // инкремента делает маску «переписанной» (fold её не трогает).
+        let mut pos = q + 1;
+        if let InstKind::Assign { dst: tmp, value } = &block.insts[q].kind {
+            let mask_def = matches!(
+                value,
+                Rvalue::Builtin { op, args }
+                    if op == "i64.and"
+                        && args.iter().any(|a| matches!(a, Operand::Const(_)))
+                        && args.iter().any(|a| matches!(a, Operand::Slot(_)))
+            );
+            if mask_def {
+                let use_idx = block.insts[(q + 1)..last_index].iter().position(|inst| {
+                    matches!(
+                        &inst.kind,
+                        InstKind::Assign { value: Rvalue::Builtin { op, args }, .. }
+                            if matches!(op.as_str(), "i64.eq" | "i64.ne")
+                                && args.contains(&Operand::Slot(*tmp))
+                                && args.iter().any(|a| matches!(a, Operand::Const(_)))
+                    )
+                });
+                if let Some(rel) = use_idx {
+                    pos = q + 1 + rel + 1;
+                }
+            }
+        }
+        if pos >= last_index {
+            continue;
+        }
+        let block = &mut f.blocks[bi];
+        let inc = block.insts.remove(last_index);
+        block.insts.insert(pos, inc);
+        stats.latch_defer += 1;
+    }
+}
+
+fn inst_mentions_slot(inst: &Inst, slot: SlotId) -> bool {
+    match &inst.kind {
+        InstKind::Assign { dst, value } => *dst == slot || rvalue_mentions_slot(value, slot),
+        InstKind::Eval { value } => rvalue_mentions_slot(value, slot),
+    }
+}
+
+fn rvalue_mentions_slot(value: &Rvalue, slot: SlotId) -> bool {
+    let mut slots = Vec::new();
+    rvalue_operand_slots(value, &mut slots);
+    slots.contains(&slot)
+}
+
+fn term_mentions_slot(term: &Term, slot: SlotId) -> bool {
+    let mut slots = Vec::new();
+    term_operand_slots(term, &mut slots);
+    slots.contains(&slot)
 }
 
 #[cfg(test)]

@@ -1,12 +1,10 @@
-//! Этап 58 (E58-01): ядро типизированного IR — типы, инструкции, CFG,
-//! builder `AST → IR` и верификатор.
+//! Этап 58: типизированное IR и единственный путь сборки (E58-01…E58-07).
 //!
 //! Проверяет: сборку и верификацию IR на всех 29 исходниках репозитория
-//! (после `sema`, `inline`, `vectorize`), детерминизм и структуру дампа,
+//! (`AST → IR → ir::inline → ir::loops`), детерминизм и структуру дампа,
 //! отказ верификатора на каждом классе испорченного IR, проверку ширины
-//! вектора целью, неизменность `.asm`/`--dump-spec` при работе IR в
-//! конвейере, архитектурную нейтральность `src/ir/` и закрытие E58-01 в
-//! документации.
+//! вектора целью, golden `.asm`/`--dump-spec`, архитектурную нейтральность
+//! `src/ir/`, IR-проходы/инлайн/векторизацию и удаление старого AST-пути.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -16,13 +14,14 @@ use std::process::{Command, Output};
 use sandyc::ast::Ty;
 use sandyc::backend::{self, EmitOptions};
 use sandyc::ir::{self, Block, BlockId, Const, InstKind, Operand, Rvalue, SlotId, SlotKind, Term};
-use sandyc::{inline, lexer, parser, sema, target, vectorize};
+use sandyc::optnote::OptimizationNote;
+use sandyc::{lexer, parser, sema, target};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 const ASM_02_WHILE_SUM_SHA256: &str =
-    "ae73a6ab033cbe47944478f05653409029023766aaa2a5591a6d3bc8dad6f69a";
+    "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
 const ASM_03_VEC8F_SHA256: &str =
-    "dad5d94edd67fc19e5a707aaf301f656f2f1589f2bab797d99851fad06bedd46";
+    "304c14eda2c6dca3f85c5d55e2a3003827b18479a3e818d18b189a53edd7a95b";
 const SPEC_BYTES: usize = 37_389;
 const SPEC_SHA256: &str = "89ee73d81d351b1c47eef4c23561696eadcae0cb53751a22b0bdf237fcf68023";
 
@@ -178,9 +177,8 @@ fn source_list() -> Vec<PathBuf> {
     out
 }
 
-/// Все 29 исходников проходят `AST → IR` и верификатор на каждом этапе
-/// конвейера: после sema, после inline и после vectorize (обычный и
-/// `--vec-reduce`).
+/// Все 29 исходников проходят `AST → IR`, IR-инлайн и IR-векторизацию,
+/// результат верифицируется на каждом шаге.
 #[test]
 fn ir_builds_and_verifies_all_sources() {
     let files = source_list();
@@ -193,19 +191,20 @@ fn ir_builds_and_verifies_all_sources() {
             .unwrap_or_else(|errors| panic!("{}: {errors:?}", path.display()));
         assert_eq!(after_sema.fns.len(), prog.fns.len());
 
-        let (inlined, _) = inline::run(prog, inline::Options { auto_inline: true });
-        let after_inline = ir::build(&inlined).expect("build после inline");
-        ir::verify(&after_inline, target::active())
-            .unwrap_or_else(|errors| panic!("{} (inline): {errors:?}", path.display()));
-
         for vec_reduce in [false, true] {
-            let (vectorized, _) =
-                vectorize::run(inlined.clone(), vectorize::Options { vec_reduce });
-            let built = ir::build(&vectorized).expect("build после vectorize");
-            ir::verify(&built, target::active()).unwrap_or_else(|errors| {
-                panic!("{} (vec={vec_reduce}): {errors:?}", path.display())
+            let mut module = ir::build(&prog).expect("build");
+            ir::inline::run(&mut module, ir::inline::Options { auto_inline: true });
+            ir::verify(&module, target::active())
+                .unwrap_or_else(|errors| panic!("{} (inline): {errors:?}", path.display()));
+            ir::loops::run(
+                &mut module,
+                target::active(),
+                ir::loops::Options { vec_reduce },
+            );
+            ir::verify(&module, target::active()).unwrap_or_else(|errors| {
+                panic!("{} (loops vec={vec_reduce}): {errors:?}", path.display())
             });
-            assert!(!ir::dump(&built).is_empty());
+            assert!(!ir::dump(&module).is_empty());
         }
     }
 }
@@ -660,11 +659,11 @@ fn stage58_e58_01_closed_in_docs() {
 
 // ---------- E58-02: понижение IR → x86_64 и флаг --ir ----------
 
-/// Golden `.asm` пути `--ir` (E58-02): побайтовый baseline понижения.
+/// Golden `.asm` пути по умолчанию (E58-07: IR-lowering — единственный путь).
 const ASM_IR_02_WHILE_SUM_SHA256: &str =
-    "a9adbb2dc9e420ca76f3079cb5c173a2388f1a0696291c7b20d5eb37f8c7d8fb";
+    "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
 const ASM_IR_03_VEC8F_SHA256: &str =
-    "4dfc3b289caf608da8dbddf5ea1e7770f4cf0f6cfd446f34d29db6391288b2ba";
+    "304c14eda2c6dca3f85c5d55e2a3003827b18479a3e818d18b189a53edd7a95b";
 
 /// Скомпилировать и запустить программу; вернуть (stdout, stderr, код).
 fn compile_and_run(
@@ -694,10 +693,10 @@ fn compile_and_run(
     )
 }
 
-/// `--ir` и путь по умолчанию дают одинаковые stdout/stderr/код возврата на
-/// `examples/` и с флагами `--no-vec`/`--no-inline`/`--vec-reduce`/`--bounds-check`.
+/// Наборы флагов сохраняют поведение на `examples/` (единственный путь —
+/// IR-конвейер: `AST → IR → ir::inline → ir::loops → lowering`).
 #[test]
-fn ir_lowering_matches_ast_behavior() {
+fn example_flags_preserve_behavior() {
     let dir = workdir("lower");
     for (rel, stem) in [
         ("examples/02_while_sum.sl", "02_while_sum"),
@@ -708,31 +707,21 @@ fn ir_lowering_matches_ast_behavior() {
         ("examples/exit42.sl", "exit42"),
     ] {
         let src = read(rel);
-        let ast = compile_and_run(&dir, &format!("{stem}_ast"), &src, &[]);
-        let ir = compile_and_run(&dir, &format!("{stem}_ir"), &src, &["--ir"]);
-        assert_eq!(ir.0, ast.0, "{stem}: stdout разошёлся");
-        assert_eq!(ir.1, ast.1, "{stem}: stderr разошёлся");
-        assert_eq!(ir.2, ast.2, "{stem}: код возврата разошёлся");
-    }
-
-    // Варианты флагов: тот же исходник, те же флаги ± `--ir`.
-    let src = read("examples/03_vec8f.sl");
-    for (index, flags) in [
-        vec!["--no-vec"],
-        vec!["--no-inline"],
-        vec!["--vec-reduce"],
-        vec!["--bounds-check"],
-    ]
-    .iter()
-    .enumerate()
-    {
-        let ast = compile_and_run(&dir, &format!("var{index}_ast"), &src, flags);
-        let mut ir_flags = flags.clone();
-        ir_flags.push("--ir");
-        let ir = compile_and_run(&dir, &format!("var{index}_ir"), &src, &ir_flags);
-        assert_eq!(ir.0, ast.0, "{flags:?}: stdout");
-        assert_eq!(ir.1, ast.1, "{flags:?}: stderr");
-        assert_eq!(ir.2, ast.2, "{flags:?}: код возврата");
+        let base = compile_and_run(&dir, &format!("{stem}_base"), &src, &[]);
+        for (index, flags) in [
+            vec!["--no-vec"],
+            vec!["--no-inline"],
+            vec!["--vec-reduce"],
+            vec!["--bounds-check"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let other = compile_and_run(&dir, &format!("{stem}_v{index}"), &src, flags);
+            assert_eq!(other.0, base.0, "{stem} {flags:?}: stdout");
+            assert_eq!(other.1, base.1, "{stem} {flags:?}: stderr");
+            assert_eq!(other.2, base.2, "{stem} {flags:?}: код возврата");
+        }
     }
 }
 
@@ -755,19 +744,16 @@ fn ir_lowering_preserves_semantics() {
         (sys.exit (i64.and sum 255)))\n";
     let dir = workdir("semantics");
     for (stem, flags) in [("plain", vec![]), ("bc", vec!["--bounds-check"])] {
-        let ast = compile_and_run(&dir, &format!("{stem}_ast"), PROGRAM, &flags);
-        let mut ir_flags = flags.clone();
-        ir_flags.push("--ir");
-        let ir = compile_and_run(&dir, &format!("{stem}_ir"), PROGRAM, &ir_flags);
-        assert_eq!(ast.0, "88\n3\n", "{stem}: эталонный вывод");
-        assert_eq!(ir.0, ast.0, "{stem}: stdout");
-        assert_eq!(ir.1, "", "{stem}: stderr");
-        assert_eq!(ir.2, Some(88), "{stem}: код возврата");
+        let got = compile_and_run(&dir, stem, PROGRAM, &flags);
+        assert_eq!(got.0, "88\n3\n", "{stem}: эталонный вывод");
+        assert_eq!(got.1, "", "{stem}: stderr");
+        assert_eq!(got.2, Some(88), "{stem}: код возврата");
     }
 }
 
-/// Golden `.asm` `--ir` и детерминизм: 29 исходников дают один и тот же
-/// сводный sha256 при повторной сборке; `-S`/`-o`/`--strip` работают.
+/// Golden `.asm` пути по умолчанию (IR-lowering) и детерминизм: 29 исходников
+/// дают один и тот же сводный sha256 при повторной сборке; `-S`/`-o`/`--strip`
+/// работают.
 #[test]
 fn ir_lowering_asm_golden_and_deterministic() {
     let dir = workdir("golden");
@@ -781,7 +767,7 @@ fn ir_lowering_asm_golden_and_deterministic() {
         let copy = sub.join(format!("{stem}.sl"));
         fs::copy(path, &copy).unwrap();
         let rel = format!("s{index}/{stem}.sl");
-        let out = run(&[&rel, "--ir", "-S"], &dir);
+        let out = run(&[&rel, "-S"], &dir);
         assert!(
             out.status.success(),
             "{rel}: {}",
@@ -800,33 +786,31 @@ fn ir_lowering_asm_golden_and_deterministic() {
         );
         combined.extend_from_slice(&asm);
     }
-    // Сводный даigest 29 файлов в порядке `source_list()` — фиксируется в
-    // docs/results.md (E58-02, обновлён E58-03/E58-04/E58-05) и повторяется при каждом
-    // прогоне.
+    // Сводный digest 29 файлов в порядке `source_list()` — фиксируется в
+    // docs/results.md (E58-07, IR-lowering) и повторяется при каждом прогоне.
     assert_eq!(
         sha256_hex(&combined),
-        "56e36acb672ba1eb2ad2f1eee5c7377f04c53c22ab58f19bd4133b37f9612929",
-        "сводный sha256 `.asm` пути --ir изменился"
+        "662202899e99e7b07c1ca4aed51456978bf087d06a0eea6c49095ca664fc834f",
+        "сводный sha256 `.asm` по умолчанию изменился"
     );
 
     // Повторная сборка побайтово совпадает; -o и --strip работают.
     let src = read("examples/03_vec8f.sl");
-    let one = compile_and_run(&dir, "det_a", &src, &["--ir", "--strip"]);
-    let two = compile_and_run(&dir, "det_b", &src, &["--ir", "--strip"]);
+    let one = compile_and_run(&dir, "det_a", &src, &["--strip"]);
+    let two = compile_and_run(&dir, "det_b", &src, &["--strip"]);
     assert_eq!(one, two);
     let asm_a = fs::read(dir.join("det_a.asm")).unwrap();
     let asm_b = fs::read(dir.join("det_b.asm")).unwrap();
-    assert_eq!(asm_a, asm_b, ".asm пути --ir недетерминирован");
+    assert_eq!(asm_a, asm_b, ".asm недетерминирован");
 }
 
-/// Контракт backend'а: `Backend::emit_ir` совпадает с CLI `--ir -S`, а
-/// `Backend::emit` по-прежнему равен прежнему `codegen::generate_with`.
+/// Контракт backend'а: `Backend::emit_ir` совпадает с CLI `-S` (единственный
+/// путь — IR-lowering).
 #[test]
 fn backend_emit_ir_matches_cli() {
     let dir = workdir("emit_ir");
     let src = read("examples/03_vec8f.sl");
     let prog = parse_program(&src);
-    // E58-05: путь `--ir` — `AST → IR → ir::inline → ir::loops → lowering`.
     let mut module = ir::build(&prog).expect("build");
     ir::inline::run(&mut module, ir::inline::Options { auto_inline: true });
     ir::loops::run(
@@ -839,58 +823,56 @@ fn backend_emit_ir_matches_cli() {
         .emit_ir(&module, &EmitOptions::default())
         .expect("emit_ir");
     fs::write(dir.join("v.sl"), &src).unwrap();
-    let out = run(&["v.sl", "--ir", "-S"], &dir);
+    let out = run(&["v.sl", "-S"], &dir);
     assert!(out.status.success());
     let cli = fs::read_to_string(dir.join("v.asm")).unwrap();
-    assert_eq!(artifact.asm, cli, "emit_ir разошёлся с CLI --ir -S");
-
-    let ast_emit = backend::active()
-        .emit(&prog, &EmitOptions::default())
-        .expect("emit");
-    let legacy = sandyc::codegen::generate_with(&prog, sandyc::codegen::CodegenConfig::default())
-        .expect("legacy");
-    assert_eq!(ast_emit.asm, legacy);
-    assert_ne!(
-        ast_emit.asm, artifact.asm,
-        "--ir должен быть отдельным путём кодогенерации"
-    );
+    assert_eq!(artifact.asm, cli, "emit_ir разошёлся с CLI -S");
+    assert!(cli.contains("__ir_bb_0_"), "ожидались IR-метки");
 }
 
-/// CLI: `-h` знает `--ir`; конфликты с `--verify`/`--opt-report`/`--dump-spec`/
-/// `--context` дают `E_CLI_CONFLICT` (код 2), `--ir --check` разрешён.
+/// CLI после E58-07: `--ir` удалён (неизвестная опция, код 2), `-h` его не
+/// упоминает, а конфликты флагов работают как раньше.
 #[test]
-fn ir_flag_cli_contract() {
+fn ir_flag_removed_cli_contract() {
     let dir = workdir("cli_ir");
     let out = run(&["-h"], &dir);
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("--ir"));
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(!help.contains("--ir"), "в справке остался `--ir`");
 
     let src = "(fn _start () void (sys.exit 3))\n";
     fs::write(dir.join("t.sl"), src).unwrap();
-    let ok = run(&["t.sl", "--ir", "--check"], &dir);
-    assert!(ok.status.success(), "--ir --check должен быть допустим");
-    let (out_txt, err_txt, code) = compile_and_run(&dir, "run3", src, &["--ir"]);
+    let removed = run(&["t.sl", "--ir"], &dir);
+    assert_eq!(removed.status.code(), Some(2), "--ir должен быть отвергнут");
+    let text = String::from_utf8_lossy(&removed.stderr);
+    assert!(
+        text.contains("--ir") || text.contains("неизвестная опция"),
+        "{text}"
+    );
+    let (out_txt, err_txt, code) = compile_and_run(&dir, "run3", src, &[]);
     assert_eq!(
         (out_txt.as_str(), err_txt.as_str(), code),
         ("", "", Some(3))
     );
 
     for args in [
-        vec!["--llm", "--ir", "--dump-spec"],
-        vec!["--llm", "--ir", "--dump-capabilities"],
-        vec!["t.sl", "--llm", "--ir", "--context"],
-        vec!["t.sl", "--llm", "--ir", "--verify", "--allow-exec"],
-        vec!["t.sl", "--llm", "--ir", "--opt-report"],
+        vec!["t.sl", "--llm", "--dump-spec"],
+        vec!["t.sl", "--llm", "--dump-capabilities"],
+        vec!["t.sl", "--llm", "--context", "--dump-spec"],
+        vec!["t.sl", "--llm", "--verify", "--allow-exec", "-S"],
+        vec!["t.sl", "--check", "-o", "out"],
     ] {
         let out = run(&args, &dir);
         assert_eq!(out.status.code(), Some(2), "{args:?}: код возврата");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            text.contains("\"code\":\"E_CLI_CONFLICT\""),
-            "{args:?}: {text}"
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
         );
         assert!(
-            text.contains("\"conflicts_with\":\"--ir\"") || text.contains("\"flag\":\"--ir\""),
+            text.contains("E_CLI_CONFLICT")
+                || text.contains("E_CLI_USAGE")
+                || text.contains("несовместим"),
             "{args:?}: {text}"
         );
     }
@@ -960,29 +942,27 @@ fn opt_passes_fire_and_stay_verified() {
     );
 }
 
-/// `--ir` с IR-проходами даёт то же поведение, что и путь по умолчанию
-/// (обычный, `--no-inline`, `--bounds-check`), а `.asm` пути `--ir`
-/// детерминирован и содержит результат свёрток (`cmovnz`, `lea`).
+/// IR-проходы сохраняют поведение на всех наборах флагов; `.asm`
+/// детерминирован и содержит результат свёрток (`cmov (n)z/nc`, `lea` с
+/// масштабом).
 #[test]
-fn opt_ir_matches_ast_behavior_and_emits_fused_code() {
+fn opt_matches_flags_and_emits_fused_code() {
     let dir = workdir("opt_equiv");
-    for (index, flags) in [vec![], vec!["--no-inline"], vec!["--bounds-check"]]
+    let base = compile_and_run(&dir, "base", OPT_PATTERNS_SRC, &[]);
+    for (index, flags) in [vec!["--no-inline"], vec!["--bounds-check"]]
         .into_iter()
         .enumerate()
     {
-        let ast = compile_and_run(&dir, &format!("ast{index}"), OPT_PATTERNS_SRC, &flags);
-        let mut ir_flags = flags.clone();
-        ir_flags.push("--ir");
-        let ir = compile_and_run(&dir, &format!("ir{index}"), OPT_PATTERNS_SRC, &ir_flags);
-        assert_eq!(ir.0, ast.0, "{flags:?}: stdout");
-        assert_eq!(ir.1, ast.1, "{flags:?}: stderr");
-        assert_eq!(ir.2, ast.2, "{flags:?}: код возврата");
+        let other = compile_and_run(&dir, &format!("v{index}"), OPT_PATTERNS_SRC, &flags);
+        assert_eq!(other.0, base.0, "{flags:?}: stdout");
+        assert_eq!(other.1, base.1, "{flags:?}: stderr");
+        assert_eq!(other.2, base.2, "{flags:?}: код возврата");
     }
-    let ir_once = compile_and_run(&dir, "ir_plain_a", OPT_PATTERNS_SRC, &["--ir"]);
-    let ir_twice = compile_and_run(&dir, "ir_plain_b", OPT_PATTERNS_SRC, &["--ir"]);
-    assert_eq!(ir_once, ir_twice);
-    let asm = fs::read_to_string(dir.join("ir_plain_a.asm")).expect("asm");
-    assert!(asm.contains("cmovnz"), "нет cmov из select:\n{asm}");
+    let once = compile_and_run(&dir, "plain_a", OPT_PATTERNS_SRC, &[]);
+    let twice = compile_and_run(&dir, "plain_b", OPT_PATTERNS_SRC, &[]);
+    assert_eq!(once, twice);
+    let asm = fs::read_to_string(dir.join("plain_a.asm")).expect("asm");
+    assert!(asm.contains("cmov"), "нет cmov из select:\n{asm}");
     assert!(asm.contains("*2"), "нет lea с масштабом из muladd:\n{asm}");
 }
 
@@ -1017,14 +997,13 @@ const INLINE_SRC: &str = "(fn add3 ((a i64) (b i64) (c i64)) i64\n\
   (print.i64 acc)\n\
   (sys.exit (i64.and acc 127)))\n";
 
-/// `--ir` с IR-инлайном эквивалентен пути по умолчанию (обычный,
-/// `--no-inline`, `--bounds-check`), а `.asm` действительно без встроенных
-/// функций и детерминирован.
+/// IR-инлайн сохраняет поведение на всех наборах флагов, а `.asm`
+/// действительно без встроенных функций и детерминирован.
 #[test]
-fn inline_ir_matches_ast_behavior_and_removes_calls() {
+fn inline_ir_matches_flags_and_removes_calls() {
     let dir = workdir("inline_equiv");
+    let base = compile_and_run(&dir, "base", INLINE_SRC, &[]);
     for (index, flags) in [
-        vec![],
         vec!["--no-inline"],
         vec!["--bounds-check"],
         vec!["--no-inline", "--bounds-check"],
@@ -1032,15 +1011,12 @@ fn inline_ir_matches_ast_behavior_and_removes_calls() {
     .into_iter()
     .enumerate()
     {
-        let ast = compile_and_run(&dir, &format!("ast{index}"), INLINE_SRC, &flags);
-        let mut ir_flags = flags.clone();
-        ir_flags.push("--ir");
-        let ir = compile_and_run(&dir, &format!("ir{index}"), INLINE_SRC, &ir_flags);
-        assert_eq!(ir.0, ast.0, "{flags:?}: stdout");
-        assert_eq!(ir.1, ast.1, "{flags:?}: stderr");
-        assert_eq!(ir.2, ast.2, "{flags:?}: код возврата");
+        let other = compile_and_run(&dir, &format!("v{index}"), INLINE_SRC, &flags);
+        assert_eq!(other.0, base.0, "{flags:?}: stdout");
+        assert_eq!(other.1, base.1, "{flags:?}: stderr");
+        assert_eq!(other.2, base.2, "{flags:?}: код возврата");
     }
-    let plain = fs::read_to_string(dir.join("ir0.asm")).expect("asm ir0");
+    let plain = fs::read_to_string(dir.join("base.asm")).expect("asm base");
     assert!(
         !plain.contains("add3:"),
         "add3 должна быть встроена:\n{plain}"
@@ -1052,7 +1028,7 @@ fn inline_ir_matches_ast_behavior_and_removes_calls() {
         plain.contains("withalloc:"),
         "withalloc (alloc_aligned) должна остаться"
     );
-    let no_inline = fs::read_to_string(dir.join("ir1.asm")).expect("asm ir1");
+    let no_inline = fs::read_to_string(dir.join("v0.asm")).expect("asm v0");
     assert!(
         no_inline.contains("call add3") || no_inline.contains("add3:"),
         "--no-inline должен сохранить add3:\n{no_inline}"
@@ -1063,8 +1039,8 @@ fn inline_ir_matches_ast_behavior_and_removes_calls() {
     );
 }
 
-/// IR-инлайн проходит на всех 29 исходниках (после `vectorize`, с
-/// `vec_reduce` и без), результат верифицируется и детерминирован.
+/// IR-инлайн + IR-векторизация проходят на всех 29 исходниках
+/// (`vec_reduce=false/true`), результат верифицируется и детерминирован.
 #[test]
 fn inline_ir_passes_all_sources_and_is_deterministic() {
     let files = source_list();
@@ -1073,33 +1049,31 @@ fn inline_ir_passes_all_sources_and_is_deterministic() {
         let src = fs::read_to_string(path).unwrap();
         let prog = parse_program(&src);
         for vec_reduce in [false, true] {
-            let (vectorized, _) = vectorize::run(prog.clone(), vectorize::Options { vec_reduce });
-            let mut first = ir::build(&vectorized).expect("build");
-            ir::verify(&first, target::active())
-                .unwrap_or_else(|errors| panic!("{}: {errors:?}", path.display()));
-            let n1 = ir::inline::run(&mut first, ir::inline::Options { auto_inline: true });
+            let build = || {
+                let mut m = ir::build(&prog).expect("build");
+                ir::verify(&m, target::active()).expect("verify до inline");
+                let n = ir::inline::run(&mut m, ir::inline::Options { auto_inline: true });
+                ir::loops::run(&mut m, target::active(), ir::loops::Options { vec_reduce });
+                (m, n)
+            };
+            let (first, n1) = build();
             ir::verify(&first, target::active()).unwrap_or_else(|errors| {
-                panic!("{} (inline, vec={vec_reduce}): {errors:?}", path.display())
+                panic!("{} (vec={vec_reduce}): {errors:?}", path.display())
             });
-            let dump1 = ir::dump(&first);
-            assert!(!dump1.is_empty());
-
-            let mut second = ir::build(&vectorized).expect("build");
-            let n2 = ir::inline::run(&mut second, ir::inline::Options { auto_inline: true });
+            let (second, n2) = build();
             assert_eq!(
                 n1,
                 n2,
-                "{}: счётчик раскрытий недетерминирован",
+                "{}: счётчик встраиваний недетерминирован",
                 path.display()
             );
             assert_eq!(
-                dump1,
+                ir::dump(&first),
                 ir::dump(&second),
                 "{}: дамп недетерминирован",
                 path.display()
             );
-
-            let mut no_auto = ir::build(&vectorized).expect("build");
+            let mut no_auto = ir::build(&prog).expect("build");
             ir::inline::run(&mut no_auto, ir::inline::Options { auto_inline: false });
             ir::verify(&no_auto, target::active()).unwrap_or_else(|errors| {
                 panic!("{} (no auto, vec={vec_reduce}): {errors:?}", path.display())
@@ -1133,29 +1107,26 @@ const VECTORIZE_SRC: &str = "(fn _start () void\n\
   (print.f64 acc)\n\
   (sys.exit (i64.and (f64.to_i64 acc) 127)))\n";
 
-/// `ir::loops::analyze` даёт те же заметки и точные `span`, что AST-проход
-/// `vectorize`, на всех 29 исходниках при `vec_reduce` и `--no-inline`
-/// (именно эти заметки печатает `--opt-report`).
+/// `ir::loops::analyze` детерминирован на всех 29 исходниках при
+/// `auto_inline` и `vec_reduce` (именно эти заметки печатает `--opt-report`).
 #[test]
-fn ir_loops_analysis_matches_ast_vectorizer_notes() {
+fn ir_loops_analysis_is_deterministic_and_ir_consistent() {
     let files = source_list();
     assert_eq!(files.len(), 29);
     for path in &files {
         let src = fs::read_to_string(path).unwrap();
         let prog = parse_program(&src);
         for auto_inline in [true, false] {
-            let (inlined, _) = inline::run(prog.clone(), inline::Options { auto_inline });
-            let module = ir::build(&inlined).expect("build");
+            let mut module = ir::build(&prog).expect("build");
+            ir::inline::run(&mut module, ir::inline::Options { auto_inline });
             ir::verify(&module, target::active()).expect("verify");
             for vec_reduce in [false, true] {
-                let (_, ast_notes) =
-                    vectorize::run(inlined.clone(), vectorize::Options { vec_reduce });
-                let ir_notes = ir::loops::analyze(
+                let notes = ir::loops::analyze(
                     &module,
                     target::active(),
                     ir::loops::Options { vec_reduce },
                 );
-                let key = |note: &sandyc::vectorize::OptimizationNote| {
+                let key = |note: &OptimizationNote| {
                     (
                         note.function.clone(),
                         note.span,
@@ -1164,28 +1135,25 @@ fn ir_loops_analysis_matches_ast_vectorizer_notes() {
                         note.reason.as_str(),
                     )
                 };
-                let ast_keys: Vec<_> = ast_notes.iter().map(key).collect();
-                let ir_keys: Vec<_> = ir_notes.iter().map(key).collect();
-                assert_eq!(
-                    ast_keys,
-                    ir_keys,
-                    "{} (inline={auto_inline}, vec_reduce={vec_reduce}): заметки разошлись",
-                    path.display()
-                );
                 let again = ir::loops::analyze(
                     &module,
                     target::active(),
                     ir::loops::Options { vec_reduce },
                 );
-                assert_eq!(ir_keys, again.iter().map(key).collect::<Vec<_>>());
+                assert_eq!(
+                    notes.iter().map(key).collect::<Vec<_>>(),
+                    again.iter().map(key).collect::<Vec<_>>(),
+                    "{} (inline={auto_inline}, vec_reduce={vec_reduce}): заметки недетерминированы",
+                    path.display()
+                );
             }
         }
     }
 }
 
-/// Векторизация IR включается в `--ir`-конвейер: три стратегии дают
-/// `avx.*`-операции в IR/`.asm`, а поведение ELF совпадает с путём по
-/// умолчанию при `[]`, `--vec-reduce`, `--no-vec` и `--bounds-check`.
+/// Векторизация IR: три стратегии дают `avx.*`-операции в IR/`.asm`, а
+/// поведение ELF на наборах флагов `[]`, `--vec-reduce`, `--no-vec`,
+/// `--bounds-check` совпадает с эталонным выводом программы.
 #[test]
 fn ir_vectorize_emits_vector_code_and_preserves_behavior() {
     // Библиотечный контур: заметки и содержимое дампа.
@@ -1234,11 +1202,12 @@ fn ir_vectorize_emits_vector_code_and_preserves_behavior() {
     assert_eq!(dump, ir::dump(&m2), "IR-векторизация недетерминирована");
     assert_eq!(notes.len(), notes2.len());
 
-    // CLI: поведение `--ir` и default совпадает; `.asm` пути `--ir`
-    // содержит AVX-инструкции (vmovups/vbroadcastsd/vblendvpd).
+    // CLI: каждый набор флагов собирается и даёт один и тот же результат
+    // (алгоритм на целых/ровных double; --vec-reduce меняет только порядок
+    // округления, на этих данных совпадает).
     let dir = workdir("vec_equiv");
+    let base = compile_and_run(&dir, "base", VECTORIZE_SRC, &[]);
     for (index, flags) in [
-        vec![],
         vec!["--vec-reduce"],
         vec!["--no-vec"],
         vec!["--bounds-check"],
@@ -1246,15 +1215,12 @@ fn ir_vectorize_emits_vector_code_and_preserves_behavior() {
     .into_iter()
     .enumerate()
     {
-        let ast = compile_and_run(&dir, &format!("ast{index}"), VECTORIZE_SRC, &flags);
-        let mut ir_flags = flags.clone();
-        ir_flags.push("--ir");
-        let ir = compile_and_run(&dir, &format!("ir{index}"), VECTORIZE_SRC, &ir_flags);
-        assert_eq!(ir.0, ast.0, "{flags:?}: stdout");
-        assert_eq!(ir.1, ast.1, "{flags:?}: stderr");
-        assert_eq!(ir.2, ast.2, "{flags:?}: код возврата");
+        let other = compile_and_run(&dir, &format!("v{index}"), VECTORIZE_SRC, &flags);
+        assert_eq!(other.0, base.0, "{flags:?}: stdout");
+        assert_eq!(other.1, base.1, "{flags:?}: stderr");
+        assert_eq!(other.2, base.2, "{flags:?}: код возврата");
     }
-    let plain = fs::read_to_string(dir.join("ir0.asm")).expect("asm ir0");
+    let plain = fs::read_to_string(dir.join("base.asm")).expect("asm base");
     assert!(
         plain.contains("vmovups"),
         "нет векторных загрузок:\n{plain}"
@@ -1263,12 +1229,12 @@ fn ir_vectorize_emits_vector_code_and_preserves_behavior() {
         plain.contains("vblendvpd"),
         "нет маскированного blend:\n{plain}"
     );
-    let reduced = fs::read_to_string(dir.join("ir1.asm")).expect("asm ir1");
+    let reduced = fs::read_to_string(dir.join("v0.asm")).expect("asm v0");
     assert!(
         reduced.contains("avx.reduce_add_pd") || reduced.contains("vhaddpd"),
         "нет редукции:\n{reduced}"
     );
-    let no_vec = fs::read_to_string(dir.join("ir2.asm")).expect("asm ir2");
+    let no_vec = fs::read_to_string(dir.join("v1.asm")).expect("asm v1");
     assert!(
         !no_vec.contains("avx.load_pd"),
         "--no-vec не должен векторизовать:\n{no_vec}"
@@ -1307,9 +1273,8 @@ fn ir_vectorize_all_sources_verified_and_deterministic() {
                 target::active(),
                 ir::loops::Options { vec_reduce },
             );
-            let key = |n: &sandyc::vectorize::OptimizationNote| {
-                (n.span, n.loop_span, n.status.as_str(), n.reason.as_str())
-            };
+            let key =
+                |n: &OptimizationNote| (n.span, n.loop_span, n.status.as_str(), n.reason.as_str());
             assert_eq!(
                 notes1.iter().map(key).collect::<Vec<_>>(),
                 notes2.iter().map(key).collect::<Vec<_>>(),
@@ -1344,92 +1309,50 @@ fn ir_vectorize_respects_target_vector_width() {
     ir::verify(&m, &narrow).expect("verify");
 }
 
-// ---------- E58-06: текстовые пепхолы — явная пометка AST-only ----------
+// ---------- E58-07: удаление старого AST-пути ----------
 
-/// Решение E58-06 зафиксировано в коде/документации: `peephole.rs` —
-/// явно помеченный временный текстовый этап только AST-кодогена; `--ir`-путь
-/// (`lower.rs` и `src/ir/`) от `peephole`/`deferred_insert_offset` не зависит;
-/// замер отключения и пробного IR-прохода записан в план и результаты.
+/// Старый AST-путь удалён: нет `src/inline.rs`, `src/vectorize.rs`,
+/// `peephole.rs`, AST-кодогена в `codegen.rs`; `.asm` по умолчанию — из
+/// IR-lowering (`__ir_bb_*`), а `--ir` в CLI отсутствует.
 #[test]
-fn peephole_is_marked_ast_only_text_stage() {
-    let peephole = read("src/backend/x86_64/peephole.rs");
-    for needle in ["E58-06", "текстовый этап", "AST-кодоген", "E58-07", "--ir"]
-    {
-        assert!(
-            peephole.contains(needle),
-            "в peephole.rs нет пометки `{needle}`"
-        );
+fn ast_path_removed_from_codebase() {
+    for gone in [
+        "src/inline.rs",
+        "src/vectorize.rs",
+        "src/backend/x86_64/peephole.rs",
+    ] {
+        assert!(!repo().join(gone).exists(), "{gone} должен быть удалён");
     }
     let codegen = read("src/backend/x86_64/codegen.rs");
-    for needle in ["E58-06", "E58-07", "text-only", "try_deferred_increment"] {
-        let needle = if needle == "text-only" {
-            "текстовый этап только AST-кодогена"
-        } else {
-            needle
-        };
-        assert!(
-            codegen.contains(needle),
-            "в codegen.rs нет пометки `{needle}`"
-        );
-    }
-    // AST-путь по умолчанию по-прежнему использует текстовый этап.
-    assert!(
-        codegen.contains("use super::peephole::{deferred_insert_offset, stmt_blocks_deferred};")
-    );
-    assert!(codegen.contains("try_deferred_increment(body)?"));
-
-    // `--ir` lowering не ссылается на текстовый пепхол (комментарии не в счёт).
-    let lower = read("src/backend/x86_64/lower.rs");
-    let lower_code = strip_code(&lower);
     for banned in [
+        "fn generate_with",
+        "fn gen_stmt",
+        "fn gen_fn",
+        "fn gen_block",
+        "fn try_deferred_increment",
+        "fn cmov_rombus",
+        "fn zero_add_arms",
+        "fn begin_loop_promotion",
         "peephole",
-        "deferred_insert_offset",
-        "stmt_blocks_deferred",
-        "try_deferred_increment",
     ] {
         assert!(
-            !lower_code.contains(banned),
-            "lower.rs ссылается на `{banned}`"
+            !codegen.contains(banned),
+            "в codegen.rs остался AST-путь: `{banned}`"
         );
     }
-    // Архитектурно-нейтральный src/ir/ не зависит от AST-пепхола.
-    let mut files = Vec::new();
-    collect_rs(&repo().join("src/ir"), &mut files);
-    files.sort();
-    for file in &files {
-        let text = fs::read_to_string(file).unwrap();
-        let code = strip_code(&text);
-        for banned in [
-            "peephole",
-            "deferred_insert_offset",
-            "stmt_blocks_deferred",
-            "try_deferred_increment",
-            "line_rw",
-        ] {
-            assert!(
-                !code.contains(banned),
-                "{}: ссылка на `{banned}` в src/ir/",
-                file.display()
-            );
-        }
-    }
+    let main_rs = read("src/main.rs");
+    let main_code = strip_code(&main_rs);
+    assert!(!main_code.contains("crate::inline"));
+    assert!(!main_code.contains("vectorize::"));
+    assert!(main_code.contains("ir::inline::run"));
+    assert!(main_code.contains("ir::loops::run"));
+    let lib = read("src/lib.rs");
+    assert!(!lib.contains("pub mod vectorize;"));
+    assert!(!lib.contains("pub mod inline;"));
 
-    // Документы фиксируют решение и замер.
+    // Документы фиксируют закрытие E58-07.
     let stage = read("docs/plans/stage-58.md");
-    assert!(stage.contains("### E58-06"));
-    assert!(stage.contains("Статус: **закрыт 25.12.2026**"));
-    for needle in [
-        "400 834 919",
-        "493 983 661",
-        "1 632 735 267",
-        "1 711 804 685",
-        "текстовым этапом",
-    ] {
-        assert!(stage.contains(needle), "в stage-58.md нет `{needle}`");
-    }
+    assert!(stage.contains("### E58-07"));
     let results = read("docs/results.md");
-    assert!(results.contains("E58-06"));
-    for needle in ["400 834 919", "493 983 661"] {
-        assert!(results.contains(needle), "в results.md нет `{needle}`");
-    }
+    assert!(results.contains("E58-07"));
 }

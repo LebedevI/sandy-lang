@@ -79,7 +79,10 @@ fn inline_expands_without_call() {
         !asm.contains("addmul:"),
         "inline fn не должна иметь код:\n{asm}"
     );
-    assert!(asm.contains("__inl_0_") && asm.contains("__inl_1_"));
+    assert!(
+        asm.matches("imul").count() >= 2,
+        "тело addmul не развёрнуто в арифметику:\n{asm}"
+    );
 }
 
 /// Вложенный вызов `(call f (call f x))` в одном выражении и в теле цикла.

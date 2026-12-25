@@ -22,7 +22,7 @@ const SPEC_BYTES: usize = 37_389;
 const SPEC_SHA256: &str = "89ee73d81d351b1c47eef4c23561696eadcae0cb53751a22b0bdf237fcf68023";
 /// Baseline `.asm` для `examples/02_while_sum.sl` (кодоген не менялся).
 const ASM_02_WHILE_SUM_SHA256: &str =
-    "ae73a6ab033cbe47944478f05653409029023766aaa2a5591a6d3bc8dad6f69a";
+    "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

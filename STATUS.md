@@ -27,8 +27,8 @@
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 46
-- src_loc: 31896
+- src_files: 44
+- src_loc: 29041
 <!-- status:facts:end -->
 
 ## Реализованные возможности

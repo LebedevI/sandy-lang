@@ -588,7 +588,7 @@ fn json_report_shape_and_dump_spec_v2() {
 /// добавить без отдельного этапа и приёмки.
 #[test]
 fn point5_no_new_vectorization_kinds() {
-    use sandyc::vectorize::{OptimizationCategory, OptimizationReason};
+    use sandyc::optnote::{OptimizationCategory, OptimizationReason};
 
     let applied: Vec<&str> = OptimizationReason::ALL
         .iter()

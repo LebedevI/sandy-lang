@@ -111,17 +111,22 @@ fn dot64_fast_has_no_stack_traffic() {
     assert_eq!(exit_code(&d), 192);
 
     let asm = asm_of(&d);
-    let body: Vec<&str> = asm
-        .lines()
-        .skip_while(|l| !l.starts_with("dot64_fast:"))
-        .take_while(|l| !l.starts_with("_start:"))
-        .collect();
-    let body = body.join("\n");
-    let hot = body
-        .split_once("lbl_while_body")
-        .map(|(_, rest)| rest)
+    let lines: Vec<&str> = asm.lines().collect();
+    let fi = lines
+        .iter()
+        .position(|l| l.starts_with("dot64_fast:"))
+        .expect("нет dot64_fast");
+    let leave = (fi..lines.len())
+        .find(|&i| lines[i].trim() == "leave")
+        .expect("нет leave в dot64_fast");
+    let cond = (fi..leave)
+        .find(|&i| lines[i].contains("; (условие)"))
         .expect("в dot64_fast нет цикла");
-    let hot = hot.split_once("leave").map(|(a, _)| a).unwrap_or(hot);
+    let labels: Vec<usize> = (fi..=cond)
+        .filter(|&i| lines[i].trim_start().starts_with("__ir_bb_"))
+        .collect();
+    let start = labels[labels.len().saturating_sub(3)];
+    let hot = lines[start..=leave].join("\n");
 
     assert!(
         !hot.contains("[rsp]") && !hot.contains("[rbp]"),

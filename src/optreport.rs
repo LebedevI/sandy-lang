@@ -8,22 +8,21 @@
 //! `scripts/opt-loop.sh` (гейты `--verify` + `sldiff` + замер медиан).
 //!
 //! Команда не создаёт артефактов и не запускает `nasm`/`ld`: лексер → парсер →
-//! sema → inline → (если включена) vectorize.
+//! sema → IR → `ir::inline` → (если включена) `ir::loops::analyze`.
 
 use std::path::Path;
 
 use crate::diagnostic::{
     Diagnostic, DiagnosticCode, Stage, escape_json, render_diagnostics, render_span,
 };
-use crate::inline;
 use crate::ir;
 use crate::lexer;
 use crate::limits::read_source_limited;
+use crate::optnote::{OptimizationNote, OptimizationReason, OptimizationStatus};
 use crate::parser;
 use crate::sema;
 use crate::spec;
 use crate::target;
-use crate::vectorize::{OptimizationNote, OptimizationReason, OptimizationStatus};
 
 /// Версия схемы отчёта (этап 57).
 pub const OPT_REPORT_SCHEMA_VERSION: u32 = 1;
@@ -83,16 +82,7 @@ fn analyze(src: &str, opts: Options) -> Result<Vec<OptimizationNote>, Vec<Diagno
     let tokens = lexer::tokenize(src)?;
     let program = parser::parse(&tokens)?;
     sema::check(&program)?;
-    let (program, _inlined) = inline::run(
-        program,
-        inline::Options {
-            auto_inline: opts.auto_inline,
-        },
-    );
-    if !opts.vectorize {
-        return Ok(Vec::new());
-    }
-    let module = ir::build(&program).map_err(|errors| {
+    let mut module = ir::build(&program).map_err(|errors| {
         vec![
             Diagnostic::new(
                 DiagnosticCode::Codegen,
@@ -103,6 +93,27 @@ fn analyze(src: &str, opts: Options) -> Result<Vec<OptimizationNote>, Vec<Diagno
             .with_detail("reason", "ir_build_failed"),
         ]
     })?;
+    ir::inline::run(
+        &mut module,
+        ir::inline::Options {
+            auto_inline: opts.auto_inline,
+        },
+    );
+    if let Err(errors) = ir::verify(&module, target::active()) {
+        let error = &errors[0];
+        return Err(vec![
+            Diagnostic::new(
+                DiagnosticCode::Codegen,
+                Stage::Codegen,
+                error.span,
+                format!("IR не прошёл верификацию: {}", error.message),
+            )
+            .with_detail("reason", "ir_verify_failed"),
+        ]);
+    }
+    if !opts.vectorize {
+        return Ok(Vec::new());
+    }
     Ok(ir::loops::analyze(
         &module,
         target::active(),

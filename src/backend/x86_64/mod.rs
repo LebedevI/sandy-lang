@@ -1,18 +1,15 @@
 //! Backend x86-64 (`x86_64`): реализация [`Backend`](super::Backend) поверх
-//! кодогенератора NASM под Sandy Bridge. Перенесён из `src/codegen.rs`
-//! на этапе 56 без изменения логики.
+//! понижения типизированного IR в NASM под Sandy Bridge.
 //!
-//! E58-06: `peephole` — явно помеченный временный текстовый этап только
-//! AST-кодогена (путь по умолчанию); `--ir`-lowering его не использует,
-//! удалить/заменить при E58-07.
+//! E58-07: прежний AST-кодоген, текстовый пепхол (`peephole.rs`), AST-инлайн
+//! и AST-векторизация удалены; эмиттеры операций и рантайма остались в
+//! `codegen.rs`/`runtime.rs`, а понижение IR — в `lower.rs`.
 
 pub mod abi;
 pub mod codegen;
-pub mod peephole;
 pub mod registers;
 pub mod runtime;
 
-use crate::ast::Program;
 use crate::diagnostic::Diagnostic;
 use crate::target::{self, TargetDescription};
 
@@ -33,14 +30,6 @@ impl Backend for X86_64Backend {
 
     fn target(&self) -> &'static TargetDescription {
         target::active()
-    }
-
-    fn emit(&self, prog: &Program, opts: &EmitOptions) -> Result<Artifact, Vec<CodegenError>> {
-        let cfg = codegen::CodegenConfig {
-            bounds_check: opts.bounds_check,
-            source_path: opts.source_path.clone(),
-        };
-        codegen::generate_with(prog, cfg).map(|asm| Artifact { asm })
     }
 
     fn emit_ir(

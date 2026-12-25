@@ -24,8 +24,8 @@ use crate::ir::Func;
 use crate::ir::inst::{ConstValue, SlotId};
 use crate::ir::loops::{Access, BodyOp, LoopInfo, StmtIr, Val};
 use crate::ir::types;
+use crate::optnote::OptimizationReason;
 use crate::target::TargetDescription;
-use crate::vectorize::OptimizationReason;
 
 /// Число независимых векторных аккумуляторов в редукции (`--vec-reduce`).
 /// Подбирается замером b6_dot_f64 на Sandy Bridge (латентность vaddpd = 3 такта).

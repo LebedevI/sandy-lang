@@ -181,7 +181,10 @@ fn bounds_check_keeps_branches() {
         !asm.contains("cmovnz"),
         "с --bounds-check cmov не применяется"
     );
-    assert!(asm.contains("lbl_else"), "с --bounds-check — обычные ветки");
+    assert!(
+        asm.contains("jl __ir_bb_") && asm.contains("jmp __ir_bb_"),
+        "с --bounds-check — обычные ветки"
+    );
     let (code, out, err) = run(&d);
     assert_eq!(code, 0, "stderr: {err}");
     assert_eq!(out, "5\n9\n");

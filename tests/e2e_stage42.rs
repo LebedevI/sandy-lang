@@ -87,8 +87,9 @@ fn run(dir: &Path, bench: &str) -> (i32, String) {
     )
 }
 
-/// Регион внутреннего векторного цикла: от `lbl_while_body_*` с маркером до
-/// условного перехода условия (включая `cmp`/`jcc`).
+/// Регион внутреннего векторного цикла (IR-lowering): от метки тела
+/// (предшествует заголовку в раскладке) до условного перехода заголовка
+/// включительно.
 fn loop_region(asm: &str, marker: &str) -> String {
     let lines: Vec<&str> = asm.lines().collect();
     let m = lines
@@ -97,17 +98,18 @@ fn loop_region(asm: &str, marker: &str) -> String {
         .unwrap_or_else(|| panic!("нет `{marker}` в asm"));
     let start = (0..=m)
         .rev()
-        .find(|&i| lines[i].trim_start().starts_with("lbl_while_body_"))
-        .expect("нет метки тела цикла перед маркером");
-    let mut end = (m..lines.len())
-        .find(|&i| lines[i].trim_start().starts_with("lbl_while_cond_"))
-        .expect("нет метки условия цикла после маркера");
-    while end + 1 < lines.len() {
-        end += 1;
+        .find(|&i| lines[i].trim_start().starts_with("__ir_bb_"))
+        .expect("нет метки блока перед маркером");
+    let header = (start + 1..lines.len())
+        .find(|&i| lines[i].trim_start().starts_with("__ir_bb_"))
+        .expect("нет метки заголовка после тела");
+    let mut end = header;
+    while end < lines.len() {
         let t = lines[end].trim();
         if t.starts_with('j') && !t.starts_with("jmp") {
             break;
         }
+        end += 1;
     }
     lines[start..=end].join("\n")
 }
@@ -128,7 +130,7 @@ fn o1_constant_vector_bound_is_folded() {
     let asm = compile(&dir, "b4_axpy_f64", &[]);
     let region = loop_region(&asm, "vmulpd");
     assert!(
-        region.contains("cmp r9, 65532") && region.contains("jle "),
+        region.contains("cmp rdi, 65532") && region.contains("jle "),
         "граница 65532 не свёрнута:\n{region}"
     );
     assert!(
@@ -140,7 +142,7 @@ fn o1_constant_vector_bound_is_folded() {
     let asm5 = compile(&dir, "b5_scale_f32", &[]);
     let region5 = loop_region(&asm5, "vmulps");
     assert!(
-        region5.contains("cmp r9, 131064") && region5.contains("jle "),
+        region5.contains("cmp rdi, 131064") && region5.contains("jle "),
         "b5: граница не свёрнута:\n{region5}"
     );
     assert_eq!(count_instructions(&region5), 6, "b5: {region5}");
@@ -153,16 +155,21 @@ fn o2_loads_fold_into_vex_arithmetic() {
     let asm = compile(&dir, "b4_axpy_f64", &[]);
     let region = loop_region(&asm, "vmulpd");
     assert!(
-        region.contains("vmulpd ymm2, ymm1, [rsi+r9*8]"),
+        region
+            .lines()
+            .any(|l| l.contains("vmulpd ymm") && l.contains("[rax+rdi*8]")),
         "нет складки нагрузки в vmulpd:\n{region}"
     );
     assert!(
-        region.contains("vaddpd ymm2, ymm2, [rdi+r9*8]"),
+        region
+            .lines()
+            .any(|l| l.contains("vaddpd ymm") && l.contains("[rcx+rdi*8]")),
         "нет складки нагрузки в vaddpd:\n{region}"
     );
     assert!(
-        !region.contains("vmovups ymm3, [rsi+r9*8]")
-            && !region.contains("vmovups ymm3, [rdi+r9*8]"),
+        !region
+            .lines()
+            .any(|l| l.trim_start().starts_with("vmovups ymm")),
         "загрузка осталась отдельной:\n{region}"
     );
 
@@ -173,11 +180,15 @@ fn o2_loads_fold_into_vex_arithmetic() {
     let asm5 = compile(&dir, "b5_scale_f32", &[]);
     let region5 = loop_region(&asm5, "vmulps");
     assert!(
-        region5.contains("vmulps ymm3, ymm1, [rsi+r9*4]"),
+        region5
+            .lines()
+            .any(|l| l.contains("vmulps ymm") && l.contains("[rax+rdi*4]")),
         "нет складки нагрузки в vmulps:\n{region5}"
     );
     assert!(
-        !region5.contains("vmovups ymm4, [rsi+r9*4]"),
+        !region5
+            .lines()
+            .any(|l| l.trim_start().starts_with("vmovups ymm")),
         "загрузка b5 осталась отдельной:\n{region5}"
     );
     let (code, out) = run(&dir, "b5_scale_f32");
@@ -285,7 +296,7 @@ fn o4_zero_accumulator_preserves_signed_zero() {
     );
     let asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
     assert!(
-        asm.contains("(нулевой вектор цикла"),
+        asm.contains("(нулевой вектор"),
         "O4 не сработала на тестовой программе:\n{asm}"
     );
     let (code, stdout) = run(&dir, "prog");

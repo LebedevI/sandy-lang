@@ -221,13 +221,20 @@ fn self_bench_speeds_up() {
     );
 
     let asm = std::fs::read_to_string(dir.join("self_bench.asm")).unwrap();
-    // тело горячего цикла — от метки тела до обратного перехода
-    let body_start = asm.rfind("lbl_while_body_").expect("нет метки тела цикла");
-    let body = &asm[body_start..];
-    let body = match body.find("\n    j") {
-        Some(p) => &body[..p],
-        None => body,
-    };
+    // тело горячего цикла — блок IR, содержащий векторные умножения
+    let lines: Vec<&str> = asm.lines().collect();
+    let mul = lines
+        .iter()
+        .position(|l| l.contains("vmulps"))
+        .expect("нет векторного умножения");
+    let start = (0..=mul)
+        .rev()
+        .find(|&i| lines[i].trim_start().starts_with("__ir_bb_"))
+        .expect("нет метки блока");
+    let end = (start + 1..lines.len())
+        .find(|&i| lines[i].trim_start().starts_with("__ir_bb_"))
+        .unwrap_or(lines.len());
+    let body = lines[start..end].join("\n");
     assert!(
         !body.contains("vmovap"),
         "в теле горячего цикла остались копии:\n{body}"

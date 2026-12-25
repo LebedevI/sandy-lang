@@ -11,13 +11,13 @@ use std::process::{Command, Output};
 use sandyc::codegen::MMAP_CAP;
 use sandyc::diagnostic::{DiagnosticCode, DiagnosticKind};
 use sandyc::interp::{DEFAULT_MAX_STEPS, MAX_CALL_DEPTH};
+use sandyc::optnote::{OptimizationCategory, OptimizationReason};
 use sandyc::parser::MAX_NESTING;
 use sandyc::sema::{BUILTIN_OPS, MAX_INT_PARAMS, MAX_VEC_PARAMS};
 use sandyc::spec::{
     DEFAULT_SLDIFF_MAX_STEPS, DEFAULT_SLDIFF_TIMEOUT_MS, OP_CATEGORIES, REPORT_SCHEMA_VERSION,
     SPEC_VERSION,
 };
-use sandyc::vectorize::{OptimizationCategory, OptimizationReason};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 

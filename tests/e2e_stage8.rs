@@ -41,6 +41,36 @@ fn exit_code(dir: &Path) -> i32 {
     run.status.code().expect("процесс убит сигналом")
 }
 
+/// Регион цикла в IR-asm: от блока-инициализации перед телом до условного
+/// перехода заголовка (включительно). `cond_ordinal` — номер `; (условие)`
+/// в порядке появления в asm.
+fn ir_loop_region(asm: &str, cond_ordinal: usize) -> String {
+    let lines: Vec<&str> = asm.lines().collect();
+    let conds: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.contains("; (условие)"))
+        .map(|(i, _)| i)
+        .collect();
+    let ci = *conds
+        .get(cond_ordinal)
+        .unwrap_or_else(|| panic!("нет условия №{cond_ordinal}: {conds:?}"));
+    let labels: Vec<usize> = (0..=ci)
+        .filter(|&i| lines[i].trim_start().starts_with("__ir_bb_"))
+        .collect();
+    assert!(labels.len() >= 3, "мало меток блоков перед условием");
+    let start = labels[labels.len() - 3];
+    let mut end = ci;
+    while end < lines.len() {
+        let t = lines[end].trim();
+        if t.starts_with('j') && !t.starts_with("jmp") {
+            break;
+        }
+        end += 1;
+    }
+    lines[start..=end].join("\n")
+}
+
 fn asm_of(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("prog.asm")).expect("нет .asm")
 }
@@ -51,13 +81,17 @@ fn asm_of(dir: &Path) -> String {
 fn zero_broadcast_uses_xor_idiom() {
     let src = r#"
 (fn _start () void
-  (let (p ptr) (alloc_aligned 64 64))
+  (let (p ptr) (alloc_aligned 128 64))
   (let (z vec8f) (avx.broadcast_ss (i64.to_f32 0)))
   (avx.store_ps p 0 z)
   (let (nz vec8f) (avx.broadcast_ss (i64.to_f32 2)))
+  (avx.store_ps p 32 nz)
   (let (zd vec4d) (avx.broadcast_sd (i64.to_f64 0)))
+  (avx.store_pd p 0 zd)
   (let (z4 vec4f) (sse.broadcast_ss (i64.to_f32 0)))
+  (sse.store_ps p 64 z4)
   (let (z4i vec4i) (sse.broadcast_epi32 0))
+  (sse.store_epi32 p 80 z4i)
   (sys.exit (load.i64 p 0)))
 "#;
     let d = compile_ok("zero_bcast", src);
@@ -124,15 +158,9 @@ fn nested_loop_has_no_frame_traffic() {
     assert_eq!(exit_code(&d), 60); // (1+2+3+4)*2*3 = 60
 
     let asm = asm_of(&d);
-    let start = asm.find("; ---- функция _start ----").expect("нет _start");
-    let body = &asm[start..];
-    let first = body.find("; (while ...)").expect("нет первого цикла");
-    let second = body[first + 1..]
-        .find("; (while ...)")
-        .expect("нет вложенного цикла")
-        + first
-        + 1;
-    let hot = &body[second..];
+    // Внутренний цикл — первое условие в IR-asm (заголовок эмитится после
+    // своего тела, поэтому внешний заголовок идёт позже).
+    let hot = ir_loop_region(&asm, 0);
     assert!(
         !hot.contains("[rbp") && !hot.contains("[rsp"),
         "во вложенном цикле остались обращения к кадру:\n{hot}"
@@ -148,15 +176,8 @@ fn bench_dot_v3_outer_loop_is_clean() {
     assert_eq!(exit_code(&d), 192);
 
     let asm = asm_of(&d);
-    let start = asm.find("; ---- функция _start ----").expect("нет _start");
-    let body = &asm[start..];
-    let first = body.find("; (while ...)").expect("нет цикла заполнения");
-    let second = body[first + 1..]
-        .find("; (while ...)")
-        .expect("нет основного цикла")
-        + first
-        + 1;
-    let hot = &body[second..];
+    // Второе условие — основной векторный цикл (первое — цикл заполнения).
+    let hot = ir_loop_region(&asm, 1);
 
     for bad in ["vbroadcastss", "vcvtsi2ss", "[rbp", "[rsp"] {
         assert!(

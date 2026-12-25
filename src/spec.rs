@@ -15,9 +15,9 @@ use crate::diagnostic::{DiagnosticCode, escape_json, recommendation_for};
 use crate::interp::{DEFAULT_MAX_STEPS, MAX_CALL_DEPTH};
 use crate::limits::MAX_SOURCE_BYTES;
 use crate::memory::MAX_MEMORY;
+use crate::optnote::{OptimizationCategory, OptimizationReason};
 use crate::parser::MAX_NESTING;
 use crate::sema::{BUILTIN_OPS, BuiltinOp, MAX_INT_PARAMS, MAX_VEC_PARAMS};
-use crate::vectorize::{OptimizationCategory, OptimizationReason};
 
 pub const SPEC_VERSION: u32 = 3;
 pub const REPORT_SCHEMA_VERSION: u32 = 3;

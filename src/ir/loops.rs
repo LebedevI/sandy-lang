@@ -23,9 +23,9 @@ use crate::ir::block::{Block, BlockId, Term, predecessors, reachable};
 use crate::ir::inst::{Const, ConstValue, Inst, InstKind, Operand, Rvalue, Slot, SlotId, SlotKind};
 use crate::ir::plan::{self, Elem, Plan, PlanOutcome, REDUCE_ACCS};
 use crate::ir::{Func, Module};
+use crate::optnote::{OptimizationNote, OptimizationReason, OptimizationStatus};
 use crate::sema;
 use crate::target::TargetDescription;
-use crate::vectorize::{OptimizationNote, OptimizationStatus};
 
 // ---------- модель IR-выражений и операторов тела цикла ----------
 
@@ -791,6 +791,17 @@ fn analyze_module(
         let mut accepted: Vec<Accepted> = Vec::new();
         for nl in &loops {
             let Some(info) = build_loop_info(f, nl) else {
+                // Цикл не разобран как канонический while-регион (ret в теле,
+                // неизвестная форма и т. п.) — как и AST-векторизатор,
+                // фиксируем машинный отказ, а не молчим.
+                notes.push(OptimizationNote {
+                    function: f.name.clone(),
+                    span: nl.span,
+                    loop_span: nl.span,
+                    pass: "vectorize",
+                    status: OptimizationStatus::Rejected,
+                    reason: OptimizationReason::UnsupportedExpression,
+                });
                 continue;
             };
             let _ = &loops_map;
@@ -1735,8 +1746,8 @@ fn tree_sum(names: &[SlotId], sfx: &str, span: Span) -> Val {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::optnote::OptimizationReason;
     use crate::target;
-    use crate::vectorize::OptimizationReason;
 
     fn module(src: &str) -> Module {
         let tokens = crate::lexer::tokenize(src).expect("лексер");

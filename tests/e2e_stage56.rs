@@ -1,24 +1,24 @@
 //! Этап 56: backend trait, `backend/x86_64` и платформенный слой.
 //!
 //! Проверяет контракт `sandyc::backend::Backend` (`active()`, `name()`,
-//! `target()`, `emit()` = прежний `codegen::generate_with`), побайтовую
-//! неизменность `.asm` (sha256 baseline этапа 55), границу backend'а
-//! (вне `src/backend/` и `src/target/` нет x86-регистров в коде), перенос
-//! тулчейна в `src/platform/linux_x86_64.rs` (round-trip nasm+ld, `--strip`,
-//! диагностики `E_TOOL_NOT_FOUND`), детерминизм `.asm`/ELF и закрытие этапа.
+//! `target()`, `emit_ir()` = CLI `-S`), golden `.asm` пути по умолчанию
+//! (E58-07: IR-lowering), границу backend'а (вне `src/backend/` и
+//! `src/target/` нет x86-регистров в коде), перенос тулчейна в
+//! `src/platform/linux_x86_64.rs` (round-trip nasm+ld, `--strip`, диагностики
+//! `E_TOOL_NOT_FOUND`), детерминизм `.asm`/ELF и закрытие этапа.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use sandyc::backend::{self, Backend, EmitOptions};
-use sandyc::{codegen, lexer, parser, platform, sema, target};
+use sandyc::{codegen, ir, lexer, parser, platform, sema, target};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
-/// Baseline `.asm` этапа 55 (кодоген и ABI не менялись).
+/// Golden `.asm` пути по умолчанию (E58-07: единственный путь — IR-lowering).
 const ASM_02_WHILE_SUM_SHA256: &str =
-    "ae73a6ab033cbe47944478f05653409029023766aaa2a5591a6d3bc8dad6f69a";
+    "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
 const ASM_03_VEC8F_SHA256: &str =
-    "dad5d94edd67fc19e5a707aaf301f656f2f1589f2bab797d99851fad06bedd46";
+    "304c14eda2c6dca3f85c5d55e2a3003827b18479a3e818d18b189a53edd7a95b";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -129,21 +129,29 @@ fn backend_trait_contract() {
     assert_eq!(sandyc::backend::x86_64::X86_64.name(), "x86_64");
 
     let prog = parse_program(SAMPLE);
+    let mut module = ir::build(&prog).expect("build");
+    ir::inline::run(&mut module, ir::inline::Options { auto_inline: true });
+    ir::verify(&module, target::active()).expect("verify");
+    let dir = workdir("emit_ir");
+    std::fs::write(dir.join("sample.sl"), SAMPLE).unwrap();
     for bounds_check in [false, true] {
         let opts = EmitOptions {
             bounds_check,
             source_path: Some("sample.sl".to_string()),
         };
-        let artifact = active.emit(&prog, &opts).expect("emit без ошибок");
-        let legacy = codegen::generate_with(
-            &prog,
-            codegen::CodegenConfig {
-                bounds_check,
-                source_path: Some("sample.sl".to_string()),
-            },
-        )
-        .expect("generate_with без ошибок");
-        assert_eq!(artifact.asm, legacy, "backend::emit разошёлся с codegen");
+        let artifact = active.emit_ir(&module, &opts).expect("emit_ir без ошибок");
+        let mut args = vec!["sample.sl", "-S"];
+        if bounds_check {
+            args.push("--bounds-check");
+        }
+        let out = run(&args, &dir);
+        assert!(
+            out.status.success(),
+            "CLI -S: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let cli = std::fs::read_to_string(dir.join("sample.asm")).unwrap();
+        assert_eq!(artifact.asm, cli, "backend::emit_ir разошёлся с CLI -S");
         assert!(artifact.asm.contains("default rel"));
         assert!(artifact.asm.lines().nth(1).unwrap().starts_with("; Цель:"));
     }
@@ -152,12 +160,10 @@ fn backend_trait_contract() {
     let defaults = EmitOptions::default();
     assert!(!defaults.bounds_check);
     assert!(defaults.source_path.is_none());
-    let plain = active.emit(&prog, &defaults).expect("emit defaults");
-    assert_eq!(
-        plain.asm,
-        codegen::generate(&prog).expect("generate"),
-        "EmitOptions::default() должен совпадать с generate()"
-    );
+    let plain = active
+        .emit_ir(&module, &defaults)
+        .expect("emit_ir defaults");
+    assert!(plain.asm.contains("default rel"));
 }
 
 #[test]
@@ -304,7 +310,7 @@ fn platform_owns_toolchain() {
     }
     assert!(main_code.contains("platform::linux_x86_64::find_assembler"));
     assert!(main_code.contains("platform::linux_x86_64::link"));
-    assert!(main_code.contains("backend::active().emit"));
+    assert!(main_code.contains("backend::active().emit_ir"));
 
     // Платформенный модуль содержит тулчейн и константы окружения.
     let platform_src = read("src/platform/linux_x86_64.rs");
