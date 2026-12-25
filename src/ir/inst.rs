@@ -128,6 +128,16 @@ pub enum Rvalue {
         stack_top: Operand,
         arg: Operand,
     },
+    /// Безветвевой выбор `cond != 0 ? then_value : else_value` (E58-03,
+    /// аналог `cmov_rombus` кодогена): `cond` — `i64`, ветви — `i64`/`u64`.
+    Select {
+        cond: Operand,
+        then_value: Operand,
+        else_value: Operand,
+    },
+    /// Линейное целочисленное выражение `x * mul + add` (E58-03, аналог
+    /// `mul_scale` кодогена): `mul ∈ {3,5,9}`, `add` влезает в 32 бита.
+    MulAddConst { x: Operand, mul: i64, add: i64 },
 }
 
 /// Вид инструкции.

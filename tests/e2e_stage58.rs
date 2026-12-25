@@ -569,7 +569,7 @@ fn ir_module_is_target_neutral_and_deterministic() {
     let mut files = Vec::new();
     collect_rs(&repo().join("src/ir"), &mut files);
     files.sort();
-    assert_eq!(files.len(), 7, "ожидались 7 файлов src/ir: {files:?}");
+    assert_eq!(files.len(), 8, "ожидались 8 файлов src/ir: {files:?}");
     let names: BTreeSet<String> = files
         .iter()
         .map(|file| file.file_name().unwrap().to_string_lossy().to_string())
@@ -582,6 +582,7 @@ fn ir_module_is_target_neutral_and_deterministic() {
         "builder.rs",
         "verify.rs",
         "dump.rs",
+        "opt.rs",
     ] {
         assert!(names.contains(need), "нет src/ir/{need}");
     }
@@ -789,10 +790,11 @@ fn ir_lowering_asm_golden_and_deterministic() {
         combined.extend_from_slice(&asm);
     }
     // Сводный даigest 29 файлов в порядке `source_list()` — фиксируется в
-    // docs/results.md (E58-02) и повторяется при каждом прогоне.
+    // docs/results.md (E58-02, обновлён E58-03) и повторяется при каждом
+    // прогоне.
     assert_eq!(
         sha256_hex(&combined),
-        "46277490670531dfae25afdaef7a8b9bf7c1f30dd369ccb804d82e7cb9b41923",
+        "00d033f1fefa3da9731258c8c6c63efbcda8f72d3dcf526a29c9f44d66483030",
         "сводный sha256 `.asm` пути --ir изменился"
     );
 
@@ -876,4 +878,94 @@ fn ir_flag_cli_contract() {
             "{args:?}: {text}"
         );
     }
+}
+
+// ---------- E58-03: AST-оптимизации кодогена → IR-проходы ----------
+
+/// Программа, на которой срабатывают все пять проходов `ir::opt`:
+/// `vec_swap` (`avx.add_ps x acc` → приёмник слева), `left_spine`
+/// (цепочка `mul`/`add` с переменной по левой ветке), `mul_scale`
+/// (`(i64.mul n 3) + 1`), `cmov_rombus` (ромб `if/else` в `step`),
+/// `zero_add_arms` (нулевой broadcast-аккумулятор в теле `while`).
+const OPT_PATTERNS_SRC: &str = "(fn step ((n i64)) i64\n\
+  (if (i64.eq (i64.and n 1) 0)\n\
+    (set n (i64.shr n 1))\n\
+    (else (set n (i64.add (i64.mul n 3) 1))))\n\
+  (ret n))\n\
+(fn kern ((p ptr) (n i64)) void\n\
+  (let (i i64) 0)\n\
+  (while (i64.lt i n)\n\
+    (let (acc vec8f) (avx.broadcast_ss (i64.to_f32 0)))\n\
+    (let (x vec8f) (avx.load_ps p 0))\n\
+    (set acc (avx.add_ps x acc))\n\
+    (set acc (avx.add_ps (avx.mul_ps acc x) x))\n\
+    (avx.store_ps p 0 acc)\n\
+    (set i (i64.add i 1))))\n\
+(fn _start () void\n\
+  (let (p ptr) (alloc_aligned 64 64))\n\
+  (store.f32 p 0 (i64.to_f32 2))\n\
+  (call kern p 4)\n\
+  (let (s i64) 0)\n\
+  (let (k i64) 0)\n\
+  (while (i64.lt k 5)\n\
+    (set s (i64.add s (call step k)))\n\
+    (set k (i64.add k 1)))\n\
+  (print.i64 s)\n\
+  (sys.exit (i64.and s 127)))\n";
+
+/// Каждый IR-проход срабатывает на своём паттерне, результат проходит
+/// верификатор и детерминирован; дамп содержит новые формы (`select`,
+/// `muladd`).
+#[test]
+fn opt_passes_fire_and_stay_verified() {
+    let parse = |src: &str| parse_program(src);
+    let mut first = ir::build(&parse(OPT_PATTERNS_SRC)).expect("build");
+    ir::verify(&first, target::active()).expect("verify до оптимизации");
+    let before = ir::dump(&first);
+    let stats = ir::opt::optimize(&mut first);
+    ir::verify(&first, target::active()).expect("verify после оптимизации");
+    assert!(stats.vec_swap >= 1, "vec_swap: {stats:?}");
+    assert!(stats.left_spine >= 1, "left_spine: {stats:?}");
+    assert!(stats.mul_scale >= 1, "mul_scale: {stats:?}");
+    assert!(stats.cmov_rombus >= 1, "cmov_rombus: {stats:?}");
+    assert!(stats.zero_hoist >= 1, "zero_hoist: {stats:?}");
+    let after = ir::dump(&first);
+    assert_ne!(before, after, "проходы не изменили дамп");
+    assert!(after.contains("select "), "{after}");
+    assert!(after.contains("muladd "), "{after}");
+
+    let mut second = ir::build(&parse(OPT_PATTERNS_SRC)).expect("build");
+    let stats2 = ir::opt::optimize(&mut second);
+    assert_eq!(stats, stats2, "счётчики проходов недетерминированы");
+    assert_eq!(
+        after,
+        ir::dump(&second),
+        "дамп после оптимизации недетерминирован"
+    );
+}
+
+/// `--ir` с IR-проходами даёт то же поведение, что и путь по умолчанию
+/// (обычный, `--no-inline`, `--bounds-check`), а `.asm` пути `--ir`
+/// детерминирован и содержит результат свёрток (`cmovnz`, `lea`).
+#[test]
+fn opt_ir_matches_ast_behavior_and_emits_fused_code() {
+    let dir = workdir("opt_equiv");
+    for (index, flags) in [vec![], vec!["--no-inline"], vec!["--bounds-check"]]
+        .into_iter()
+        .enumerate()
+    {
+        let ast = compile_and_run(&dir, &format!("ast{index}"), OPT_PATTERNS_SRC, &flags);
+        let mut ir_flags = flags.clone();
+        ir_flags.push("--ir");
+        let ir = compile_and_run(&dir, &format!("ir{index}"), OPT_PATTERNS_SRC, &ir_flags);
+        assert_eq!(ir.0, ast.0, "{flags:?}: stdout");
+        assert_eq!(ir.1, ast.1, "{flags:?}: stderr");
+        assert_eq!(ir.2, ast.2, "{flags:?}: код возврата");
+    }
+    let ir_once = compile_and_run(&dir, "ir_plain_a", OPT_PATTERNS_SRC, &["--ir"]);
+    let ir_twice = compile_and_run(&dir, "ir_plain_b", OPT_PATTERNS_SRC, &["--ir"]);
+    assert_eq!(ir_once, ir_twice);
+    let asm = fs::read_to_string(dir.join("ir_plain_a.asm")).expect("asm");
+    assert!(asm.contains("cmovnz"), "нет cmov из select:\n{asm}");
+    assert!(asm.contains("*2"), "нет lea с масштабом из muladd:\n{asm}");
 }

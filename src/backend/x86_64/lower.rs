@@ -41,7 +41,24 @@ fn block_label(fn_index: usize, id: BlockId) -> String {
 }
 
 /// Понижение `ir::Module` в NASM с теми же настройками, что у AST-кодогена.
+///
+/// E58-03: перед понижением к копии модуля применяются IR-проходы
+/// [`crate::ir::opt::optimize`] (детерминированно, по одной функции) и
+/// повторная верификация результата.
 pub fn generate_ir(module: &ir::Module, cfg: CodegenConfig) -> Result<String, Vec<CodegenError>> {
+    let mut module = module.clone();
+    crate::ir::opt::optimize(&mut module);
+    if let Err(errors) = crate::ir::verify(&module, crate::target::active()) {
+        let error = &errors[0];
+        return Err(vec![codegen_error_reason(
+            "ir_verify_failed",
+            format!(
+                "IR после оптимизации не прошёл верификацию: {}",
+                error.message
+            ),
+            error.span.unwrap_or_else(|| Span::new(1, 1)),
+        )]);
+    }
     let fns = module
         .fns
         .iter()
@@ -332,6 +349,44 @@ impl Codegen {
                 ];
                 self.eval_op("thread.spawn", &exprs, span, dst, ty)
             }
+            Rvalue::Select {
+                cond,
+                then_value,
+                else_value,
+            } => {
+                // cond != 0 ? then : else (только i64/u64): условие и обе
+                // ветви — уже готовые операнды, поэтому сравнение и
+                // безветвевой выбор из трёх регистров пула.
+                let c = self.alloc_or(Ty::I64, span)?;
+                let ce = operand_expr(cond, span);
+                self.eval(&ce, c, Ty::I64)?;
+                let ee = operand_expr(else_value, span);
+                self.eval(&ee, dst, ty)?;
+                let t = self.alloc_or(ty, span)?;
+                let te = operand_expr(then_value, span);
+                self.eval(&te, t, ty)?;
+                let (cd, dd, td) = (self.rn(Ty::I64, c), self.rn(ty, dst), self.rn(ty, t));
+                self.ins(&format!("test {cd}, {cd}"));
+                self.ins(&format!("cmovnz {dd}, {td}"));
+                self.free(ty, t);
+                self.free(Ty::I64, c);
+                Ok(())
+            }
+            Rvalue::MulAddConst { x, mul, add } => {
+                let xe = operand_expr(x, span);
+                self.eval(&xe, dst, ty)?;
+                let rd = self.rn(ty, dst);
+                match *mul {
+                    3 => self.ins(&format!("lea {rd}, [{rd}+{rd}*2+{add}]")),
+                    5 => self.ins(&format!("lea {rd}, [{rd}+{rd}*4+{add}]")),
+                    9 => self.ins(&format!("lea {rd}, [{rd}+{rd}*8+{add}]")),
+                    _ => {
+                        self.ins(&format!("imul {rd}, {rd}, {mul}"));
+                        self.ins(&format!("add {rd}, {add}"));
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
@@ -349,6 +404,15 @@ impl Codegen {
                 self.fns.get(callee).map(|(_, r)| *r).unwrap_or(Ty::Void)
             }
             Rvalue::Spawn { .. } => Ty::I64,
+            Rvalue::Select { then_value, .. } => match then_value {
+                Operand::Slot(id) => self
+                    .slots
+                    .get(&slot_key(*id))
+                    .map(|(_, t)| *t)
+                    .unwrap_or(Ty::I64),
+                Operand::Const(c) => c.ty,
+            },
+            Rvalue::MulAddConst { .. } => Ty::I64,
         }
     }
 

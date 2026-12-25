@@ -101,6 +101,19 @@ fn dump_rvalue(value: &Rvalue) -> String {
             dump_operand(stack_top),
             dump_operand(arg)
         ),
+        Rvalue::Select {
+            cond,
+            then_value,
+            else_value,
+        } => format!(
+            "select {} ? {} : {}",
+            dump_operand(cond),
+            dump_operand(then_value),
+            dump_operand(else_value)
+        ),
+        Rvalue::MulAddConst { x, mul, add } => {
+            format!("muladd {} * {mul} + {add}", dump_operand(x))
+        }
     }
 }
 

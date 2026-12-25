@@ -1,0 +1,1017 @@
+//! IR-проходы оптимизаций (этап 58, E58-03).
+//!
+//! Переносит AST-оптимизации кодогена в архитектурно-нейтральные проходы по
+//! типизированному IR. Проходы детерминированы (векторы и
+//! `BTreeMap`/`BTreeSet`), не вводят новых операций языка и не меняют
+//! семантику порядка вычислений:
+//!
+//! * [`canonicalize_commutative`] — аналог `vec_swap`: у коммутативной
+//!   векторной операции `dst = op(a, dst)` операнды меняются местами, чтобы
+//!   приёмник читался первым;
+//! * [`fuse_mul_add`] — аналог `mul_scale`: `t = i64.mul(x, K); d = i64.add(t, C)`
+//!   (`K ∈ {3,5,9}`, `C` влезает в imm32) сворачивается в `MulAddConst`;
+//! * [`coalesce_left_spine`] — аналог `left_spine_only`: цепочка
+//!   `t = op(v, a); v = op2(t, b)` переписывается в последовательные
+//!   in-place присваивания `v = op(v, a); v = op2(v, b)`;
+//! * [`select_diamonds`] — аналог `cmov_rombus`: ромб `if/else` из двух
+//!   чистых целочисленных ветвей с общим приёмником превращается в
+//!   `Rvalue::Select` (безветвевой выбор);
+//! * [`hoist_loop_invariants`] — аналог `zero_add_arms`: цикло-инвариантные
+//!   чистые нетрапящие инструкции (включая нулевой broadcast) поднимаются в
+//!   preheader цикла.
+//!
+//! Предикат `int_pure` из кодогена живёт здесь как [`rvalue_is_pure_int`]
+//! (используется `select_diamonds`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::ast::Ty;
+use crate::ir::block::{Block, BlockId, Term, predecessors, reachable};
+use crate::ir::inst::{ConstValue, Inst, InstKind, Operand, Rvalue, Slot, SlotId, SlotKind};
+use crate::ir::{Func, Module};
+
+/// Счётчики срабатываний проходов (для тестов и диагностики).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// `canonicalize_commutative` (аналог `vec_swap`).
+    pub vec_swap: usize,
+    /// `fuse_mul_add` (аналог `mul_scale`).
+    pub mul_scale: usize,
+    /// `coalesce_left_spine` (аналог `left_spine_only`).
+    pub left_spine: usize,
+    /// `select_diamonds` (аналог `cmov_rombus`).
+    pub cmov_rombus: usize,
+    /// `hoist_loop_invariants` (аналог `zero_add_arms`).
+    pub zero_hoist: usize,
+}
+
+/// Применить все проходы оптимизации ко всем функциям модуля.
+pub fn optimize(module: &mut Module) -> Stats {
+    let mut stats = Stats::default();
+    for f in &mut module.fns {
+        optimize_fn(f, &mut stats);
+    }
+    stats
+}
+
+fn optimize_fn(f: &mut Func, stats: &mut Stats) {
+    canonicalize_commutative(f, stats);
+    fuse_mul_add(f, stats);
+    coalesce_left_spine(f, stats);
+    select_diamonds(f, stats);
+    hoist_loop_invariants(f, stats);
+}
+
+// ---------- общие помощники над IR ----------
+
+fn push_operand_slot(op: &Operand, out: &mut Vec<SlotId>) {
+    if let Operand::Slot(id) = op {
+        out.push(*id);
+    }
+}
+
+/// Слоты-операнды `Rvalue` (в порядке появления).
+fn rvalue_operand_slots(value: &Rvalue, out: &mut Vec<SlotId>) {
+    match value {
+        Rvalue::Const(_) => {}
+        Rvalue::Copy(src) => out.push(*src),
+        Rvalue::Builtin { args, .. } | Rvalue::Call { args, .. } => {
+            for arg in args {
+                push_operand_slot(arg, out);
+            }
+        }
+        Rvalue::Spawn { stack_top, arg, .. } => {
+            push_operand_slot(stack_top, out);
+            push_operand_slot(arg, out);
+        }
+        Rvalue::Select {
+            cond,
+            then_value,
+            else_value,
+        } => {
+            push_operand_slot(cond, out);
+            push_operand_slot(then_value, out);
+            push_operand_slot(else_value, out);
+        }
+        Rvalue::MulAddConst { x, .. } => push_operand_slot(x, out),
+    }
+}
+
+fn term_operand_slots(term: &Term, out: &mut Vec<SlotId>) {
+    match term {
+        Term::Branch { cond, .. } => push_operand_slot(cond, out),
+        Term::Ret {
+            value: Some(op), ..
+        } => push_operand_slot(op, out),
+        _ => {}
+    }
+}
+
+/// Все использования слотов: `(блок, индекс инструкции)`; для терминатора
+/// индекс — `usize::MAX`.
+fn use_map(f: &Func) -> BTreeMap<SlotId, Vec<(BlockId, usize)>> {
+    let mut map: BTreeMap<SlotId, Vec<(BlockId, usize)>> = BTreeMap::new();
+    for block in &f.blocks {
+        for (index, inst) in block.insts.iter().enumerate() {
+            let value = match &inst.kind {
+                InstKind::Assign { value, .. } => value,
+                InstKind::Eval { value } => value,
+            };
+            let mut slots = Vec::new();
+            rvalue_operand_slots(value, &mut slots);
+            for slot in slots {
+                map.entry(slot).or_default().push((block.id, index));
+            }
+        }
+        let mut slots = Vec::new();
+        term_operand_slots(&block.term, &mut slots);
+        for slot in slots {
+            map.entry(slot).or_default().push((block.id, usize::MAX));
+        }
+    }
+    map
+}
+
+fn assign_counts(f: &Func) -> BTreeMap<SlotId, usize> {
+    let mut map = BTreeMap::new();
+    for block in &f.blocks {
+        for inst in &block.insts {
+            if let InstKind::Assign { dst, .. } = &inst.kind {
+                *map.entry(*dst).or_insert(0) += 1;
+            }
+        }
+    }
+    map
+}
+
+fn slot_kinds(f: &Func) -> Vec<SlotKind> {
+    f.slots.iter().map(|slot| slot.kind).collect()
+}
+
+fn slot_ty(f: &Func, id: SlotId) -> Option<Ty> {
+    f.slots.get(id.0).map(|slot| slot.ty)
+}
+
+fn operand_is_slot(op: &Operand, id: SlotId) -> bool {
+    matches!(op, Operand::Slot(slot) if *slot == id)
+}
+
+/// Вторая составляющая имени операции (`avx.mul_ps` → `mul_ps`).
+fn op_tail(op: &str) -> &str {
+    op.split('.').nth(1).unwrap_or("")
+}
+
+/// Коммутативные бинарные векторные операции (как `vec_commutative` кодогена).
+fn is_vec_commutative_op(op: &str) -> bool {
+    matches!(
+        op_tail(op),
+        "add_ps"
+            | "mul_ps"
+            | "min_ps"
+            | "max_ps"
+            | "and_ps"
+            | "or_ps"
+            | "xor_ps"
+            | "add_pd"
+            | "mul_pd"
+            | "max_pd"
+            | "min_pd"
+            | "and_pd"
+            | "or_pd"
+            | "xor_pd"
+            | "add_epi32"
+            | "mul_epi32"
+            | "xor_si128"
+    )
+}
+
+/// Бинарные векторные операции (как `is_vec_bin_op` кодогена).
+fn is_vec_bin_op(op: &str) -> bool {
+    matches!(
+        op_tail(op),
+        "add_ps"
+            | "sub_ps"
+            | "mul_ps"
+            | "div_ps"
+            | "max_ps"
+            | "min_ps"
+            | "and_ps"
+            | "or_ps"
+            | "xor_ps"
+            | "cmp_lt_ps"
+            | "cmp_gt_ps"
+            | "cmp_le_ps"
+            | "cmp_ge_ps"
+            | "cmp_eq_ps"
+            | "cmp_ne_ps"
+            | "hadd_ps"
+            | "add_pd"
+            | "sub_pd"
+            | "mul_pd"
+            | "div_pd"
+            | "max_pd"
+            | "min_pd"
+            | "and_pd"
+            | "or_pd"
+            | "xor_pd"
+            | "cmp_lt_pd"
+            | "cmp_gt_pd"
+            | "cmp_le_pd"
+            | "cmp_ge_pd"
+            | "cmp_eq_pd"
+            | "cmp_ne_pd"
+            | "hadd_pd"
+            | "add_epi32"
+            | "sub_epi32"
+            | "mul_epi32"
+            | "xor_si128"
+    )
+}
+
+/// Чистая целочисленная операция без деления/остатка (как `int_pure`).
+fn is_pure_int_op(op: &str) -> bool {
+    (op.starts_with("i64.") || op.starts_with("u64.")) && !matches!(op_tail(op), "div" | "rem")
+}
+
+/// Чистая нетрапящая операция IR (без памяти, системных вызовов, деления).
+fn is_pure_nontrapping_op(op: &str) -> bool {
+    let lower = op.to_ascii_lowercase();
+    let tail = op_tail(&lower);
+    if lower.starts_with("load.")
+        || lower.starts_with("store.")
+        || lower.starts_with("sys.")
+        || lower.starts_with("print.")
+        || lower.starts_with("atomic.")
+        || lower.starts_with("futex.")
+        || lower.starts_with("thread.")
+        || lower.starts_with("time.")
+        || lower.starts_with("str.")
+        || lower.starts_with("call")
+        || lower == "alloc_aligned"
+    {
+        return false;
+    }
+    if tail.contains("load") || tail.contains("store") {
+        return false;
+    }
+    !matches!(tail, "div" | "rem")
+}
+
+// ---------- vec_swap → canonicalize_commutative ----------
+
+fn canonicalize_commutative(f: &mut Func, stats: &mut Stats) {
+    for block in &mut f.blocks {
+        for inst in &mut block.insts {
+            if let InstKind::Assign {
+                dst,
+                value: Rvalue::Builtin { op, args },
+            } = &mut inst.kind
+            {
+                if args.len() == 2 && is_vec_commutative_op(op) {
+                    let left_is_dst = operand_is_slot(&args[0], *dst);
+                    let right_is_dst = operand_is_slot(&args[1], *dst);
+                    if right_is_dst && !left_is_dst {
+                        args.swap(0, 1);
+                        stats.vec_swap += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------- mul_scale → fuse_mul_add ----------
+
+fn mul_const_operand(args: &[Operand]) -> Option<(Operand, i64)> {
+    let scale = |k: i64| matches!(k, 3 | 5 | 9).then_some(k);
+    let int_const = |op: &Operand| match op {
+        Operand::Const(c) => match (&c.value, c.ty) {
+            (ConstValue::Int(k), Ty::I64) => scale(*k),
+            _ => None,
+        },
+        _ => None,
+    };
+    match (int_const(&args[0]), int_const(&args[1])) {
+        (None, Some(k)) => Some((args[0].clone(), k)),
+        (Some(k), None) => Some((args[1].clone(), k)),
+        _ => None,
+    }
+}
+
+fn fuse_mul_add(f: &mut Func, stats: &mut Stats) {
+    let uses = use_map(f);
+    let kinds = slot_kinds(f);
+    for block in &mut f.blocks {
+        let mut i = 0;
+        while i + 1 < block.insts.len() {
+            let mut matched: Option<(SlotId, Operand, i64, i64)> = None;
+            if let InstKind::Assign {
+                dst: t,
+                value: Rvalue::Builtin { op, args },
+            } = &block.insts[i].kind
+            {
+                if op == "i64.mul"
+                    && args.len() == 2
+                    && kinds.get(t.0) == Some(&SlotKind::Temp)
+                    && uses.get(t).map(Vec::len).unwrap_or(0) == 1
+                {
+                    if let Some((x, mul)) = mul_const_operand(args) {
+                        if let InstKind::Assign {
+                            dst: d,
+                            value:
+                                Rvalue::Builtin {
+                                    op: op2,
+                                    args: args2,
+                                },
+                        } = &block.insts[i + 1].kind
+                        {
+                            if op2 == "i64.add" && args2.len() == 2 {
+                                if let (Operand::Slot(s), Operand::Const(c)) =
+                                    (&args2[0], &args2[1])
+                                {
+                                    if s == t {
+                                        if let (ConstValue::Int(add), Ty::I64) = (&c.value, c.ty) {
+                                            if i32::try_from(*add).is_ok() {
+                                                matched = Some((*d, x, mul, *add));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((dst, x, mul, add)) = matched {
+                block.insts[i + 1].kind = InstKind::Assign {
+                    dst,
+                    value: Rvalue::MulAddConst { x, mul, add },
+                };
+                block.insts.remove(i);
+                stats.mul_scale += 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+// ---------- left_spine_only → coalesce_left_spine ----------
+
+fn coalesce_left_spine(f: &mut Func, stats: &mut Stats) {
+    let uses = use_map(f);
+    let kinds = slot_kinds(f);
+    for block in &mut f.blocks {
+        let mut i = 0;
+        while i + 1 < block.insts.len() {
+            let mut matched: Option<(SlotId, SlotId)> = None;
+            if let InstKind::Assign {
+                dst: t,
+                value:
+                    Rvalue::Builtin {
+                        op: op1,
+                        args: args1,
+                    },
+            } = &block.insts[i].kind
+            {
+                if kinds.get(t.0) == Some(&SlotKind::Temp)
+                    && uses.get(t).map(Vec::len).unwrap_or(0) == 1
+                    && args1.len() == 2
+                    && is_vec_bin_op(op1)
+                {
+                    if let Operand::Slot(v) = &args1[0] {
+                        let v = *v;
+                        if v != *t
+                            && kinds.get(v.0) != Some(&SlotKind::Temp)
+                            && !operand_is_slot(&args1[1], v)
+                        {
+                            if let InstKind::Assign {
+                                dst: dset,
+                                value:
+                                    Rvalue::Builtin {
+                                        op: op2,
+                                        args: args2,
+                                    },
+                            } = &block.insts[i + 1].kind
+                            {
+                                if dset == &v
+                                    && args2.len() == 2
+                                    && is_vec_bin_op(op2)
+                                    && operand_is_slot(&args2[0], *t)
+                                    && !operand_is_slot(&args2[1], v)
+                                    && !operand_is_slot(&args2[1], *t)
+                                {
+                                    matched = Some((*t, v));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((_t, v)) = matched {
+                if let InstKind::Assign { dst, .. } = &mut block.insts[i].kind {
+                    *dst = v;
+                }
+                if let InstKind::Assign {
+                    value: Rvalue::Builtin { args, .. },
+                    ..
+                } = &mut block.insts[i + 1].kind
+                {
+                    args[0] = Operand::Slot(v);
+                }
+                stats.left_spine += 1;
+            }
+            i += 1;
+        }
+    }
+}
+
+// ---------- int_pure + cmov_rombus → select_diamonds ----------
+
+/// Чистое целочисленное значение IR: литерал, копия или операция
+/// `i64.*`/`u64.*` (без `div`/`rem`), все слоты-операнды — из `allowed`.
+fn rvalue_is_pure_int(value: &Rvalue, allowed: &BTreeSet<SlotId>) -> bool {
+    let slot_ok = |op: &Operand| match op {
+        Operand::Const(_) => true,
+        Operand::Slot(id) => allowed.contains(id),
+    };
+    match value {
+        Rvalue::Const(_) => true,
+        Rvalue::Copy(src) => allowed.contains(src),
+        Rvalue::Builtin { op, args } => is_pure_int_op(op) && args.iter().all(slot_ok),
+        Rvalue::Select {
+            cond,
+            then_value,
+            else_value,
+        } => slot_ok(cond) && slot_ok(then_value) && slot_ok(else_value),
+        Rvalue::MulAddConst { x, .. } => slot_ok(x),
+        Rvalue::Call { .. } | Rvalue::Spawn { .. } => false,
+    }
+}
+
+fn dominators(f: &Func) -> Vec<BTreeSet<BlockId>> {
+    let n = f.blocks.len();
+    let reach = reachable(&f.blocks, f.entry);
+    let preds = predecessors(&f.blocks);
+    let mut dom = vec![BTreeSet::new(); n];
+    for i in 0..n {
+        let id = BlockId(i);
+        if id == f.entry {
+            dom[i].insert(id);
+        } else if reach.contains(&id) {
+            dom[i] = reach.clone();
+        }
+    }
+    loop {
+        let mut changed = false;
+        for i in 0..n {
+            let id = BlockId(i);
+            if id == f.entry || !reach.contains(&id) {
+                continue;
+            }
+            let pred_list: Vec<BlockId> = preds
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|p| reach.contains(p))
+                .collect();
+            let Some((first, rest)) = pred_list.split_first() else {
+                continue;
+            };
+            let mut new_dom = dom[first.0].clone();
+            for p in rest {
+                new_dom = new_dom.intersection(&dom[p.0]).copied().collect();
+            }
+            new_dom.insert(id);
+            if new_dom != dom[i] {
+                dom[i] = new_dom;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    dom
+}
+
+/// Слоты, гарантированно определённые до входа в блок `b` (параметры и
+/// присваивания в блоках, доминирующих `b`, включая сам `b`).
+fn available_before(f: &Func, dom: &[BTreeSet<BlockId>], b: BlockId) -> BTreeSet<SlotId> {
+    let mut out: BTreeSet<SlotId> = f.params.iter().copied().collect();
+    for d in &f.blocks {
+        if dom.get(b.0).is_some_and(|set| set.contains(&d.id)) {
+            for inst in &d.insts {
+                if let InstKind::Assign { dst, .. } = &inst.kind {
+                    out.insert(*dst);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Проверить, что блок-ветвь — чистые целочисленные присваивания с общим
+/// приёмником `x` в последней инструкции; вернуть `(x, инструкции)`.
+fn pure_int_branch(
+    f: &Func,
+    block: &Block,
+    available: &BTreeSet<SlotId>,
+    uses: &BTreeMap<SlotId, Vec<(BlockId, usize)>>,
+    assigns: &BTreeMap<SlotId, usize>,
+) -> Option<(SlotId, Vec<Inst>)> {
+    let last = block.insts.last()?;
+    let InstKind::Assign { dst: x, .. } = &last.kind else {
+        return None;
+    };
+    let x = *x;
+    let kinds = slot_kinds(f);
+    if kinds.get(x.0) == Some(&SlotKind::Temp) {
+        return None;
+    }
+    let ty = slot_ty(f, x)?;
+    if !matches!(ty, Ty::I64 | Ty::U64) {
+        return None;
+    }
+    let mut allowed = available.clone();
+    let mut temps = Vec::new();
+    for (index, inst) in block.insts.iter().enumerate() {
+        let InstKind::Assign { dst, value } = &inst.kind else {
+            return None;
+        };
+        if !rvalue_is_pure_int(value, &allowed) {
+            return None;
+        }
+        let is_last = index + 1 == block.insts.len();
+        if is_last {
+            if *dst != x {
+                return None;
+            }
+        } else {
+            if *dst == x || kinds.get(dst.0) != Some(&SlotKind::Temp) {
+                return None;
+            }
+            if assigns.get(dst).copied().unwrap_or(0) != 1 {
+                return None;
+            }
+            let locations = uses.get(dst)?;
+            if locations.is_empty() || locations.iter().any(|(bid, _)| *bid != block.id) {
+                return None;
+            }
+            temps.push(*dst);
+            allowed.insert(*dst);
+        }
+    }
+    Some((x, block.insts.clone()))
+}
+
+struct Diamond {
+    branch: BlockId,
+    then_bb: BlockId,
+    else_bb: BlockId,
+    merge: BlockId,
+    x: SlotId,
+    cond: Operand,
+    span: crate::ast::Span,
+    then_insts: Vec<Inst>,
+    else_insts: Vec<Inst>,
+}
+
+fn find_diamond(
+    f: &Func,
+    uses: &BTreeMap<SlotId, Vec<(BlockId, usize)>>,
+    assigns: &BTreeMap<SlotId, usize>,
+) -> Option<Diamond> {
+    let preds = predecessors(&f.blocks);
+    let dom = dominators(f);
+    for block in &f.blocks {
+        let Term::Branch {
+            cond,
+            then_bb,
+            else_bb,
+            span,
+        } = &block.term
+        else {
+            continue;
+        };
+        if then_bb == else_bb || *then_bb == block.id || *else_bb == block.id {
+            continue;
+        }
+        let then_preds: Vec<BlockId> = preds.get(then_bb).cloned().unwrap_or_default();
+        let else_preds: Vec<BlockId> = preds.get(else_bb).cloned().unwrap_or_default();
+        if then_preds != vec![block.id] || else_preds != vec![block.id] {
+            continue;
+        }
+        let (Some(tb), Some(eb)) = (f.blocks.get(then_bb.0), f.blocks.get(else_bb.0)) else {
+            continue;
+        };
+        let (Term::Jump { target: m_then, .. }, Term::Jump { target: m_else, .. }) =
+            (&tb.term, &eb.term)
+        else {
+            continue;
+        };
+        if m_then != m_else || *m_then == *then_bb || *m_then == *else_bb {
+            continue;
+        }
+        let available = available_before(f, &dom, block.id);
+        let Some((x_then, then_insts)) = pure_int_branch(f, tb, &available, uses, assigns) else {
+            continue;
+        };
+        let Some((x_else, else_insts)) = pure_int_branch(f, eb, &available, uses, assigns) else {
+            continue;
+        };
+        if x_then != x_else {
+            continue;
+        }
+        // Времена ветвей не должны пересекаться.
+        let then_temps: BTreeSet<SlotId> = then_insts
+            .iter()
+            .filter_map(|inst| match &inst.kind {
+                InstKind::Assign { dst, .. } if *dst != x_then => Some(*dst),
+                _ => None,
+            })
+            .collect();
+        let clash = else_insts.iter().any(|inst| match &inst.kind {
+            InstKind::Assign { dst, .. } if *dst != x_then => then_temps.contains(dst),
+            _ => false,
+        });
+        if clash {
+            continue;
+        }
+        return Some(Diamond {
+            branch: block.id,
+            then_bb: *then_bb,
+            else_bb: *else_bb,
+            merge: *m_then,
+            x: x_then,
+            cond: cond.clone(),
+            span: *span,
+            then_insts,
+            else_insts,
+        });
+    }
+    None
+}
+
+fn new_temp_slot(f: &mut Func, ty: Ty, span: crate::ast::Span) -> SlotId {
+    let mut index = f.slots.len();
+    loop {
+        let name = format!("$opt{index}");
+        if f.slots.iter().all(|slot| slot.name != name) {
+            let id = SlotId(f.slots.len());
+            f.slots.push(Slot {
+                id,
+                name,
+                ty,
+                kind: SlotKind::Temp,
+                span,
+            });
+            return id;
+        }
+        index += 1;
+    }
+}
+
+/// Перенумеровать блоки плотно по порядку и переписать метки/цели переходов.
+/// Вызывается после удаления блоков-ветвей (ссылок на них уже не осталось).
+fn renumber_blocks(f: &mut Func) {
+    let mut map: BTreeMap<BlockId, BlockId> = BTreeMap::new();
+    for (index, block) in f.blocks.iter().enumerate() {
+        map.insert(block.id, BlockId(index));
+    }
+    for (index, block) in f.blocks.iter_mut().enumerate() {
+        let new_id = BlockId(index);
+        block.id = new_id;
+        block.label = format!("bb{}", new_id.0);
+        block.term = match &block.term {
+            Term::Jump { target, span } => Term::Jump {
+                target: map[target],
+                span: *span,
+            },
+            Term::Branch {
+                cond,
+                then_bb,
+                else_bb,
+                span,
+            } => Term::Branch {
+                cond: cond.clone(),
+                then_bb: map[then_bb],
+                else_bb: map[else_bb],
+                span: *span,
+            },
+            other => other.clone(),
+        };
+    }
+    f.entry = map[&f.entry];
+}
+
+fn select_diamonds(f: &mut Func, stats: &mut Stats) {
+    loop {
+        let uses = use_map(f);
+        let assigns = assign_counts(f);
+        let Some(plan) = find_diamond(f, &uses, &assigns) else {
+            break;
+        };
+        let ty = slot_ty(f, plan.x).unwrap_or(Ty::I64);
+        let then_temp = new_temp_slot(f, ty, plan.span);
+        let else_temp = new_temp_slot(f, ty, plan.span);
+        let mut then_insts = plan.then_insts;
+        let mut else_insts = plan.else_insts;
+        if let Some(last) = then_insts.last_mut() {
+            if let InstKind::Assign { dst, .. } = &mut last.kind {
+                *dst = then_temp;
+            }
+        }
+        if let Some(last) = else_insts.last_mut() {
+            if let InstKind::Assign { dst, .. } = &mut last.kind {
+                *dst = else_temp;
+            }
+        }
+        let select = Inst {
+            kind: InstKind::Assign {
+                dst: plan.x,
+                value: Rvalue::Select {
+                    cond: plan.cond,
+                    then_value: Operand::Slot(then_temp),
+                    else_value: Operand::Slot(else_temp),
+                },
+            },
+            span: plan.span,
+        };
+        if let Some(branch) = f.blocks.get_mut(plan.branch.0) {
+            branch.insts.extend(then_insts);
+            branch.insts.extend(else_insts);
+            branch.insts.push(select);
+            branch.term = Term::Jump {
+                target: plan.merge,
+                span: plan.span,
+            };
+        }
+        f.blocks
+            .retain(|b| b.id != plan.then_bb && b.id != plan.else_bb);
+        renumber_blocks(f);
+        stats.cmov_rombus += 1;
+    }
+}
+
+// ---------- zero_add_arms → hoist_loop_invariants ----------
+
+fn rvalue_is_invariant(
+    value: &Rvalue,
+    loop_written: &BTreeSet<SlotId>,
+    invariant_slots: &BTreeSet<SlotId>,
+) -> bool {
+    let slot_ok = |id: &SlotId| !loop_written.contains(id) || invariant_slots.contains(id);
+    let op_ok = |op: &Operand| match op {
+        Operand::Const(_) => true,
+        Operand::Slot(id) => slot_ok(id),
+    };
+    match value {
+        Rvalue::Const(_) => true,
+        Rvalue::Copy(src) => slot_ok(src),
+        Rvalue::Builtin { op, args } => is_pure_nontrapping_op(op) && args.iter().all(op_ok),
+        Rvalue::Select {
+            cond,
+            then_value,
+            else_value,
+        } => op_ok(cond) && op_ok(then_value) && op_ok(else_value),
+        Rvalue::MulAddConst { x, .. } => op_ok(x),
+        Rvalue::Call { .. } | Rvalue::Spawn { .. } => false,
+    }
+}
+
+fn hoist_loop_invariants(f: &mut Func, stats: &mut Stats) {
+    let dom = dominators(f);
+    let preds = predecessors(&f.blocks);
+    let reach = reachable(&f.blocks, f.entry);
+
+    // Найти обратные дуги и естественные циклы.
+    let mut loops: Vec<(BlockId, BTreeSet<BlockId>)> = Vec::new();
+    for block in &f.blocks {
+        if !reach.contains(&block.id) {
+            continue;
+        }
+        for succ in block.successors() {
+            if !dom.get(block.id.0).is_some_and(|set| set.contains(&succ)) {
+                continue;
+            }
+            let header = succ;
+            let mut set = BTreeSet::new();
+            set.insert(header);
+            set.insert(block.id);
+            let mut work = vec![block.id];
+            while let Some(node) = work.pop() {
+                if let Some(ps) = preds.get(&node) {
+                    for p in ps {
+                        if reach.contains(p) && set.insert(*p) {
+                            work.push(*p);
+                        }
+                    }
+                }
+            }
+            loops.push((header, set));
+        }
+    }
+    // Сначала внешние (более крупные) циклы, затем вложенные.
+    loops.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
+
+    for (header, loop_set) in loops {
+        // Карта использований пересчитывается на каждый цикл: предыдущий
+        // мог перенести инструкции в его preheader.
+        let uses = use_map(f);
+        let assign_counts = assign_counts(f);
+        let outside: Vec<BlockId> = preds
+            .get(&header)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|p| !loop_set.contains(p))
+            .collect();
+        if outside.len() != 1 {
+            continue;
+        }
+        let preheader = outside[0];
+        if !reach.contains(&preheader) {
+            continue;
+        }
+
+        let mut loop_written: BTreeSet<SlotId> = BTreeSet::new();
+        let mut loop_assign: BTreeMap<SlotId, usize> = BTreeMap::new();
+        for id in &loop_set {
+            if let Some(block) = f.blocks.get(id.0) {
+                for inst in &block.insts {
+                    if let InstKind::Assign { dst, .. } = &inst.kind {
+                        loop_written.insert(*dst);
+                        *loop_assign.entry(*dst).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+
+        // Блоки-источники: заголовок и блоки с единственным предшественником
+        // заголовком (тело цикла без вложенного ветвления).
+        let mut candidates: Vec<BlockId> = Vec::new();
+        if loop_set.contains(&header) {
+            candidates.push(header);
+        }
+        for id in &loop_set {
+            if *id == header {
+                continue;
+            }
+            let ps = preds.get(id).cloned().unwrap_or_default();
+            if ps.len() == 1 && ps[0] == header {
+                candidates.push(*id);
+            }
+        }
+        candidates.sort();
+        candidates.dedup();
+
+        let mut hoisted: Vec<Inst> = Vec::new();
+        for cand in candidates {
+            let Some(block) = f.blocks.get(cand.0) else {
+                continue;
+            };
+            let snapshot = block.insts.clone();
+            let mut invariant_slots: BTreeSet<SlotId> = BTreeSet::new();
+            let mut remove: Vec<usize> = Vec::new();
+            for (index, inst) in snapshot.iter().enumerate() {
+                let InstKind::Assign { dst, value } = &inst.kind else {
+                    continue;
+                };
+                if assign_counts.get(dst).copied().unwrap_or(0) != 1
+                    || loop_assign.get(dst).copied().unwrap_or(0) != 1
+                {
+                    continue;
+                }
+                if !rvalue_is_invariant(value, &loop_written, &invariant_slots) {
+                    continue;
+                }
+                let Some(locations) = uses.get(dst) else {
+                    continue;
+                };
+                if locations.is_empty() {
+                    continue;
+                }
+                let all_later_in_block = locations
+                    .iter()
+                    .all(|(bid, pos)| *bid == cand && *pos > index);
+                if !all_later_in_block {
+                    continue;
+                }
+                invariant_slots.insert(*dst);
+                remove.push(index);
+                hoisted.push(inst.clone());
+            }
+            if !remove.is_empty() {
+                if let Some(block) = f.blocks.get_mut(cand.0) {
+                    let mut cursor = 0usize;
+                    block.insts.retain(|_| {
+                        let keep = !remove.contains(&cursor);
+                        cursor += 1;
+                        keep
+                    });
+                }
+            }
+        }
+        if !hoisted.is_empty() {
+            if let Some(block) = f.blocks.get_mut(preheader.0) {
+                block.insts.extend(hoisted.iter().cloned());
+                stats.zero_hoist += hoisted.len();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{build, dump, verify};
+    use crate::target;
+    use crate::{lexer, parser, sema};
+
+    fn module(src: &str) -> (Module, Stats) {
+        let tokens = lexer::tokenize(src).expect("лексер");
+        let prog = parser::parse(&tokens).expect("парсер");
+        sema::check(&prog).expect("sema");
+        let mut module = build(&prog).expect("build");
+        verify(&module, target::active()).expect("verify до оптимизации");
+        let stats = optimize(&mut module);
+        verify(&module, target::active()).expect("verify после оптимизации");
+        (module, stats)
+    }
+
+    #[test]
+    fn canonicalize_commutative_swaps_dst_to_left() {
+        let (module, stats) = module(
+            "(fn _start () void\n\
+               (let (p ptr) (alloc_aligned 64 64))\n\
+               (let (a vec8f) (avx.broadcast_ss (i64.to_f32 1)))\n\
+               (set a (avx.add_ps a a))\n\
+               (let (b vec8f) (avx.broadcast_ss (i64.to_f32 2)))\n\
+               (set a (avx.mul_ps b a))\n\
+               (avx.store_ps p 0 a)\n\
+               (sys.exit 0))",
+        );
+        assert_eq!(stats.vec_swap, 1, "{}", dump(&module));
+        let text = dump(&module);
+        assert!(
+            text.contains("builtin avx.mul_ps ($"),
+            "после канонизации приёмник слева:\n{text}"
+        );
+    }
+
+    #[test]
+    fn fuse_mul_add_finds_lea_pattern() {
+        let (module, stats) = module(
+            "(fn f ((n i64)) i64 (ret (i64.add (i64.mul n 3) 1)))\n\
+             (fn _start () void (sys.exit (call f 7)))",
+        );
+        assert_eq!(stats.mul_scale, 1, "{}", dump(&module));
+        assert!(dump(&module).contains("muladd $0 * 3 + 1"));
+    }
+
+    #[test]
+    fn coalesce_left_spine_removes_temp() {
+        let (module, stats) = module(
+            "(fn _start () void\n\
+               (let (p ptr) (alloc_aligned 64 64))\n\
+               (let (a vec8f) (avx.load_ps p 0))\n\
+               (let (b vec8f) (avx.broadcast_ss (i64.to_f32 1)))\n\
+               (set a (avx.add_ps (avx.mul_ps a b) b))\n\
+               (avx.store_ps p 0 a)\n\
+               (sys.exit 0))",
+        );
+        assert_eq!(stats.left_spine, 1, "{}", dump(&module));
+    }
+
+    #[test]
+    fn select_diamonds_turns_cmov_diamond_into_select() {
+        let (module, stats) = module(
+            "(fn f ((n i64)) i64\n\
+               (if (i64.eq (i64.and n 1) 0)\n\
+                 (set n (i64.shr n 1))\n\
+                 (else (set n (i64.add (i64.mul n 3) 1))))\n\
+               (ret n))\n\
+             (fn _start () void (sys.exit (call f 3)))",
+        );
+        assert_eq!(stats.cmov_rombus, 1, "{}", dump(&module));
+        assert!(dump(&module).contains("select "));
+    }
+
+    #[test]
+    fn hoist_loop_invariants_hoists_zero_broadcast() {
+        let (module, stats) = module(
+            "(fn _start () void\n\
+               (let (p ptr) (alloc_aligned 64 64))\n\
+               (let (i i64) 0)\n\
+               (while (i64.lt i 4)\n\
+                 (let (acc vec8f) (avx.broadcast_ss (i64.to_f32 0)))\n\
+                 (set acc (avx.add_ps acc (avx.load_ps p 0)))\n\
+                 (avx.store_ps p 0 acc)\n\
+                 (set i (i64.add i 1)))\n\
+               (sys.exit 0))",
+        );
+        assert!(stats.zero_hoist >= 1, "{}", dump(&module));
+    }
+}

@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 475 (integration: 447, unit: 28)
+- tests: 482 (integration: 449, unit: 33)
 - test_files: 62
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 42
-- src_loc: 26271
+- src_files: 43
+- src_loc: 27455
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -138,8 +138,15 @@
 * Понижение IR → x86_64 и флаг `--ir` (E58-02): `src/backend/x86_64/lower.rs`
   (`codegen::lower::generate_ir`), `Backend::emit_ir`; путь по умолчанию
   по-прежнему AST-кодоген байт-в-байт прежний, `.asm` `--ir` детерминирован,
-  `stdout`/код возврата ELF совпадают с default (29/29, `sldiff` L1–L6);
-  стек-слоты IR пока без AST-оптимизаций (E58-03…E58-06).
+  `stdout`/код возврата ELF совпадают с default (29/29, `sldiff` L1–L6).
+* IR-проходы оптимизаций (E58-03): `src/ir/opt.rs` (`optimize`):
+  `canonicalize_commutative`, `fuse_mul_add` → `Rvalue::MulAddConst`,
+  `coalesce_left_spine`, `select_diamonds` → `Rvalue::Select`,
+  `hoist_loop_invariants`; верификатор/дамп/lowering знают новые формы,
+  `generate_ir` прогоняет `optimize` + повторный `verify`; путь по умолчанию
+  байт-в-байт не изменился, `--ir` эквивалентен по поведению; оставшиеся
+  оптимизации AST-кодогена — предмет E58-04…E58-06 (удаление старых копий —
+  E58-07).
 * Объяснимость автовекторизации: заметки `optimizations` с точным `span`
   операции, `loop_span` цикла, категориями `applied`/`unsafe`/`unsupported`/
   `not_implemented` и стабильными причинами отказа.
@@ -278,11 +285,10 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
 
 ## Ближайшие приоритеты
 
-1. Этап 58 (E58-03…E58-07) по [`docs/plans/stage-58.md`](docs/plans/stage-58.md):
-   E58-01/E58-02 закрыты; следующий — E58-03 (перенос AST-оптимизаций
-   `zero_add_arms`/`cmov_rombus`/`mul_scale`/`vec_swap`/`left_spine_only`/
-   `int_pure` в `src/ir/opt.rs`), затем `inline`, `vectorize`, пепхолы и
-   переключение дефолта.
+1. Этап 58 (E58-04…E58-07) по [`docs/plans/stage-58.md`](docs/plans/stage-58.md):
+   E58-01/E58-02/E58-03 закрыты; следующий — E58-04 (`inline` → IR-инлайн),
+   затем `vectorize`, пепхолы и переключение дефолта с удалением старого
+   AST-пути.
 2. Этапы 51–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
    (реестр пробелов `A46-01…A46-12` — в
    [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): следующий — этап 51

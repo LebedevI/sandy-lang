@@ -1634,3 +1634,65 @@
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1/§10,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`.
+
+## Этап 58, подэтап E58-03 — AST-оптимизации кодогена → IR-проходы — 25.12.2026
+
+* **Код**: `src/ir/opt.rs` (1017 строк): `optimize(&mut Module) -> Stats`,
+  пять проходов — `canonicalize_commutative` (`vec_swap`: приёмник
+  коммутативной векторной операции слева), `fuse_mul_add` (`mul_scale`:
+  `i64.mul x K`+`i64.add C`, `K ∈ {3,5,9}`, `C` в imm32 → `Rvalue::MulAddConst`),
+  `coalesce_left_spine` (`left_spine_only`: `t = op(v,a); v = op2(t,b)` →
+  in-place `v = op(v,a); v = op2(v,b)`), `select_diamonds`
+  (`int_pure`/`cmov_rombus`: ромб из двух чистых целочисленных ветвей с общим
+  приёмником `i64`/`u64` → `Rvalue::Select`, удаление блоков-ветвей и
+  перенумерация), `hoist_loop_invariants` (`zero_add_arms`: естественные
+  циклы по доминантам, подъём чистых нетрапящих инвариантов с единственным
+  присваиванием и использованиями после определения в том же блоке в
+  preheader). `inst.rs` — новые `Rvalue::{Select, MulAddConst}`; `verify.rs`
+  — типизация/область значений и определённость (`bad_eval`, `type_mismatch`,
+  `bad_const`); `dump.rs` — `select … ? … : …`, `muladd … * K + C`;
+  `lower.rs` — понижение `Select` (`test`+`cmovnz`) и `MulAddConst` (`lea` с
+  масштабом `2/4/8`), `generate_ir` клонирует модуль, прогоняет
+  `ir::opt::optimize` и повторный `verify` (ошибка — `ir_verify_failed`).
+  Копии AST-оптимизаций в `codegen.rs` сохранены до E58-07 (путь по
+  умолчанию обязан остаться байт-в-байт).
+* **Инварианты**: `.asm` пути по умолчанию 29/29 байт-в-байт с `HEAD`
+  (`d307897`; сводный листинг файлов `0cc6fde1…`), `--dump-spec` 37 389 Б
+  `89ee73d8…`, `-h`/диагностики без изменений; `--ir` детерминирован:
+  `02_while_sum` `a9adbb2d…` и `03_vec8f` `4dfc3b28…` без изменений,
+  сводный sha256 29 `.asm` в порядке `source_list()` —
+  `00d033f1fefa3da9731258c8c6c63efbcda8f72d3dcf526a29c9f44d66483030`
+  (изменились 20/29 файлов: `b2_dot`, `b3_collatz`, `b4_axpy_f64`,
+  `b5_scale_f32`, `b7_mask_f32`, `http_server`, `mandelbrot`,
+  `mandelbrot_zoom`, `export_model`, `ml_infer`, `mlp_engine`, `mlp_train`,
+  `nbody`, `raytracer`, `self_bench`, `snake`, `snake10`, `train_evo`,
+  `synth`, `x11_window`). `verify` до и после `optimize` — 29/29.
+* **Эквивалентность**: 29/29 исходников под `--ir` дают тот же `stdout` и код
+  возврата, что default (у `nbody`/`self_bench`/`synth` различаются только
+  строки тайминга; долгие программы — одинаковый таймаут); представитель со
+  всеми паттернами — при `[]`, `--no-inline`, `--bounds-check`; `sldiff`
+  L1–L6 через обёртку `sandyc --ir` (`--count 4 --seed 9000`) — 24/24 ok.
+* **Замер** (`perf stat -e instructions`, `--ir` до → после):
+  `b1_int` 314 741 → 314 741 (0 %), `b2_dot` 1 171 922 121 → 1 122 817 554
+  (−4.2 %, подъём `i64.to_f32 0` из цикла), `b3_collatz` 3 668 593 412 →
+  4 370 594 689 (+19.1 %, общий `Select` считает обе ветви ромба, тогда как
+  AST-кодоген сохраняет частный parity-трюк `shr`+`cmovc`), `b4_axpy_f64`
+  1 918 777 605 → 1 918 759 636 (−0.001 %), `b5_scale_f32` 1 576 590 500 →
+  1 576 573 256, `b6_dot_f64` 6 881 656 075 → 6 881 656 056, `b7_mask_f32`
+  2 166 429 701 → 2 166 412 224. Время на этой машине шумит (±30 %),
+  поэтому эффект оценён по инструкциям.
+* **Тесты**: `tests/e2e_stage58.rs` — 15 тестов (+2:
+  `opt_passes_fire_and_stay_verified` — все пять счётчиков, `verify` после
+  `optimize`, детерминизм дампа; `opt_ir_matches_ast_behavior_and_emits_fused_code`
+  — эквивалентность `--ir`/default на `[]`/`--no-inline`/`--bounds-check`,
+  детерминизм и `cmovnz`/`lea` в `.asm`); 13 unit-тестов `src/ir` (+5 в
+  `opt.rs`); всего **482 теста, 68 suites** (449 интеграционных + 33 unit,
+  62 файла); `status.py --write` (`tests: 482`, `test_files: 62`,
+  `src_files: 43`, `src_loc: 27455`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 482 passed / 0 failed / 68 suites;
+  `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`.
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
+  `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`.

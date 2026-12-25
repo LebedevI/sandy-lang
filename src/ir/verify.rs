@@ -349,6 +349,74 @@ impl<'a> Verifier<'a> {
             } => {
                 self.verify_spawn(f, worker, stack_top, arg, dst_ty, assigned, span);
             }
+            Rvalue::Select {
+                cond,
+                then_value,
+                else_value,
+            } => {
+                if !assigned {
+                    self.error(
+                        "bad_eval",
+                        "Eval выбора не имеет эффекта".to_string(),
+                        Some(span),
+                    );
+                    return;
+                }
+                let cond_ty = self.operand_ty(f, cond, span, "условие select");
+                self.check_ty(cond_ty, crate::ast::Ty::I64, span, "условие select");
+                match dst_ty {
+                    Some(dst) if matches!(dst, crate::ast::Ty::I64 | crate::ast::Ty::U64) => {
+                        for (what, op) in [
+                            ("then-ветвь select", then_value),
+                            ("else-ветвь select", else_value),
+                        ] {
+                            let ty = self.operand_ty(f, op, span, what);
+                            self.check_ty(ty, dst, span, what);
+                        }
+                    }
+                    Some(dst) => self.error(
+                        "type_mismatch",
+                        format!("select: недопустимый тип приёмника `{dst}`"),
+                        Some(span),
+                    ),
+                    None => {}
+                }
+            }
+            Rvalue::MulAddConst { x, mul, add } => {
+                if !assigned {
+                    self.error(
+                        "bad_eval",
+                        "Eval линейного выражения не имеет эффекта".to_string(),
+                        Some(span),
+                    );
+                    return;
+                }
+                let x_ty = self.operand_ty(f, x, span, "аргумент muladd");
+                self.check_ty(x_ty, crate::ast::Ty::I64, span, "аргумент muladd");
+                if let Some(dst) = dst_ty {
+                    if dst != crate::ast::Ty::I64 {
+                        self.error(
+                            "type_mismatch",
+                            format!("muladd: тип приёмника `{dst}`, ожидался `i64`"),
+                            Some(span),
+                        );
+                    }
+                }
+                if !matches!(mul, 3 | 5 | 9) {
+                    self.error(
+                        "bad_const",
+                        format!("muladd: множитель {mul} не из {{3,5,9}}"),
+                        Some(span),
+                    );
+                }
+                if i32::try_from(*add).is_err() {
+                    self.error(
+                        "bad_const",
+                        format!("muladd: смещение {add} не влезает в 32 бита"),
+                        Some(span),
+                    );
+                }
+            }
         }
     }
 
@@ -720,6 +788,16 @@ impl<'a> Verifier<'a> {
                 self.check_operand_use(f, stack_top, defined, span);
                 self.check_operand_use(f, arg, defined, span);
             }
+            Rvalue::Select {
+                cond,
+                then_value,
+                else_value,
+            } => {
+                self.check_operand_use(f, cond, defined, span);
+                self.check_operand_use(f, then_value, defined, span);
+                self.check_operand_use(f, else_value, defined, span);
+            }
+            Rvalue::MulAddConst { x, .. } => self.check_operand_use(f, x, defined, span),
         }
     }
 

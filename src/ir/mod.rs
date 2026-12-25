@@ -22,6 +22,7 @@ pub mod block;
 pub mod builder;
 pub mod dump;
 pub mod inst;
+pub mod opt;
 pub mod types;
 pub mod verify;
 
@@ -29,6 +30,7 @@ pub use block::{Block, BlockId, Term};
 pub use builder::build;
 pub use dump::dump;
 pub use inst::{Const, ConstValue, Inst, InstKind, Operand, Rvalue, Slot, SlotId, SlotKind};
+pub use opt::optimize;
 pub use verify::verify;
 
 use crate::ast::{Span, Ty};

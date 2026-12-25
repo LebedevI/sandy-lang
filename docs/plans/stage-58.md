@@ -1,6 +1,6 @@
 # Этап 58. Typed IR и перенос оптимизаций
 
-Статус: **в работе (E58-01, E58-02 закрыты 25.12.2026; E58-03…E58-07 запланированы)**.
+Статус: **в работе (E58-01, E58-02, E58-03 закрыты 25.12.2026; E58-04…E58-07 запланированы)**.
 Основание:
 [`docs/architecture/multi-target-design.md`](../architecture/multi-target-design.md)
 (§3, этап 58), `docs/plans/stage-55.md` (`src/target/`), `docs/plans/stage-56.md`
@@ -158,11 +158,22 @@ frontend и backend появляется типизированное проме
 
 ### E58-03. AST-оптимизации кодогена → IR-проходы
 
-Запланирован. `zero_add_arms`, `cmov_rombus`, `mul_scale`, `vec_swap`,
-`left_spine_only`, `int_pure` переносятся в `src/ir/opt.rs` по одной, каждая
-— с тестом эквивалентности и побайтовым сравнением `.asm` до/после.
-Codegen перестаёт смотреть на AST-формы (`Expr::Ident`/`Expr::Int`-паттерны)
-в этих местах.
+Статус: **закрыт 25.12.2026**. `zero_add_arms`, `cmov_rombus`, `mul_scale`,
+`vec_swap`, `left_spine_only`, `int_pure` перенесены в `src/ir/opt.rs`
+архитектурно-нейтральными IR-проходами (`optimize(&mut Module) -> Stats`):
+`canonicalize_commutative` (приёмник коммутативной векторной операции —
+первый операнд), `fuse_mul_add` (`(i64.mul x 3/5/9)+(i64.add c)` →
+`Rvalue::MulAddConst`), `coalesce_left_spine` (цепочка через темп → in-place
+присваивания), `select_diamonds` (`int_pure` + ромб `if/else` с общим
+приёмником `i64`/`u64` → `Rvalue::Select`), `hoist_loop_invariants` (подъём
+цикло-инвариантных чистых нетрапящих инструкций, включая нулевой broadcast,
+в preheader). Верификатор, дамп и lowering знают новые формы (`test`+`cmovnz`,
+`lea` с масштабом); `generate_ir` прогоняет `optimize` и повторный `verify`
+перед понижением. Путь по умолчанию (AST-кодоген) байт-в-байт не изменился;
+`--ir` с проходами эквивалентен по поведению (`sldiff` L1–L6 + 29/29
+исходников). Копии оптимизаций в AST-кодогене (`codegen.rs`) удаляются на
+E58-07 вместе со старым путём. Каждый проход закрыт unit-тестом и
+e2e-тестом эквивалентности.
 
 ### E58-04. `inline` → IR-инлайн
 
@@ -322,4 +333,48 @@ golden, `bench/vs_c` в допуске, `--dump-spec`/JSON-схемы без и�
   `CI OK`, GitHub Actions — **success** (run 51807148854, `fc5a194`).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1/§10,
   `docs/results.md`, `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`.
+
+### E58-03 (25.12.2026)
+
+* **Код**: `src/ir/opt.rs` (1017 строк, `pub mod opt`): `optimize(&mut Module)
+  -> Stats` и пять детерминированных проходов — `canonicalize_commutative`
+  (`vec_swap`), `fuse_mul_add` (`mul_scale`: `Rvalue::MulAddConst`),
+  `coalesce_left_spine` (`left_spine_only`), `select_diamonds`
+  (`int_pure`/`cmov_rombus`: `Rvalue::Select`, перенумерация блоков),
+  `hoist_loop_invariants` (`zero_add_arms`: естественные циклы по
+  доминантам, подъём чистых нетрапящих инвариантов в preheader). `inst.rs`
+  — `Rvalue::{Select, MulAddConst}`; `verify.rs` — проверки типов/области
+  значений (`bad_eval`, `type_mismatch`, `bad_const`) и определённости;
+  `dump.rs` — `select`/`muladd`; `lower.rs` — `Select` (`test`+`cmovnz`) и
+  `MulAddConst` (`lea`/`imul+add`), прогон `ir::opt::optimize` + повторный
+  `verify` в `generate_ir` (`ir_verify_failed`). AST-кодоген и его копии
+  оптимизаций не тронуты до E58-07.
+* **Инварианты**: `.asm` пути по умолчанию 29/29 байт-в-байт (сводный
+  `0cc6fde1…`, sha256 файлов совпадают с `HEAD`), `--dump-spec` 37 389 Б
+  `89ee73d8…`; `--ir` .asm детерминирован: `02_while_sum` `a9adbb2d…` и
+  `03_vec8f` `4dfc3b28…` прежние, сводный sha256 29 файлов —
+  `00d033f1fefa3da9731258c8c6c63efbcda8f72d3dcf526a29c9f44d66483030`
+  (20/29 файлов изменились); 29/29 исходников под `--ir` дают тот же
+  `stdout`/код возврата (кроме строк тайминга); `--bounds-check`/`--no-inline`
+  на representatives; `verify` до и после `optimize` — 29/29.
+* **Замер** (инструкции, `perf stat`, старый `--ir` → новый `--ir`):
+  `b1_int` без изменений, `b2_dot` 1 171 922 121 → 1 122 817 554 (−4.2 %,
+  подъём `to_f32`-нулей из цикла), `b3_collatz` 3 668 593 412 → 4 370 594 689
+  (+19.1 %, общий `Select` считает обе ветви ромба; AST-кодоген сохраняет
+  частный parity-трюк `shr`+`cmovc`), `b4_axpy_f64`/`b5_scale_f32`/
+  `b6_dot_f64`/`b7_mask_f32` — без изменений (±0.001 %).
+* **Тесты**: `tests/e2e_stage58.rs` — 15 тестов (+2: срабатывание всех
+  проходов + детерминизм дампа/верификатор; эквивалентность `--ir` vs
+  default на программе со всеми паттернами при `[]`/`--no-inline`/
+  `--bounds-check` + `cmovnz`/`lea` в `.asm`); 13 unit-тестов `src/ir`
+  (+5 в `opt.rs`); всего **482 теста, 68 suites** (449 интеграционных + 33
+  unit, 62 файла), `status.py --write` (`tests: 482`, `test_files: 62`,
+  `src_files: 43`, `src_loc: 27455`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 482 passed / 0 failed / 68 suites,
+  `python3 scripts/status.py --check` — OK, `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`.
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
+  `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`.
