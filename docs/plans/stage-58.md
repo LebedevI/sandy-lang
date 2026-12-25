@@ -1,0 +1,231 @@
+# Этап 58. Typed IR и перенос оптимизаций
+
+Статус: **в работе (начат 25.12.2026; E58-01 выполняется, E58-02…E58-07 запланированы)**.
+Основание:
+[`docs/architecture/multi-target-design.md`](../architecture/multi-target-design.md)
+(§3, этап 58), `docs/plans/stage-55.md` (`src/target/`), `docs/plans/stage-56.md`
+(граница `backend/x86_64`), `docs/plans/stage-57.md` (`--opt-report`).
+
+## Цель
+
+Оптимизации и автовекторизация перестают зависеть от AST и x86-имён: между
+frontend и backend появляется типизированное промежуточное представление
+`src/ir/` с явным присваиванием (без SSA, чтобы не менять семантику порядка
+вычислений и trap-поведения). Старый путь `AST → codegen` живёт рядом и
+остаётся путём по умолчанию до выполнения критериев переключения (E58-07).
+
+Этап разбит на подэтапы; каждый — отдельный коммит с зелёным CI и без
+изменения поведения существующих сборок (`.asm`/ELF/`--dump-spec`/CLI байт в
+байт), кроме `--ir`-пути, который появляется на E58-02 как явный флаг.
+
+## Исходное состояние (проверено 25.12.2026, `HEAD a825861`)
+
+* Дерево: отслеживаемые файлы чистые, неотслеживаемый `GG.md` (текст задания,
+  к этапу не относится).
+* `src` — 34 файла, 23 314 строки (`STATUS.md`: `src_files: 34`,
+  `src_loc: 23314`, `tests: 454`, `test_files: 61`; 454 теста / 67 suites на
+  этапе 57, `CI OK`).
+* `--dump-spec` (схема 3): 37 389 Б, sha256
+  `89ee73d81d351b1c47eef4c23561696eadcae0cb53751a22b0bdf237fcf68023`.
+* `.asm` baseline: 29 исходников (`examples/*.sl`, `projects/*/*.sl`,
+  `bench/vs_c/b*.sl`), собранных `sandyc -S` в копиях каталога:
+  сводный sha256 листинга `e3c7e63b6c71273f2cd753ad15cb8d5fba4164cd90c76e33bc746867b4eab648`
+  (27 без `snake_10x10_ai`: `ab6959a2bcd08b16fdccbb406929f8bf53bc09f2852c11738421e86956221301`).
+* Конвейер: `.sl` → `lexer` → `parser` → `ast` → `sema` → `inline` →
+  `vectorize` (AST→AST) → `backend::active().emit` (`x86_64`) → `.asm` →
+  `nasm` + `ld`. IR отсутствует; `vectorize.rs` (2 353 строки) и
+  `backend/x86_64/codegen.rs` (4 918 строк) работают с AST.
+* `sema::builtin_sig(op)` — единственный источник правды о 171 операции;
+  `hint_unsupported(op)` — частная классификация запрещённых для цели имён
+  (avx2/fma/bmi/avx512); `target::active()` — профиль цели
+  (`TargetDescription`).
+* Пинящие тесты: `tests/e2e_stage45.rs` (`facts` в `STATUS.md`, счётчики
+  README по живым `cargo test --list`), `tests/e2e_stage55.rs`
+  (`SPEC_BYTES`/`SPEC_SHA256`, `(src_files >= 34)`), `tests/e2e_stage48.rs`
+  (поля `capabilities`), `tests/e2e_stage56.rs` (страж «нет x86 вне
+  backend/target/platform» — новый `src/ir/` не должен упоминать имена
+  регистров и ассемблера), `tests/e2e_stage47/49/50/57.rs`.
+
+## Объём и порядок работ
+
+### E58-01. Ядро IR: типы, инструкции, CFG, builder и верификатор
+
+Статус: **выполняется**.
+
+Модуль `src/ir/` (публичный: `pub mod ir;` в `src/lib.rs`):
+
+* `types.rs` — рабочие типы IR: `pub use crate::ast::Ty` + предикаты классов
+  (`is_gpr` = i64/u64/ptr, `is_float` = f32/f64, `is_vector`, `is_256bit`),
+  `type_supported_on_target(ty, target)` — 256-битные векторы (`Vec8f`,
+  `Vec4d`) только при `target.vector_width_bits >= 256`, `const_matches(ty,
+  value_kind)` — совместимость константы и типа.
+* `inst.rs` — типизированные операции и эффекты:
+  * `SlotId(usize)`, `Operand { Slot(SlotId), Const(Const) }`,
+    `Const { ty: Ty, value: ConstValue }`, `ConstValue { Int(i64),
+    Float(f64), Str(String) }` (Int с `ty` из `I64/U64/Ptr`, Float — `F64`,
+    Str — `Ptr` с текстом литерала для lowering);
+  * `Inst { kind: InstKind, span: Span }`; `InstKind::Assign { dst, value }`
+    (`dst = value`, явное присваивание; `dst` может совпадать со слотом
+    аргумента — операнды читаются до записи) и `InstKind::Eval { value }`
+    (вызов с `void`/`!` результатом);
+  * `Rvalue { Const(Const), Copy(SlotId), Builtin { op, args },
+    Call { callee, args }, Spawn { worker, stack_top, arg } }` —
+    `call`/`thread.spawn` не выражаются через `Builtin`: имя функции у них
+    не значение, а идентификатор AST; `Spawn` типизирован (ptr, ptr → i64,
+    воркер `(ptr) -> void`);
+  * `Slot { id, name, ty, kind: SlotKind (Param|Local|Temp), span }`.
+* `block.rs` — `BlockId(usize)`, `Block { id, label, insts, term }`,
+  `Term { Jump { target, span }, Branch { cond, then_bb, else_bb, span },
+  Ret { value: Option<Operand>, span }, Unreachable { span } }`;
+  `successors`, `predecessors`, `reachable`, `rpo` (детерминированные,
+  `BTreeMap`/`BTreeSet`).
+* `mod.rs` — `Module { fns: Vec<Func> }`, `Func { name, params: Vec<SlotId>,
+  ret, slots, blocks, entry, span, inline }`, `IrError { code: &'static str,
+  message, span }`; список кодов ошибок — в `IrError`-документации.
+* `builder.rs` — `pub fn build(prog: &ast::Program) -> Result<Module,
+  Vec<IrError>>`: спуск по AST после sema, вычисление выражений слева направо
+  в temps (`$tN`), литералы получают тип ожидания (`let`/`set`/`ret`/
+  параметры операции/условие), `let`/`set` пишут прямо в слот переменной,
+  `if`/`while` — базовые блоки с `Branch`, `sys.exit`/`Never` —
+  `Eval` + `Term::Unreachable`, недостижимые блоки (обе ветви разошлись)
+  выбрасываются с перенумерацией. Ошибки builder — только внутренние
+  инварианты (`slot_not_found`, `missing_terminator`, `bad_call_form`).
+* `verify.rs` — `pub fn verify(module: &Module, target: &TargetDescription)
+  -> Result<(), Vec<IrError>>` (порядок проверок детерминирован):
+  1) уникальность имён функций;
+  2) слоты: параметры — ровно первые слоты c `SlotKind::Param`, типы не
+     `Void`/`Never`, тип поддержан целью;
+  3) операция `Builtin` есть в `sema::builtin_sig` (неизвестная —
+     `unknown_op`; запрещённая целью по `sema::unsupported_feature` —
+     `forbidden_op`), арность и типы аргументов совпадают с сигнатурой
+     точно (литералы уже типизированы builder'ом), `void`/`Never`-результат
+     — только `Eval`, иначе `Assign` с типом результата;
+  4) `Call`/`Spawn`: функция существует (`unknown_fn`), арность/типы
+     параметров/результата совпадают (`arity_mismatch`/`type_mismatch`);
+  5) терминаторы: цели переходов существуют, условие `Branch` — `i64`,
+     `Ret` совпадает с типом функции, `Term::Unreachable` стоит только после
+     `Eval` операции с результатом `Never`;
+  6) достижимость: все блоки достижимы из `entry` (`unreachable_block`);
+  7) определённость: прямой анализ над множествами определённых слотов по
+     CFG (in = пересечение out предшественников, параметры определены на
+     входе) — чтение неопределённого слота `use_before_def`.
+* `dump.rs` — детерминированный текстовый дамп `Module` для отладки и тестов
+  (`pub fn dump(module: &Module) -> String`).
+* `sema.rs`: добавить `pub fn unsupported_feature(op: &str) -> Option<&'static
+  str>` (обёртка над существующим `hint_unsupported`, поведение и тексты не
+  меняются).
+* `main.rs`: после `inline`/`vectorize` и перед `backend::active().emit`
+  собирать и верифицировать IR; ошибка сборки/верификации — диагностика
+  `E_CODEGEN` с `details.reason = "ir_build_failed"`/`"ir_verify_failed"`
+  (новых кодов не заводим, схема отчёта 3 не меняется). На корректных
+  программах артефакты не меняются: `.asm` 29/29 = baseline,
+  `--dump-spec` = 37 389 Б `89ee73d8…`, `-h` прежний.
+* Тесты: `tests/e2e_stage58.rs` — (1) build+verify всех 29 `.sl` после
+  `sema` и после `inline`(+`vectorize`); (2) дамп детерминирован (два
+  прогона и повторная сборка совпадают), в дампе есть `bb`-метки, ветвления,
+  `ret`, вызванные ops; (3) верификатор ловит синтетически испорченный IR:
+  `type_mismatch`, `arity_mismatch`, `unknown_op`, `forbidden_op`,
+  `unknown_fn`, `use_before_def`, `unreachable_block`, `bad_return`,
+  `unreachable_without_never`, `bad_slot`, `bad_target`, `void_in_value`
+  (по одному тесту на класс); (4) `target`-проверка: `Vec8f`/`Vec4d` при
+  `vector_width_bits = 128` отвергаются; (5) сборка через CLI не изменилась
+  (`.asm` examples/02_while_sum.sl и 03_vec8f.sl совпадает с baseline
+  этапа 55/56, `--dump-spec` sha прежний); (6) страж: `src/ir/` не содержит
+  имён x86-регистров/ассемблера и литералов микроархитектуры; (7) доки
+  этапа 58 зарегистрированы.
+  Unit-тесты в `src/ir/verify.rs`/`builder.rs` — 3–4 минимальных случая.
+
+### E58-02. Понижение IR → x86_64 и флаг `--ir`
+
+Запланирован. Новый lowering `src/backend/x86_64/lower.rs` (или `from_ir.rs`)
+читает `ir::Module` и эмитит NASM: целочисленные/float-операции, память,
+`Builtin`/`Call`/`Spawn`, ветвления/циклы, возвраты; `sys.exit`; рантайм-
+хелперы и `alloc_aligned` — те же, что у текущего кодогена. Флаг `--ir`
+выбирает новый путь (по умолчанию старый); `--ir` + `--no-inline`/
+`--no-vec`/`--bounds-check`/`-S`/`-o` работают. Критерии E58-02:
+`slgen`-L1–L6 + `examples/` + `projects/` дают одинаковый `stdout`/код
+возврата под `--ir` и default; `sldiff` всех вариантов зелёный; `.asm`
+побайтово совпадает на golden-наборе (или каждое отличие описано и
+обосновано замером).
+
+### E58-03. AST-оптимизации кодогена → IR-проходы
+
+Запланирован. `zero_add_arms`, `cmov_rombus`, `mul_scale`, `vec_swap`,
+`left_spine_only`, `int_pure` переносятся в `src/ir/opt.rs` по одной, каждая
+— с тестом эквивалентности и побайтовым сравнением `.asm` до/после.
+Codegen перестаёт смотреть на AST-формы (`Expr::Ident`/`Expr::Int`-паттерны)
+в этих местах.
+
+### E58-04. `inline` → IR-инлайн
+
+Запланирован. `src/inline.rs` (AST→AST) заменяется проходом `src/ir/inline.rs`
+по IR (уникальные имена, один `ret`, запрет рекурсии/`alloc_aligned`),
+sema-правила не меняются; эмиссия идентична прежней.
+
+### E58-05. `vectorize` → `ir::loops` + `ir::plan` + lowering
+
+Запланирован. Анализ циклов и выбор стратегии (`applied_elementwise`,
+`applied_masked`, `applied_reduction`, 12 причин отказа) переносятся на IR;
+`--opt-report` остаётся побайтово прежним (схема 1), `slgen` L6/sldiff
+L1–L6 зелёные.
+
+### E58-06. Текстовые пепхолы
+
+Запланирован. `peephole.rs` (`line_rw`, `deferred_insert_offset`) либо
+переписывается на уровне IR-инструкций, либо остаётся текстовым этапом с
+явной пометкой; решение фиксируется замером.
+
+### E58-07. Переключение пути по умолчанию и удаление старого
+
+Запланирован. Дефолт `sandyc` — IR-путь; `--ir` больше не нужен (или
+остаётся no-op для совместимости); старый AST-путь и AST-оптимизации
+удаляются; IR-верификатор обязателен в сборке; все 425+ тестов, 29 `.asm`
+golden, `bench/vs_c` в допуске, `--dump-spec`/JSON-схемы без изменений.
+
+## Границы
+
+* E58-01 не меняет: байты `.asm`/ELF 29 исходников, `--dump-spec` (37 389 Б,
+  `89ee73d8…`), `operations` (171), `types` (11), схему отчёта 3, `-h`, CLI-
+  флаги, семантику языка, ABI, `vectorize`/`inline`/`codegen`.
+* Новых JSON-схем/полей и диагностических кодов не вводится (ошибки IR
+  внутри CLI — `E_CODEGEN` с `details.reason`).
+* Внешних crate'ов нет (`[dependencies]` пуст), обходы — только
+  `BTreeMap`/`BTreeSet`; `src/ir/` архитектурно-нейтрален (ни имён регистров,
+  ни имён инструкций x86, ни литералов микроархитектуры — страж
+  `e2e_stage56`/`e2e_stage58`).
+* Не делаются: `vec.*`-операции языка (E58/59б), второй backend (60),
+  изменения `vectorize` до E58-05, переключение дефолта до E58-07.
+
+## Риски и решения
+
+| Риск | Решение |
+|---|---|
+| IR незаметно меняет семантику порядка вычислений/trap | Явное присваивание, операнды читаются до записи, `Eval` для side-effect вызовов; эквивалентность подтверждается `sldiff` L1–L6 на E58-02 |
+| Верификатор слишком строг и ломает валидные программы | `build+verify` включается в CLI-конвейер на E58-01 и прогоняется на всех 29 исходниках, `slgen`-программах L1–L6 и всех e2e-тестах; ошибки — `E_CODEGEN` с `reason` |
+| Неявные приведения литералов теряются в IR | Builder типизирует `Const` по ожидаемому типу (`let`/`set`/`ret`/сигнатура); verifier требует точного совпадения типов |
+| `thread.spawn`/`call` не вписываются в обобщённый `Builtin` | Отдельные `Rvalue::Spawn` (worker + 2 ptr) и `Rvalue::Call` (callee + args) |
+| Недостижимые блоки после расходящихся ветвей | Builder удаляет недостижимые блоки с перенумерацией; verifier требует достижимости всех блоков |
+| Рост числа тестов ломает счётчики | `status.py --write` + правка всех форм README (`e2e_stage45`) после `cargo fmt` |
+
+## Критерии приёмки (E58-01)
+
+* `cargo fmt --check`, `cargo build --release`, `env -u DISPLAY cargo test`
+  — все тесты зелёные (454 + новые), `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`.
+* `--dump-spec` 37 389 Б sha256 `89ee73d8…`; `.asm` 29/29 = baseline
+  `e3c7e63b…` (27 без `snake_10x10_ai` — `ab6959a2…`); `-h`/диагностики без
+  изменений; поведение собранных ELF прежнее (CI-смоук).
+* `src/ir/` — 7 файлов (`mod.rs`, `types.rs`, `inst.rs`, `block.rs`,
+  `builder.rs`, `verify.rs`, `dump.rs`), компилируется без предупреждений;
+  `build`+`verify` проходят на 29/29 исходниках, `examples/` и `projects/`.
+* Верификатор отвергает каждый класс испорченного IR (тесты), `target`-
+  проверка ширины вектора работает.
+* `STATUS.md` сверен `scripts/status.py --check`; README-счётчики, `docs/
+  results.md`, `docs/plans/README.md`, `docs/architecture/multi-target-
+  design.md` обновлены.
+
+## Результат этапа (заполняется по факту)
+
+### E58-01 (25.12.2026)
+
+Заполняется после реализации.

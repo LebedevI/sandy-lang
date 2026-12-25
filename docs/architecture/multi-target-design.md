@@ -1,10 +1,12 @@
 # SandyLang v4: план перехода к многоплатформенной архитектуре
 
-Статус: **принят; этапы 55–57 выполнены 24.12.2026** (`src/target/`,
-`TargetDescription`; `src/backend/x86_64/`, трейт `Backend`;
-`src/platform/linux_x86_64.rs`; `--llm --opt-report` и `scripts/opt-loop.sh`;
-см. `docs/plans/stage-55.md`, `docs/plans/stage-56.md`,
-`docs/plans/stage-57.md` и `docs/results.md`). Дата: 24.12.2026.
+Статус: **принят; этапы 55–57 выполнены 24.12.2026, этап 58 начат
+25.12.2026** (`src/target/`, `TargetDescription`; `src/backend/x86_64/`,
+трейт `Backend`; `src/platform/linux_x86_64.rs`; `--llm --opt-report` и
+`scripts/opt-loop.sh`; план этапа 58 — `docs/plans/stage-58.md`, E58-01
+выполняется: `src/ir/`); см. `docs/plans/stage-55.md`, `docs/plans/stage-56.md`,
+`docs/plans/stage-57.md`, `docs/plans/stage-58.md` и `docs/results.md`.
+Дата: 24.12.2026.
 Основание: разбор «Идеи» (рабочий стол) и сверка с деревом на HEAD `0fc8a02`.
 Область: архитектурная эволюция компилятора без переписывания с нуля; строки
 языка и существующие программы не ломаются.
