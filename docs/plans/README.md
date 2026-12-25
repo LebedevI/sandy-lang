@@ -19,7 +19,9 @@ AST→IR, верификатор (типы, определённость, дос
 же вывод ELF); E58-03 (закрыт 25.12.2026) — IR-проходы `src/ir/opt.rs`
 (`vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms`,
 `Rvalue::Select`/`MulAddConst`, подъём инвариантов цикла; 482 теста,
-68 suites); E58-04…E58-07 запланированы. До этого:
+68 suites); E58-04 (закрыт 25.12.2026) — IR-инлайн `src/ir/inline.rs`
+(явные `inline fn` и автоинлайнинг на IR, `--ir` проходит его вместо
+AST-инлайна; 488 тестов, 68 suites); E58-05…E58-07 запланированы. До этого:
 Этап **57 «Optimization Report и измерительный контур для LLM» завершён
 24.12.2026** (план — [`stage-57.md`](stage-57.md): `sandyc <файл.sl> --llm
 --opt-report` — схема 1 `kind: "optimization_report"` (`src/optreport.rs`,
@@ -161,7 +163,7 @@ benchmark-инфраструктура» завершён 21.12.2026.
 | [55](stage-55.md) | Target Description: единый источник истины о цели сборки | Завершён 24.12.2026; `src/target/`, 436 тестов, 65 suites, `--dump-spec` и `.asm` побайтово |
 | [56](stage-56.md) | Backend trait, `backend/x86_64` и платформенный слой | Завершён 24.12.2026; `src/backend/`, `src/platform/`, 444 теста, 66 suites, `.asm`/`--dump-spec` побайтово |
 | [57](stage-57.md) | Optimization Report и измерительный контур для LLM | Завершён 24.12.2026; `--llm --opt-report` (схема 1), `scripts/opt-loop.sh`, `docs/optimization-loop.md`, 454 теста, 67 suites |
-| [58](stage-58.md) | Typed IR и перенос оптимизаций | В работе (E58-01, E58-02, E58-03 закрыты 25.12.2026): `src/ir/` — AST→IR, верификатор, `check_ir`; понижение IR→x86_64 (`lower.rs`) и флаг `--ir`; IR-проходы `src/ir/opt.rs` (`vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms`); 482 теста, 68 suites; E58-04…E58-07 запланированы |
+| [58](stage-58.md) | Typed IR и перенос оптимизаций | В работе (E58-01, E58-02, E58-03, E58-04 закрыты 25.12.2026): `src/ir/` — AST→IR, верификатор, `check_ir`; понижение IR→x86_64 (`lower.rs`) и флаг `--ir`; IR-проходы `src/ir/opt.rs` (`vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms`); IR-инлайн `src/ir/inline.rs`; 488 тестов, 68 suites; E58-05…E58-07 запланированы |
 
 Новые этапы добавляются по шаблону имени `stage-N.md` и регистрируются в этой
 таблице. Фактические результаты записываются в [`docs/results.md`](../results.md).

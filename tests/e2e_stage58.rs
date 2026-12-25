@@ -14,10 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use sandyc::ast::Ty;
-use sandyc::backend::{self, Backend, EmitOptions};
-use sandyc::ir::{
-    self, Block, BlockId, Const, Inst, InstKind, Operand, Rvalue, SlotId, SlotKind, Term,
-};
+use sandyc::backend::{self, EmitOptions};
+use sandyc::ir::{self, Block, BlockId, Const, InstKind, Operand, Rvalue, SlotId, SlotKind, Term};
 use sandyc::{inline, lexer, parser, sema, target, vectorize};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
@@ -569,7 +567,7 @@ fn ir_module_is_target_neutral_and_deterministic() {
     let mut files = Vec::new();
     collect_rs(&repo().join("src/ir"), &mut files);
     files.sort();
-    assert_eq!(files.len(), 8, "ожидались 8 файлов src/ir: {files:?}");
+    assert_eq!(files.len(), 9, "ожидались 9 файлов src/ir: {files:?}");
     let names: BTreeSet<String> = files
         .iter()
         .map(|file| file.file_name().unwrap().to_string_lossy().to_string())
@@ -583,6 +581,7 @@ fn ir_module_is_target_neutral_and_deterministic() {
         "verify.rs",
         "dump.rs",
         "opt.rs",
+        "inline.rs",
     ] {
         assert!(names.contains(need), "нет src/ir/{need}");
     }
@@ -794,7 +793,7 @@ fn ir_lowering_asm_golden_and_deterministic() {
     // прогоне.
     assert_eq!(
         sha256_hex(&combined),
-        "00d033f1fefa3da9731258c8c6c63efbcda8f72d3dcf526a29c9f44d66483030",
+        "9de8c003690ad9134ac3e66c21e5ee110268e925bb8a1f63125e9fd282f6e363",
         "сводный sha256 `.asm` пути --ir изменился"
     );
 
@@ -815,9 +814,9 @@ fn backend_emit_ir_matches_cli() {
     let dir = workdir("emit_ir");
     let src = read("examples/03_vec8f.sl");
     let prog = parse_program(&src);
-    let (inlined, _) = inline::run(prog.clone(), inline::Options { auto_inline: true });
-    let (vectorized, _) = vectorize::run(inlined, vectorize::Options { vec_reduce: false });
-    let module = ir::build(&vectorized).expect("build");
+    let (vectorized, _) = vectorize::run(prog.clone(), vectorize::Options { vec_reduce: false });
+    let mut module = ir::build(&vectorized).expect("build");
+    ir::inline::run(&mut module, ir::inline::Options { auto_inline: true });
     ir::verify(&module, target::active()).expect("verify");
     let artifact = backend::active()
         .emit_ir(&module, &EmitOptions::default())
@@ -968,4 +967,126 @@ fn opt_ir_matches_ast_behavior_and_emits_fused_code() {
     let asm = fs::read_to_string(dir.join("ir_plain_a.asm")).expect("asm");
     assert!(asm.contains("cmovnz"), "нет cmov из select:\n{asm}");
     assert!(asm.contains("*2"), "нет lea с масштабом из muladd:\n{asm}");
+}
+
+// ---------- E58-04: inline → IR-инлайн ----------
+
+/// Программа со всеми случаями IR-инлайна: явный `inline fn`, авто-кандидат
+/// `add3`, рекурсивная `rec` (не встраивается), `withalloc` (не встраивается
+/// из-за `alloc_aligned`), вызовы в цикле и в выражениях.
+const INLINE_SRC: &str = "(fn add3 ((a i64) (b i64) (c i64)) i64\n\
+  (ret (i64.add (i64.add a b) c)))\n\
+(inline fn sq ((x i64)) i64\n\
+  (ret (i64.mul x x)))\n\
+(fn rec ((n i64)) i64\n\
+  (let (r i64) 0)\n\
+  (if (i64.lt n 1)\n\
+    (set r 0)\n\
+    (else (set r (i64.add (call rec (i64.sub n 1)) 1))))\n\
+  (ret r))\n\
+(fn withalloc ((x i64)) i64\n\
+  (let (p ptr) (alloc_aligned 64 64))\n\
+  (store.i64 p 0 x)\n\
+  (ret (load.i64 p 0)))\n\
+(fn _start () void\n\
+  (let (acc i64) 0)\n\
+  (let (i i64) 0)\n\
+  (while (i64.lt i 4)\n\
+    (set acc (i64.add acc (call add3 i 1 2)))\n\
+    (set i (i64.add i 1)))\n\
+  (set acc (i64.add acc (call sq acc)))\n\
+  (set acc (i64.add acc (call rec 3)))\n\
+  (set acc (i64.add acc (call withalloc acc)))\n\
+  (print.i64 acc)\n\
+  (sys.exit (i64.and acc 127)))\n";
+
+/// `--ir` с IR-инлайном эквивалентен пути по умолчанию (обычный,
+/// `--no-inline`, `--bounds-check`), а `.asm` действительно без встроенных
+/// функций и детерминирован.
+#[test]
+fn inline_ir_matches_ast_behavior_and_removes_calls() {
+    let dir = workdir("inline_equiv");
+    for (index, flags) in [
+        vec![],
+        vec!["--no-inline"],
+        vec!["--bounds-check"],
+        vec!["--no-inline", "--bounds-check"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ast = compile_and_run(&dir, &format!("ast{index}"), INLINE_SRC, &flags);
+        let mut ir_flags = flags.clone();
+        ir_flags.push("--ir");
+        let ir = compile_and_run(&dir, &format!("ir{index}"), INLINE_SRC, &ir_flags);
+        assert_eq!(ir.0, ast.0, "{flags:?}: stdout");
+        assert_eq!(ir.1, ast.1, "{flags:?}: stderr");
+        assert_eq!(ir.2, ast.2, "{flags:?}: код возврата");
+    }
+    let plain = fs::read_to_string(dir.join("ir0.asm")).expect("asm ir0");
+    assert!(
+        !plain.contains("add3:"),
+        "add3 должна быть встроена:\n{plain}"
+    );
+    assert!(!plain.contains("call add3"), "вызов add3 остался:\n{plain}");
+    assert!(!plain.contains("sq:"), "inline fn sq должна быть встроена");
+    assert!(plain.contains("rec:"), "рекурсивная rec должна остаться");
+    assert!(
+        plain.contains("withalloc:"),
+        "withalloc (alloc_aligned) должна остаться"
+    );
+    let no_inline = fs::read_to_string(dir.join("ir1.asm")).expect("asm ir1");
+    assert!(
+        no_inline.contains("call add3") || no_inline.contains("add3:"),
+        "--no-inline должен сохранить add3:\n{no_inline}"
+    );
+    assert!(
+        !no_inline.contains("sq:"),
+        "явный inline fn sq встраивается даже с --no-inline"
+    );
+}
+
+/// IR-инлайн проходит на всех 29 исходниках (после `vectorize`, с
+/// `vec_reduce` и без), результат верифицируется и детерминирован.
+#[test]
+fn inline_ir_passes_all_sources_and_is_deterministic() {
+    let files = source_list();
+    assert_eq!(files.len(), 29);
+    for path in &files {
+        let src = fs::read_to_string(path).unwrap();
+        let prog = parse_program(&src);
+        for vec_reduce in [false, true] {
+            let (vectorized, _) = vectorize::run(prog.clone(), vectorize::Options { vec_reduce });
+            let mut first = ir::build(&vectorized).expect("build");
+            ir::verify(&first, target::active())
+                .unwrap_or_else(|errors| panic!("{}: {errors:?}", path.display()));
+            let n1 = ir::inline::run(&mut first, ir::inline::Options { auto_inline: true });
+            ir::verify(&first, target::active()).unwrap_or_else(|errors| {
+                panic!("{} (inline, vec={vec_reduce}): {errors:?}", path.display())
+            });
+            let dump1 = ir::dump(&first);
+            assert!(!dump1.is_empty());
+
+            let mut second = ir::build(&vectorized).expect("build");
+            let n2 = ir::inline::run(&mut second, ir::inline::Options { auto_inline: true });
+            assert_eq!(
+                n1,
+                n2,
+                "{}: счётчик раскрытий недетерминирован",
+                path.display()
+            );
+            assert_eq!(
+                dump1,
+                ir::dump(&second),
+                "{}: дамп недетерминирован",
+                path.display()
+            );
+
+            let mut no_auto = ir::build(&vectorized).expect("build");
+            ir::inline::run(&mut no_auto, ir::inline::Options { auto_inline: false });
+            ir::verify(&no_auto, target::active()).unwrap_or_else(|errors| {
+                panic!("{} (no auto, vec={vec_reduce}): {errors:?}", path.display())
+            });
+        }
+    }
 }

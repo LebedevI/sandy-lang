@@ -1,6 +1,6 @@
 # Этап 58. Typed IR и перенос оптимизаций
 
-Статус: **в работе (E58-01, E58-02, E58-03 закрыты 25.12.2026; E58-04…E58-07 запланированы)**.
+Статус: **в работе (E58-01, E58-02, E58-03, E58-04 закрыты 25.12.2026; E58-05…E58-07 запланированы)**.
 Основание:
 [`docs/architecture/multi-target-design.md`](../architecture/multi-target-design.md)
 (§3, этап 58), `docs/plans/stage-55.md` (`src/target/`), `docs/plans/stage-56.md`
@@ -177,9 +177,22 @@ e2e-тестом эквивалентности.
 
 ### E58-04. `inline` → IR-инлайн
 
-Запланирован. `src/inline.rs` (AST→AST) заменяется проходом `src/ir/inline.rs`
-по IR (уникальные имена, один `ret`, запрет рекурсии/`alloc_aligned`),
-sema-правила не меняются; эмиссия идентична прежней.
+Статус: **закрыт 25.12.2026**. Встраивание перенесено в `src/ir/inline.rs`
+(`run(&mut Module, Options { auto_inline }) -> usize`) и выполняется на пути
+`--ir` после построения IR; правила те же, что у AST-версии: явные
+`(inline fn ...)` встраиваются всегда и удаляются из модуля, автоинлайнинг
+малых целочисленных функций (не `_start`, не воркеры `thread.spawn`, не
+рекурсивные, без `thread.spawn`/`alloc_aligned`, ≤ одного `ret`, оценка
+`body_cost ≤ 20`, бюджет роста `2×`) отключается `--no-inline`. Слоты и
+блоки клонируются с префиксом `__inl_<id>_`, параметры получают копии
+фактических аргументов, `Term::Ret` заменяется копией возврата и переходом
+в блок продолжения; недостижимые продолжения удаляются с перенумерацией.
+AST-проход `src/inline.rs` и AST-кодоген не тронуты до E58-07 (путь по
+умолчанию байт-в-байт прежний). `main.rs` пропускает AST-инлайн при `--ir`,
+вызывает `ir::inline::run` после `check_ir` и повторно верифицирует IR
+(`ir_verify_failed`). Эмиссия на `--ir` эквивалентна по поведению (29/29
+исходников, `sldiff` L1–L6 24/24); `.asm` `--ir` изменился только у
+программ со встраиванием (12/29), у остальных 17 — байт-в-байт как в E58-03.
 
 ### E58-05. `vectorize` → `ir::loops` + `ir::plan` + lowering
 
@@ -375,6 +388,69 @@ golden, `bench/vs_c` в допуске, `--dump-spec`/JSON-схемы без и�
   `env -u DISPLAY cargo test` — 482 passed / 0 failed / 68 suites;
   `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
   `CI OK`; GitHub Actions — **success** (run 51810873795, `c5b164d`).
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
+  `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`.
+
+### E58-04 (25.12.2026)
+
+* **Код**: `src/ir/inline.rs` (718 строк, `pub mod inline`):
+  `run(&mut Module, Options { auto_inline }) -> usize` — две фазы, как у
+  AST-версии: явные `(inline fn ...)` (`Func::inline`) встраиваются всегда и
+  удаляются из модуля; автоинлайнинг малых функций — кандидаты не `_start`,
+  не воркеры `Spawn`, не рекурсивные (обход графа `Rvalue::Call`), без
+  `Spawn`/`Builtin alloc_aligned`, с `i64`/`u64` параметрами и возвратом
+  `void`/`i64`/`u64`, ≤ одного `Term::Ret`, оценка `body_cost` (присваивания
+  локальным слотам/параметрам, `Eval`, `Branch`, `Ret`) ≤ 20, бюджет роста
+  `2×` от исходной оценки; раскрытие: клоны слотов (`__inl_<id>_<имя>`,
+  параметры → `Local`) и блоков, привязка аргументов клонами `Copy`/`Const`,
+  `Term::Ret` → копия возврата в `dst` (для `Assign`) + `Jump` в блок
+  продолжения (хвост исходного блока с его терминатором), удаление
+  недостижимых блоков с перенумерацией, удаление авто-функций без оставшихся
+  вызовов. `src/main.rs`: на `--ir` AST-инлайн пропускается, после
+  `check_ir` вызывается `ir::inline::run` и `verify_ir_checked` (вынесена из
+  `check_ir`, `ir_verify_failed`); `-v` печатает `встроено вызовов (IR)`.
+  AST-`src/inline.rs`/AST-кодоген не тронуты (путь по умолчанию —
+  байт-в-байт).
+* **Инварианты**: `.asm` пути по умолчанию 29/29 байт-в-байт с `HEAD`
+  `a072ca9` (сводный `0cc6fde1…`), `--dump-spec` 37 389 Б `89ee73d8…`;
+  `--ir` `.asm` изменился у 12/29 программ, где AST-инлайн встраивал вызовы
+  (`demo_report`, `b3_collatz`, `export_model`, `fastgrep`, `mandelbrot_zoom`,
+  `ml_infer`, `mlp_engine`, `snake`, `snake10`, `synth`, `train_evo`,
+  `x11_window`), остальные 17 — байт-в-байт как в E58-03; сводный sha256
+  29 `.asm` `--ir` — `9de8c003690ad9134ac3e66c21e5ee110268e925bb8a1f63125e9fd282f6e363`.
+  Число раскрытий AST vs IR совпало на 11/12 программ (на `snake10` 33 vs
+  38 — IR встраивает больше вызовов в позициях выражений, где AST-версия
+  ограничивала аргументы `Ident`/`Int`); `verify` до и после инлайна —
+  29/29.
+* **Эквивалентность**: 29/29 исходников под `--ir` дают тот же
+  `stdout`/код возврата, что default (кроме строк тайминга; `nbody` —
+  таймаут на `--ir`, как и в E58-03); представитель с явным `inline fn`,
+  авто-кандидатом, рекурсией и `alloc_aligned` — при `[]`, `--no-inline`,
+  `--bounds-check`, `--no-inline --bounds-check`; `sldiff` L1–L6 через
+  обёртку `sandyc --ir` (`--count 4 --seed 9000`) — 24/24 ok.
+* **Замер** (`perf stat -e instructions`, `--ir` до → после, `taskset -c 0`):
+  `b1_int` 314 613 → 314 610, `b2_dot` 1 122 818 817 → 1 122 817 433,
+  `b3_collatz` 4 370 593 660 → 4 371 593 761 (+0.023 %, изменённый `.asm`),
+  `b4_axpy_f64` 1 918 759 427 → 1 918 759 477, `b5_scale_f32` 1 576 572 371 →
+  1 576 572 330, `b6_dot_f64` 6 881 655 408 → 6 881 655 216, `b7_mask_f32`
+  2 166 411 578 → 2 166 411 532 — вклад IR-инлайна в производительность
+  нейтрален.
+* **Тесты**: `tests/e2e_stage58.rs` — 17 тестов (+2:
+  `inline_ir_matches_ast_behavior_and_removes_calls` — эквивалентность на
+  4 наборах флагов + отсутствие `add3:`/`sq:` и наличие `rec:`/`withalloc:`
+  в `.asm`, `--no-inline` оставляет `add3`; `inline_ir_passes_all_sources_and_is_deterministic`
+  — 29 исходников × `vec_reduce`, `verify` до/после, детерминизм дампа и
+  счётчика, режим `auto_inline=false`); 4 unit-теста в `inline.rs`
+  (явный+авто инлайн и удаление, `--no-inline`, отказ для рекурсии/
+  `alloc_aligned`/больших/нецелых, детерминизм и вложенные вызовы);
+  всего **488 тестов, 68 suites** (451 интеграционный + 37 unit, 62 файла),
+  `status.py --write` (`tests: 488`, `test_files: 62`, `src_files: 44`,
+  `src_loc: 28203`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 488 passed / 0 failed / 68 suites;
+  `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`; GitHub Actions — **success** (run уточняется в docs-коммите).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`.

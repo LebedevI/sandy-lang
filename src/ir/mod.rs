@@ -21,6 +21,7 @@
 pub mod block;
 pub mod builder;
 pub mod dump;
+pub mod inline;
 pub mod inst;
 pub mod opt;
 pub mod types;

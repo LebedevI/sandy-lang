@@ -3,9 +3,9 @@
 Статус: **принят; этапы 55–57 выполнены 24.12.2026, этап 58 начат
 25.12.2026** (`src/target/`, `TargetDescription`; `src/backend/x86_64/`,
 трейт `Backend`; `src/platform/linux_x86_64.rs`; `--llm --opt-report` и
-`scripts/opt-loop.sh`; план этапа 58 — `docs/plans/stage-58.md`, E58-01/E58-02/E58-03
+`scripts/opt-loop.sh`; план этапа 58 — `docs/plans/stage-58.md`, E58-01…E58-04
 закрыты: `src/ir/`, понижение IR → x86_64 `lower.rs` с флагом `--ir`, IR-проходы
-`src/ir/opt.rs`); см.
+`src/ir/opt.rs`, IR-инлайн `src/ir/inline.rs`); см.
 `docs/plans/stage-55.md`, `docs/plans/stage-56.md`,
 `docs/plans/stage-57.md`, `docs/plans/stage-58.md` и `docs/results.md`.
 Дата: 24.12.2026.

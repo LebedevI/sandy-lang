@@ -960,7 +960,14 @@ fn check_ir(prog: &sandyc::ast::Program) -> Result<ir::Module, Diagnostic> {
             .with_detail("operation", first.code));
         }
     };
-    if let Err(errors) = ir::verify(&module, target::active()) {
+    verify_ir_checked(&module)?;
+    Ok(module)
+}
+
+/// Проверка IR после проходов (E58-01/E58-04): ошибка — `E_CODEGEN` с
+/// `details.reason = "ir_verify_failed"`.
+fn verify_ir_checked(module: &ir::Module) -> Result<(), Diagnostic> {
+    if let Err(errors) = ir::verify(module, target::active()) {
         let first = &errors[0];
         let message = if errors.len() > 1 {
             format!(
@@ -980,7 +987,7 @@ fn check_ir(prog: &sandyc::ast::Program) -> Result<ir::Module, Diagnostic> {
         .with_detail("reason", "ir_verify_failed")
         .with_detail("operation", first.code));
     }
-    Ok(module)
+    Ok(())
 }
 
 fn compile(opts: Options) -> CompileReport {
@@ -1043,13 +1050,19 @@ fn compile(opts: Options) -> CompileReport {
     if verbose {
         println!("[4/7] встраивание функций (inline fn + автоинлайнинг)");
     }
-    let (prog, inlined) = inline::run(
-        prog,
-        inline::Options {
-            auto_inline: !opts.no_inline,
-        },
-    );
-    if verbose {
+    let (prog, inlined) = if opts.ir_path {
+        // E58-04: на пути `--ir` встраивание выполняется после построения IR
+        // (`ir::inline`), AST-копия остаётся только у пути по умолчанию.
+        (prog, 0)
+    } else {
+        inline::run(
+            prog,
+            inline::Options {
+                auto_inline: !opts.no_inline,
+            },
+        )
+    };
+    if verbose && !opts.ir_path {
         println!("        встроено вызовов: {inlined}");
     }
 
@@ -1087,7 +1100,7 @@ fn compile(opts: Options) -> CompileReport {
     // Этап 58 (E58-01): IR строится и верифицируется для того AST, который
     // получает backend. На корректных программах артефакты не меняются;
     // ошибка здесь — нарушение внутреннего инварианта (E_CODEGEN с reason).
-    let module = match check_ir(&prog) {
+    let mut module = match check_ir(&prog) {
         Ok(module) => module,
         Err(diagnostic) => {
             let message = diagnostic.message.clone();
@@ -1095,6 +1108,22 @@ fn compile(opts: Options) -> CompileReport {
             return report;
         }
     };
+    if opts.ir_path {
+        let inlined_ir = ir::inline::run(
+            &mut module,
+            ir::inline::Options {
+                auto_inline: !opts.no_inline,
+            },
+        );
+        if let Err(diagnostic) = verify_ir_checked(&module) {
+            let message = diagnostic.message.clone();
+            report.fail(diagnostic, message);
+            return report;
+        }
+        if verbose {
+            println!("        встроено вызовов (IR): {inlined_ir}");
+        }
+    }
     if verbose {
         println!(
             "      кодоген: {}",

@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **482 тестами**: 449 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 33 — unit-теста.
+закреплена **488 тестами**: 451 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 37 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -60,9 +60,9 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/sema.rs` | 1 929 | отсортированная `BUILTIN_OPS`: **171** операция, бинарный поиск в `builtin_sig()`; лимиты ABI `MAX_INT_PARAMS`/`MAX_VEC_PARAMS`; полные `details` и устранение каскадов |
 | `src/spec.rs` | 866 | versioned JSON-манифест схемы 3: типы, операции с категориями, каталоги, грамматика, семантика, память, лимиты (включая `verification`), автовекторизация, неподдерживаемое, `capabilities`; `pub(crate)`-построители секций |
 | `src/context.rs` | 735 | контекстная помощь LLM (этап 48): глобальный и локальный контекст `--context` (схема 1), 5 проверяемых примеров, бюджет токенов `ceil(len/4)` и усечение, `--dump-capabilities` |
-| `src/inline.rs` | 747 | явный и автоматический инлайнинг на AST, уникальные имена `__inl_*`; функции с `alloc_aligned` не встраиваются (буфер на место вызова) |
+| `src/inline.rs` | 747 | явный и автоматический инлайнинг на AST (путь по умолчанию; на `--ir` заменён `src/ir/inline.rs`, до E58-07), уникальные имена `__inl_*`; функции с `alloc_aligned` не встраиваются (буфер на место вызова) |
 | `src/vectorize.rs` | 2 350 | автовекторизация, точные причины/span и категории применения/отказа |
-| `src/ir/` | 3 531 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла) |
+| `src/ir/` | 4 250 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла); `inline.rs` (E58-04) — встраивание функций на IR (явные `inline fn`, автоинлайнинг, клонирование слотов/блоков, `Term::Ret` → переход в блок продолжения) |
 | `src/backend/mod.rs` | 58 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`, `emit_ir`), `Artifact`, `EmitOptions`, `active()` |
 | `src/backend/x86_64/mod.rs` | 53 | backend `x86_64` (этап 56): `X86_64Backend`/`X86_64`, делегация в `codegen::generate_with` и (путь `--ir`) в `codegen::lower::generate_ir` |
 | `src/backend/x86_64/codegen.rs` | 4 928 | кодогенератор, перенесённый из `src/codegen.rs` 1:1 (этап 56): аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия; `reason`-теги ошибок кодогенерации |
@@ -74,7 +74,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/platform/mod.rs` | 9 | платформенный слой (этап 56): ОС/ABI-зависимые части отдельно от backend |
 | `src/platform/linux_x86_64.rs` | 118 | тулчейн linux/x86-64: `find_assembler`/`find_linker` (`SANDY_NASM`/`SANDY_LD`), `assemble` (`nasm -f elf64`), `link` (`ld`, `--strip`), `ToolRun` |
 | `src/codegen.rs` | 10 | совместимый реэкспорт `backend::x86_64::codegen` (этап 56) |
-| `src/main.rs` | 1 259 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`, `--ir`, `--verify`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL; кодоген — `backend::active().emit` (или `emit_ir` с `--ir`), тулчейн — `platform::linux_x86_64` |
+| `src/main.rs` | 1 284 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`, `--ir`, `--verify`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL; кодоген — `backend::active().emit` (или `emit_ir` с `--ir`; на `--ir` AST-инлайн пропускается, `ir::inline` выполняется после построения IR), тулчейн — `platform::linux_x86_64` |
 | `src/lib.rs` | 28 | библиотека компилятора: общие модули для CLI и эталонной модели |
 | `src/interp.rs` | 1 225 | эталонная модель семантики: L1 (`eval`) и интерпретатор AST L2–L5 (`run_program`, лимиты шагов и вывода) |
 | `src/memory.rs` | 165 | модель памяти L3: регионы, `alloc_aligned` по месту вызова, read-only литералы, `MAX_MEMORY` |
@@ -86,7 +86,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/slgen.rs` | 1 404 | генератор типизированных случайных программ (L1–L6) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–50, 54–58, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**449** интеграционных + 33 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–50, 54–58, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**451** интеграционных + 37 unit-тестов) |
 | `SPEC.md` | — | спецификация языка и JSON-контрактов — документация для LLM |
 
 Пайплайн: `.sl` → лексер → парсер (AST) → семантический анализ → **выход для
@@ -538,6 +538,25 @@ broadcast, в preheader). Верификатор/дамп/lowering знают `S
 unit-тестов `src/ir`; всего 482 теста (449 интеграционных + 33 unit),
 68 suites, `src` — 43 файла.
 
+Этап 58, E58-04 (закрыт 25.12.2026): `inline` → IR-инлайн. `src/ir/inline.rs`
+(`ir::inline::run(&mut Module, Options { auto_inline }) -> usize`) раскрывает
+`Rvalue::Call` уже в типизированном IR: явные `inline fn` встраиваются всегда
+и удаляются, автоинлайнинг малых функций повторяет правила AST-версии
+(не `_start`, не воркеры `thread.spawn`, не рекурсивные, без
+`thread.spawn`/`alloc_aligned`, целочисленная сигнатура, ≤ одного `ret`,
+оценка `body_cost ≤ 20`, бюджет роста `2×`). Клоны слотов/блоков получают
+префикс `__inl_<id>_`, параметры — копии аргументов, `Term::Ret` заменяется
+копией возврата и переходом в блок продолжения; недостижимые продолжения
+после функций без возврата удаляются с перенумерацией. На пути `--ir`
+AST-инлайн пропускается (`main.rs`), IR-инлайн выполняется после `check_ir`
+и повторно верифицируется; путь по умолчанию (AST-инлайн + AST-кодоген)
+байт-в-байт не изменился (`.asm` 29/29 = `0cc6fde1…`, `--dump-spec` 37 389 Б
+`89ee73d8…`). `--ir` эквивалентен по поведению (29/29 исходников, `sldiff`
+L1–L6 24/24), изменились 12/29 `.asm` `--ir` (только программы с
+встраиванием; остальные 17 — прежние), сводный sha256 — `9de8c003…`.
+`tests/e2e_stage58.rs` (17 тестов) + 17 unit-тестов `src/ir`; всего 488
+тестов (451 интеграционный + 37 unit), 68 suites, `src` — 44 файла.
+
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
 "optimization_report"` (`src/optreport.rs`): `target` из профиля, `options`
@@ -615,7 +634,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 482 теста: 449 интеграционных (ELF, differential, модель L1–L5, стенд) + 33 unit
+cargo test    # 488 теста: 451 интеграционных (ELF, differential, модель L1–L5, стенд) + 37 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -813,7 +832,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 482 тестами, включая 449 проверок
+зависимостей, с детерминированной сборкой, обязательным CI и 488 тестами, включая 451 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

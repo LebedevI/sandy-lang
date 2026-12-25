@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 482 (integration: 449, unit: 33)
+- tests: 488 (integration: 451, unit: 37)
 - test_files: 62
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 43
-- src_loc: 27455
+- src_files: 44
+- src_loc: 28203
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -145,8 +145,13 @@
   `hoist_loop_invariants`; верификатор/дамп/lowering знают новые формы,
   `generate_ir` прогоняет `optimize` + повторный `verify`; путь по умолчанию
   байт-в-байт не изменился, `--ir` эквивалентен по поведению; оставшиеся
-  оптимизации AST-кодогена — предмет E58-04…E58-06 (удаление старых копий —
+  оптимизации AST-кодогена — предмет E58-05…E58-06 (удаление старых копий —
   E58-07).
+* IR-инлайн (E58-04): `src/ir/inline.rs` (`ir::inline::run`) — явные
+  `inline fn` и автоинлайнинг на IR (клонирование слотов/блоков, `Ret` →
+  блок продолжения); на `--ir` AST-инлайн пропускается, IR-инлайн идёт после
+  `check_ir` с повторным `verify`; путь по умолчанию байт-в-байт не изменился,
+  `--ir` эквивалентен по поведению (29/29, `sldiff` L1–L6).
 * Объяснимость автовекторизации: заметки `optimizations` с точным `span`
   операции, `loop_span` цикла, категориями `applied`/`unsafe`/`unsupported`/
   `not_implemented` и стабильными причинами отказа.
@@ -285,10 +290,10 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
 
 ## Ближайшие приоритеты
 
-1. Этап 58 (E58-04…E58-07) по [`docs/plans/stage-58.md`](docs/plans/stage-58.md):
-   E58-01/E58-02/E58-03 закрыты; следующий — E58-04 (`inline` → IR-инлайн),
-   затем `vectorize`, пепхолы и переключение дефолта с удалением старого
-   AST-пути.
+1. Этап 58 (E58-05…E58-07) по [`docs/plans/stage-58.md`](docs/plans/stage-58.md):
+   E58-01/E58-02/E58-03/E58-04 закрыты; следующий — E58-05 (`vectorize` →
+   `ir::loops` + `ir::plan` + lowering), затем пепхолы и переключение дефолта
+   с удалением старого AST-пути.
 2. Этапы 51–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
    (реестр пробелов `A46-01…A46-12` — в
    [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): следующий — этап 51

@@ -1696,3 +1696,48 @@
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`.
+
+## Этап 58, подэтап E58-04 — `inline` → IR-инлайн — 25.12.2026
+
+* **Код**: `src/ir/inline.rs` (718 строк, `pub mod inline`):
+  `run(&mut Module, Options { auto_inline }) -> usize` — явные
+  `(inline fn ...)` встраиваются всегда и удаляются; автоинлайнинг малых
+  функций (не `_start`/воркеры `Spawn`, не рекурсивные, без
+  `Spawn`/`alloc_aligned`, `i64`/`u64` сигнатура, ≤ одного `Term::Ret`,
+  `body_cost ≤ 20`, бюджет роста `2×`). Клонирование слотов (`__inl_<id>_`,
+  параметры → `Local`) и блоков, `Copy`/`Const` привязка аргументов,
+  `Term::Ret` → копия возврата + `Jump` в блок продолжения, удаление
+  недостижимых блоков с перенумерацией; `src/main.rs` на `--ir` пропускает
+  AST-инлайн, вызывает `ir::inline::run` после `check_ir` и повторный
+  `verify_ir_checked`. AST-`src/inline.rs` и AST-кодоген не тронуты.
+* **Инварианты**: `.asm` пути по умолчанию 29/29 байт-в-байт с `HEAD`
+  `a072ca9` (`0cc6fde1…`), `--dump-spec` 37 389 Б `89ee73d8…`; `--ir` `.asm`
+  изменился у 12/29 программ со встраиванием (`demo_report`, `b3_collatz`,
+  `export_model`, `fastgrep`, `mandelbrot_zoom`, `ml_infer`, `mlp_engine`,
+  `snake`, `snake10`, `synth`, `train_evo`, `x11_window`), остальные 17 —
+  байт-в-байт как в E58-03; сводный sha256 29 `.asm` `--ir` —
+  `9de8c003690ad9134ac3e66c21e5ee110268e925bb8a1f63125e9fd282f6e363`.
+  Раскрытий AST vs IR: 11/12 программ совпали (`snake10`: 33 vs 38).
+* **Эквивалентность**: 29/29 исходников под `--ir` дают тот же
+  `stdout`/код возврата (кроме строк тайминга; `nbody` — таймаут на `--ir`,
+  как в E58-03); представитель с явным `inline fn`/авто/рекурсией/
+  `alloc_aligned` — `[]`, `--no-inline`, `--bounds-check`,
+  `--no-inline --bounds-check`; `sldiff` L1–L6 через `sandyc --ir`
+  (`--count 4 --seed 9000`) — 24/24 ok.
+* **Замер** (`perf stat -e instructions`, `--ir` до → после):
+  `b1_int` 314 613 → 314 610, `b2_dot` 1 122 818 817 → 1 122 817 433,
+  `b3_collatz` 4 370 593 660 → 4 371 593 761 (+0.023 %), `b4_axpy_f64`
+  1 918 759 427 → 1 918 759 477, `b5_scale_f32` 1 576 572 371 → 1 576 572 330,
+  `b6_dot_f64` 6 881 655 408 → 6 881 655 216, `b7_mask_f32`
+  2 166 411 578 → 2 166 411 532.
+* **Тесты**: `tests/e2e_stage58.rs` — 17 тестов (+2), 4 unit-теста в
+  `src/ir/inline.rs`; всего **488 тестов, 68 suites** (451 интеграционный +
+  37 unit, 62 файла); `status.py --write` (`tests: 488`, `test_files: 62`,
+  `src_files: 44`, `src_loc: 28203`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 488 passed / 0 failed / 68 suites;
+  `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`; GitHub Actions — **success** (run уточняется в docs-коммите).
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
+  `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`.
