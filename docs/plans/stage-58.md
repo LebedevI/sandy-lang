@@ -531,7 +531,7 @@ golden, `bench/vs_c` в допуске, `--dump-spec`/JSON-схемы без и�
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`, `docs/ci.md`.
 
-### E58-06 (25.12.2026)
+### E58-06 (25.12.2026, GitHub Actions run 51818895922 — success)
 
 * **Код**: изменения только в пометках/документации и тесте-страже (поведение
   и `.asm` не менялись): `src/backend/x86_64/peephole.rs` — модульный
@@ -572,7 +572,7 @@ golden, `bench/vs_c` в допуске, `--dump-spec`/JSON-схемы без и�
 * **Проверки**: `cargo fmt --check`, `cargo build --release`,
   `env -u DISPLAY cargo test` — 498 passed / 0 failed / 68 suites;
   `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
-  `CI OK`.
+  `CI OK`; GitHub Actions — **success** (run 51818895922, `4cf44da`).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`, `docs/ci.md`.

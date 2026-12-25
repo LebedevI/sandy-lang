@@ -1797,6 +1797,8 @@
 
 ## Этап 58, подэтап E58-06 — текстовые пепхолы: явная пометка AST-only — 25.12.2026
 
+GitHub Actions: run 51818895922 — success (`4cf44da`).
+
 * **Решение и код**: по замеру `src/backend/x86_64/peephole.rs` (`line_rw`,
   `deferred_insert_offset`, `stmt_blocks_deferred`) оставлен явно помеченным
   **временным текстовым этапом только AST-кодогена** (путь по умолчанию):
