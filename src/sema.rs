@@ -756,6 +756,15 @@ mod builtin_tests {
     }
 }
 
+/// Набор инструкций, запрещённый для активной цели, если операция относится к
+/// запрещённому классу (`avx2`/`fma`/`bmi`/`avx512`); `None` — не относится.
+///
+/// Обёртка над [`hint_unsupported`]: верификатор IR (этап 58) использует её,
+/// чтобы отвергать запрещённые целью операции независимо от sema.
+pub fn unsupported_feature(op: &str) -> Option<&'static str> {
+    hint_unsupported(op).map(|(feature, _)| feature)
+}
+
 fn hint_unsupported(op: &str) -> Option<(&'static str, String)> {
     let target = crate::target::active();
     let name = target.microarch_display;

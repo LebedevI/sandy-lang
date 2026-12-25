@@ -1562,3 +1562,33 @@
   `AGENTS.md`, `docs/README.md`, `docs/optimization-loop.md`,
   `docs/plans/README.md`, `docs/plans/stage-57.md`,
   `docs/architecture/multi-target-design.md`.
+
+## Этап 58, подэтап E58-01 — ядро типизированного IR — 25.12.2026
+
+* **Код**: `src/ir/` — 7 файлов (`mod.rs`, `types.rs`, `inst.rs`, `block.rs`,
+  `builder.rs`, `verify.rs`, `dump.rs`): `Module`/`Func`/`Slot`/`Const`/
+  `Operand`/`Rvalue`/`InstKind`, `Block`/`Term` и CFG-обходы
+  (`successors`/`reachable`/`predecessors`/`rpo`), `build` (`AST → IR` с
+  сохранением порядка вычислений и trap-поведения), `verify` (21 код ошибки:
+  типы, арность, цель, терминаторы, достижимость, определённость чтения),
+  детерминированный `dump`; `sema::unsupported_feature` (обёртка над
+  `hint_unsupported`, поведение и тексты не менялись); `check_ir()` в
+  `src/main.rs` после `inline`/`vectorize` перед `backend::active().emit`
+  (ошибка IR — `E_CODEGEN` с `details.reason` `ir_build_failed`/
+  `ir_verify_failed`); `src/lib.rs` — `pub mod ir;`.
+* **Инварианты**: `.asm` 29/29 = `e3c7e63b6c71273f2cd753ad15cb8d5fba4164cd90c76e33bc746867b4eab648`
+  (27 без `snake_10x10_ai` — `ab6959a2bcd08b16fdccbb406929f8bf53bc09f2852c11738421e86956221301`);
+  `--dump-spec` 37 389 Б sha256
+  `89ee73d81d351b1c47eef4c23561696eadcae0cb53751a22b0bdf237fcf68023`; `-h` и
+  тексты диагностик не менялись; `--bounds-check` 29/29; `build`+`verify` —
+  29/29 после `sema`, `inline` и `vectorize` (`vec_reduce` false/true).
+* **Тесты**: `tests/e2e_stage58.rs` — 8 тестов + 8 unit-тестов `src/ir`
+  (`block` 1, `builder` 3, `dump` 1, `verify` 3); всего **470 теста,
+  68 suites** (442 интеграционных + 28 unit, 62 файла); `status.py --write`
+  (`tests: 470`, `test_files: 62`, `src_files: 41`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 0 failed; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`; GitHub Actions — success (run заполняется после push).
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/ci.md`,
+  `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`.

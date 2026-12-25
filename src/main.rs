@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use sandyc::diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
 use sandyc::vectorize::OptimizationNote;
 use sandyc::{
-    backend, context, inline, lexer, limits, optreport, parser, platform, sema, spec, target,
+    backend, context, inline, ir, lexer, limits, optreport, parser, platform, sema, spec, target,
     vectorize, verify,
 };
 
@@ -909,6 +909,59 @@ fn main() {
     }
 }
 
+/// Построить и проверить типизированное IR (этап 58, E58-01).
+///
+/// На корректных программах всегда `Ok`: AST уже прошёл `sema`, а IR —
+/// только представление того же конвейера. Ошибка означает нарушение
+/// внутреннего инварианта и возвращается как `E_CODEGEN` с `details.reason`
+/// (`ir_build_failed`/`ir_verify_failed`), не меняя набор кодов диагностики.
+fn check_ir(prog: &sandyc::ast::Program) -> Result<(), Diagnostic> {
+    let module = match ir::build(prog) {
+        Ok(module) => module,
+        Err(errors) => {
+            let first = &errors[0];
+            let message = if errors.len() > 1 {
+                format!(
+                    "IR не построен: {} (+{} ошибок)",
+                    first.message,
+                    errors.len() - 1
+                )
+            } else {
+                format!("IR не построен: {}", first.message)
+            };
+            return Err(Diagnostic::new(
+                DiagnosticCode::Codegen,
+                Stage::Codegen,
+                first.span,
+                &message,
+            )
+            .with_detail("reason", "ir_build_failed")
+            .with_detail("operation", first.code));
+        }
+    };
+    if let Err(errors) = ir::verify(&module, target::active()) {
+        let first = &errors[0];
+        let message = if errors.len() > 1 {
+            format!(
+                "IR не прошёл верификацию: {} (+{} ошибок)",
+                first.message,
+                errors.len() - 1
+            )
+        } else {
+            format!("IR не прошёл верификацию: {}", first.message)
+        };
+        return Err(Diagnostic::new(
+            DiagnosticCode::Codegen,
+            Stage::Codegen,
+            first.span,
+            &message,
+        )
+        .with_detail("reason", "ir_verify_failed")
+        .with_detail("operation", first.code));
+    }
+    Ok(())
+}
+
 fn compile(opts: Options) -> CompileReport {
     let input = opts.input.clone().expect("входной файл проверен в CLI");
     let src_name = input.to_string_lossy().into_owned();
@@ -1009,6 +1062,14 @@ fn compile(opts: Options) -> CompileReport {
             "[6/7] генерация ассемблера NASM ({} функций)",
             prog.fns.len()
         );
+    }
+    // Этап 58 (E58-01): IR строится и верифицируется для того AST, который
+    // получает backend. На корректных программах артефакты не меняются;
+    // ошибка здесь — нарушение внутреннего инварианта (E_CODEGEN с reason).
+    if let Err(diagnostic) = check_ir(&prog) {
+        let message = diagnostic.message.clone();
+        report.fail(diagnostic, message);
+        return report;
     }
     let emit_options = backend::EmitOptions {
         bounds_check: opts.bounds_check,

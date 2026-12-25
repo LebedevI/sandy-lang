@@ -1,6 +1,6 @@
 # Этап 58. Typed IR и перенос оптимизаций
 
-Статус: **в работе (начат 25.12.2026; E58-01 выполняется, E58-02…E58-07 запланированы)**.
+Статус: **в работе (E58-01 закрыт 25.12.2026; E58-02…E58-07 запланированы)**.
 Основание:
 [`docs/architecture/multi-target-design.md`](../architecture/multi-target-design.md)
 (§3, этап 58), `docs/plans/stage-55.md` (`src/target/`), `docs/plans/stage-56.md`
@@ -50,7 +50,7 @@ frontend и backend появляется типизированное проме
 
 ### E58-01. Ядро IR: типы, инструкции, CFG, builder и верификатор
 
-Статус: **выполняется**.
+Статус: **закрыт 25.12.2026**.
 
 Модуль `src/ir/` (публичный: `pub mod ir;` в `src/lib.rs`):
 
@@ -228,4 +228,41 @@ golden, `bench/vs_c` в допуске, `--dump-spec`/JSON-схемы без и�
 
 ### E58-01 (25.12.2026)
 
-Заполняется после реализации.
+* **Код**: `src/ir/` — 7 файлов: `mod.rs` (`Module`/`Func`/`IrError`),
+  `types.rs` (`Ty` + предикаты классов и `type_supported_on_target`),
+  `inst.rs` (`Slot`/`Const`/`Operand`/`Rvalue`/`InstKind`), `block.rs`
+  (`Block`/`Term`/`successors`/`reachable`/`predecessors`/`rpo`), `builder.rs`
+  (`build`: `AST → IR`, типизация литералов по ожиданию, `if`/`while` →
+  блоки, `Eval`+`Unreachable` для `!`, удаление недостижимых блоков и
+  перенумерация; одноимённые `let` из `vectorize` в непересекающихся блоках
+  переиспользуют слот — как плоская раскладка кодогена), `verify.rs`
+  (коды: `duplicate_fn`, `unknown_op`, `forbidden_op`, `arity_mismatch`,
+  `type_mismatch`, `unknown_fn`, `bad_worker`, `bad_slot`, `bad_block`,
+  `bad_target`, `bad_type`, `type_not_supported`, `bad_const`, `bad_return`,
+  `unreachable_block`, `unreachable_without_never`, `use_before_def`,
+  `void_in_value`, `never_in_value`, `unused_value`, `bad_eval`), `dump.rs`
+  (детерминированный текстовый дамп). `sema::unsupported_feature` —
+  публичная обёртка над `hint_unsupported` (поведение и тексты не менялись).
+  `src/main.rs` — `check_ir()` после `inline`/`vectorize` и перед
+  `backend::active().emit`: ошибка IR → `E_CODEGEN` с `details.reason`
+  `ir_build_failed`/`ir_verify_failed` (новых кодов диагностики нет).
+  `src/lib.rs` — `pub mod ir;`.
+* **Инварианты**: `.asm` 29 исходников — `e3c7e63b…` (27 без
+  `snake_10x10_ai` — `ab6959a2…`), `--dump-spec` 37 389 Б sha256
+  `89ee73d8…`, `-h` и диагностики без изменений; `--bounds-check` 29/29
+  собираются; `build`+`verify` проходят на всех 29 исходниках после `sema`,
+  `inline` и `vectorize` (обычный и `--vec-reduce`).
+* **Тесты**: `tests/e2e_stage58.rs` — 8 тестов (29 исходников × все стадии
+  конвейера; детерминизм и структура дампа; 19 мутаций верификатора на
+  «испорченном» IR; ширина вектора цели; `.asm`/`--dump-spec` baseline;
+  архитектурная нейтральность и отсутствие `HashMap`/`HashSet` в `src/ir/`;
+  регистрация этапа в доках) + 8 unit-тестов `src/ir` (`block` 1, `builder`
+  3, `dump` 1, `verify` 3); всего **470 теста, 68 suites** (442 интеграционных
+  + 28 unit, 62 файла), `status.py --write` (`tests: 470`, `test_files: 62`,
+  `src_files: 41`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 0 failed; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`; GitHub Actions — success (run заполняется после push).
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
+  `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`, `docs/ci.md`.

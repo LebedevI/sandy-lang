@@ -1,0 +1,148 @@
+//! Инструкции и операнды типизированного IR.
+//!
+//! IR — трёхадресное представление с явным присваиванием (без SSA): каждая
+//! переменная — слот ([`SlotId`]) со своим типом, инструкция либо присваивает
+//! слоту результат [`Rvalue`], либо вычисляет побочное/неиспользуемое
+//! значение ([`InstKind::Eval`]). Операнды инструкции читаются ДО записи в
+//! `dst`, поэтому `dst` может совпадать со слотом аргумента (как
+//! `(set v (op v ...))` в языке). Порядок вычисления аргументов — слева
+//! направо, как в AST, чтобы trap-поведение не менялось.
+
+use crate::ast::{Span, Ty};
+
+/// Идентификатор слота в функции (индекс в `Func::slots`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SlotId(pub usize);
+
+/// Происхождение слота.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotKind {
+    /// Параметр функции.
+    Param,
+    /// Локальная переменная (`let`).
+    Local,
+    /// Временный слот выражения (имя `$tN`, в исходнике не выразимо).
+    Temp,
+}
+
+impl SlotKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            SlotKind::Param => "param",
+            SlotKind::Local => "local",
+            SlotKind::Temp => "temp",
+        }
+    }
+}
+
+/// Слот функции: имя, тип и происхождение.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slot {
+    pub id: SlotId,
+    pub name: String,
+    pub ty: Ty,
+    pub kind: SlotKind,
+    pub span: Span,
+}
+
+/// Значение константы в IR.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConstValue {
+    /// Целочисленный литерал (тип в [`Const::ty`]: `i64`, `u64` или `ptr`).
+    Int(i64),
+    /// Вещественный литерал (всегда `f64`).
+    Float(f64),
+    /// Строковый литерал (тип `ptr`, текст хранится для lowering).
+    Str(String),
+}
+
+/// Типизированная константа операнда.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Const {
+    pub ty: Ty,
+    pub value: ConstValue,
+}
+
+impl Const {
+    /// Целочисленная константа заданного типа (`i64`/`u64`/`ptr`).
+    pub fn int(value: i64, ty: Ty) -> Const {
+        Const {
+            ty,
+            value: ConstValue::Int(value),
+        }
+    }
+
+    /// Вещественная константа (`f64` — других литералов в языке нет).
+    pub fn float(value: f64) -> Const {
+        Const {
+            ty: Ty::F64,
+            value: ConstValue::Float(value),
+        }
+    }
+
+    /// Строковый литерал (`ptr`).
+    pub fn str(value: impl Into<String>) -> Const {
+        Const {
+            ty: Ty::Ptr,
+            value: ConstValue::Str(value.into()),
+        }
+    }
+
+    /// Согласованы ли вид значения и тип константы.
+    ///
+    /// Литерал `Int` допустим в `u64`/`ptr` только неотрицательным (правило
+    /// sema), `Float` — только `f64`, `Str` — только `ptr`.
+    pub fn is_well_typed(&self) -> bool {
+        match (&self.value, self.ty) {
+            (ConstValue::Int(_), Ty::I64) => true,
+            (ConstValue::Int(value), Ty::U64 | Ty::Ptr) => *value >= 0,
+            (ConstValue::Float(_), Ty::F64) => true,
+            (ConstValue::Str(_), Ty::Ptr) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Операнд инструкции: слот или константа.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Operand {
+    Slot(SlotId),
+    Const(Const),
+}
+
+/// Вычисляемое значение (правая часть присваивания или `Eval`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rvalue {
+    /// Константа.
+    Const(Const),
+    /// Копия значения слота (`dst = src`).
+    Copy(SlotId),
+    /// Встроенная операция языка (`op(args)`), сигнатура — `sema::builtin_sig`.
+    Builtin { op: String, args: Vec<Operand> },
+    /// Вызов пользовательской функции (`call f(args)`).
+    Call { callee: String, args: Vec<Operand> },
+    /// `thread.spawn fn stack_top arg`: имя воркера — не значение, поэтому
+    /// операция выделена в отдельный вариант (тип результата — `i64`).
+    Spawn {
+        worker: String,
+        stack_top: Operand,
+        arg: Operand,
+    },
+}
+
+/// Вид инструкции.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InstKind {
+    /// `dst = value`.
+    Assign { dst: SlotId, value: Rvalue },
+    /// Вычисление значения без записи результата (`void`/`!` операции и
+    /// вызовы в позиции оператора).
+    Eval { value: Rvalue },
+}
+
+/// Инструкция с позицией в исходнике.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Inst {
+    pub kind: InstKind,
+    pub span: Span,
+}

@@ -1,0 +1,646 @@
+//! Этап 58 (E58-01): ядро типизированного IR — типы, инструкции, CFG,
+//! builder `AST → IR` и верификатор.
+//!
+//! Проверяет: сборку и верификацию IR на всех 29 исходниках репозитория
+//! (после `sema`, `inline`, `vectorize`), детерминизм и структуру дампа,
+//! отказ верификатора на каждом классе испорченного IR, проверку ширины
+//! вектора целью, неизменность `.asm`/`--dump-spec` при работе IR в
+//! конвейере, архитектурную нейтральность `src/ir/` и закрытие E58-01 в
+//! документации.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use sandyc::ast::Ty;
+use sandyc::ir::{
+    self, Block, BlockId, Const, Inst, InstKind, Operand, Rvalue, SlotId, SlotKind, Term,
+};
+use sandyc::{inline, lexer, parser, sema, target, vectorize};
+
+const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
+const ASM_02_WHILE_SUM_SHA256: &str =
+    "ae73a6ab033cbe47944478f05653409029023766aaa2a5591a6d3bc8dad6f69a";
+const ASM_03_VEC8F_SHA256: &str =
+    "dad5d94edd67fc19e5a707aaf301f656f2f1589f2bab797d99851fad06bedd46";
+const SPEC_BYTES: usize = 37_389;
+const SPEC_SHA256: &str = "89ee73d81d351b1c47eef4c23561696eadcae0cb53751a22b0bdf237fcf68023";
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read(rel: &str) -> String {
+    fs::read_to_string(repo().join(rel)).unwrap_or_else(|_| panic!("не прочитан {rel}"))
+}
+
+fn workdir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("s58_{name}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run(args: &[&str], cwd: &Path) -> Output {
+    Command::new(BIN)
+        .current_dir(cwd)
+        .args(args)
+        .output()
+        .expect("sandyc не запустился")
+}
+
+/// SHA-256 (FIPS 180-4) без внешних крейтов — для сверки baseline-байтов.
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, word) in w.iter_mut().take(16).enumerate() {
+            *word = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, value) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(value);
+        }
+    }
+    h.iter().map(|word| format!("{word:08x}")).collect()
+}
+
+fn parse_program(src: &str) -> sandyc::ast::Program {
+    let tokens = lexer::tokenize(src).expect("лексер");
+    let prog = parser::parse(&tokens).expect("парсер");
+    sema::check(&prog).expect("sema");
+    prog
+}
+
+fn module(src: &str) -> ir::Module {
+    ir::build(&parse_program(src)).expect("build")
+}
+
+fn verify_codes(module: &ir::Module) -> Vec<&'static str> {
+    match ir::verify(module, target::active()) {
+        Ok(()) => Vec::new(),
+        Err(errors) => errors.into_iter().map(|error| error.code).collect(),
+    }
+}
+
+fn expect_code(module: &ir::Module, code: &str) {
+    let codes = verify_codes(module);
+    assert!(
+        codes.contains(&code),
+        "ожидался код `{code}`, получено {codes:?}"
+    );
+}
+
+fn source_list() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let examples = repo().join("examples");
+    for entry in fs::read_dir(&examples).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "sl") {
+            out.push(path);
+        }
+    }
+    let projects = repo().join("projects");
+    for project in fs::read_dir(&projects).unwrap() {
+        let dir = project.unwrap().path();
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "sl") {
+                out.push(path);
+            }
+        }
+    }
+    let bench = repo().join("bench/vs_c");
+    for entry in fs::read_dir(&bench).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with('b') && name.ends_with(".sl"))
+        {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Все 29 исходников проходят `AST → IR` и верификатор на каждом этапе
+/// конвейера: после sema, после inline и после vectorize (обычный и
+/// `--vec-reduce`).
+#[test]
+fn ir_builds_and_verifies_all_sources() {
+    let files = source_list();
+    assert_eq!(files.len(), 29, "ожидались 29 исходников: {files:?}");
+    for path in &files {
+        let src = fs::read_to_string(path).unwrap();
+        let prog = parse_program(&src);
+        let after_sema = ir::build(&prog).expect("build после sema");
+        ir::verify(&after_sema, target::active())
+            .unwrap_or_else(|errors| panic!("{}: {errors:?}", path.display()));
+        assert_eq!(after_sema.fns.len(), prog.fns.len());
+
+        let (inlined, _) = inline::run(prog, inline::Options { auto_inline: true });
+        let after_inline = ir::build(&inlined).expect("build после inline");
+        ir::verify(&after_inline, target::active())
+            .unwrap_or_else(|errors| panic!("{} (inline): {errors:?}", path.display()));
+
+        for vec_reduce in [false, true] {
+            let (vectorized, _) =
+                vectorize::run(inlined.clone(), vectorize::Options { vec_reduce });
+            let built = ir::build(&vectorized).expect("build после vectorize");
+            ir::verify(&built, target::active()).unwrap_or_else(|errors| {
+                panic!("{} (vec={vec_reduce}): {errors:?}", path.display())
+            });
+            assert!(!ir::dump(&built).is_empty());
+        }
+    }
+}
+
+#[test]
+fn dump_is_deterministic_and_structured() {
+    let src = "(fn add ((a i64) (b i64)) i64 (ret (i64.add a b)))\n\
+               (fn _start () void\n\
+                 (let (i i64) 0)\n\
+                 (while (i64.lt i 3)\n\
+                   (if (i64.lt i 1) (set i (call add i 1)) (else (set i (i64.add i 1)))))\n\
+                 (sys.exit i))\n";
+    let prog = parse_program(src);
+    let first = ir::dump(&ir::build(&prog).expect("build"));
+    let second = ir::dump(&ir::build(&prog).expect("build"));
+    assert_eq!(first, second, "дамп недетерминирован");
+    for needle in [
+        "fn add ($0, $1) -> i64",
+        "fn _start () -> void",
+        "call add",
+        "branch",
+        "jump bb1",
+        "builtin i64.add",
+        "ret $2",
+        "ret",
+    ] {
+        assert!(first.contains(needle), "в дампе нет `{needle}`:\n{first}");
+    }
+    let module = ir::build(&prog).expect("build");
+    let start = &module.fns[1];
+    assert_eq!(start.entry, BlockId(0));
+    assert_eq!(start.slots[0].kind, SlotKind::Local);
+    // Времена имеют имена `$tN` и вид temp.
+    assert!(
+        start
+            .slots
+            .iter()
+            .any(|slot| slot.kind == SlotKind::Temp && slot.name.starts_with("$t")),
+        "нет временных слотов: {:?}",
+        start.slots
+    );
+}
+
+const BASE: &str = "(fn add ((a i64) (b i64)) i64 (ret (i64.add a b)))\n\
+                    (fn _start () void (let (x i64) (call add 1 2)) (sys.exit x))\n";
+
+fn base_module() -> ir::Module {
+    let module = module(BASE);
+    assert_eq!(verify_codes(&module), Vec::<&'static str>::new());
+    module
+}
+
+fn set_builtin_op(module: &mut ir::Module, fn_index: usize, inst: usize, new_op: &str) {
+    match &mut module.fns[fn_index].blocks[0].insts[inst].kind {
+        InstKind::Assign {
+            value: Rvalue::Builtin { op, .. },
+            ..
+        } => *op = new_op.to_string(),
+        other => panic!("ожидался builtin Assign: {other:?}"),
+    }
+}
+
+#[test]
+fn verifier_rejects_instruction_errors() {
+    // type_mismatch: i64-аргументы у f64.add.
+    let mut m = base_module();
+    set_builtin_op(&mut m, 0, 0, "f64.add");
+    expect_code(&m, "type_mismatch");
+
+    // arity_mismatch: лишний аргумент.
+    let mut m = base_module();
+    if let InstKind::Assign {
+        value: Rvalue::Builtin { args, .. },
+        ..
+    } = &mut m.fns[0].blocks[0].insts[0].kind
+    {
+        args.push(Operand::Const(Const::int(1, Ty::I64)));
+    }
+    expect_code(&m, "arity_mismatch");
+
+    // unknown_op.
+    let mut m = base_module();
+    set_builtin_op(&mut m, 0, 0, "i64.nope");
+    expect_code(&m, "unknown_op");
+
+    // forbidden_op: операция запрещённого целью набора.
+    let mut m = base_module();
+    set_builtin_op(&mut m, 0, 0, "avx2.add_epi32");
+    expect_code(&m, "forbidden_op");
+
+    // unknown_fn.
+    let mut m = base_module();
+    if let InstKind::Assign {
+        value: Rvalue::Call { callee, .. },
+        ..
+    } = &mut m.fns[1].blocks[0].insts[0].kind
+    {
+        *callee = "nope".to_string();
+    }
+    expect_code(&m, "unknown_fn");
+
+    // bad_const: отрицательный литерал в слоте/u64-константе.
+    let mut m = module("(fn _start () void (let (x i64) 1) (ret))");
+    if let InstKind::Assign {
+        value: Rvalue::Const(c),
+        ..
+    } = &mut m.fns[0].blocks[0].insts[0].kind
+    {
+        *c = Const::int(-1, Ty::U64);
+    }
+    expect_code(&m, "bad_const");
+
+    // void_in_value: результат void присваивается слоту.
+    let mut m = module("(fn _start () void (let (x i64) 0) (print.i64 1) (ret))");
+    assert!(matches!(
+        m.fns[0].blocks[0].insts[1].kind,
+        InstKind::Eval { .. }
+    ));
+    let rvalue = match &m.fns[0].blocks[0].insts[1].kind {
+        InstKind::Eval { value } => value.clone(),
+        _ => unreachable!(),
+    };
+    m.fns[0].blocks[0].insts[1].kind = InstKind::Assign {
+        dst: SlotId(0),
+        value: rvalue,
+    };
+    expect_code(&m, "void_in_value");
+
+    // unused_value: Eval от операции, возвращающей значение.
+    let mut m = module("(fn _start () void (let (x i64) 0) (print.i64 1) (ret))");
+    let rvalue = match &m.fns[0].blocks[0].insts[1].kind {
+        InstKind::Eval { value } => value.clone(),
+        other => panic!("ожидался Eval: {other:?}"),
+    };
+    let new_rvalue = match rvalue {
+        Rvalue::Builtin { args, .. } => Rvalue::Builtin {
+            op: "i64.add".to_string(),
+            args: if args.len() == 2 {
+                args
+            } else {
+                vec![
+                    Operand::Const(Const::int(1, Ty::I64)),
+                    Operand::Const(Const::int(2, Ty::I64)),
+                ]
+            },
+        },
+        other => panic!("ожидался Builtin: {other:?}"),
+    };
+    m.fns[0].blocks[0].insts[1].kind = InstKind::Eval { value: new_rvalue };
+    expect_code(&m, "unused_value");
+
+    // never_in_value: результат `!` (sys.exit) присваивается слоту.
+    let mut m = module("(fn _start () void (let (x i64) 0) (sys.exit x))");
+    let rvalue = match &m.fns[0].blocks[0].insts[1].kind {
+        InstKind::Eval { value } => value.clone(),
+        other => panic!("ожидался Eval: {other:?}"),
+    };
+    m.fns[0].blocks[0].insts[1].kind = InstKind::Assign {
+        dst: SlotId(0),
+        value: rvalue,
+    };
+    expect_code(&m, "never_in_value");
+
+    // bad_worker: воркер с не-void возвратом.
+    let mut m = module(
+        "(fn w ((a ptr)) void (ret))\n\
+         (fn _start () void\n\
+           (let (st ptr) (alloc_aligned 65536 64))\n\
+           (let (t i64) (thread.spawn w st 0))\n\
+           (ret))",
+    );
+    assert_eq!(verify_codes(&m), Vec::<&'static str>::new());
+    m.fns[0].ret = Ty::I64;
+    expect_code(&m, "bad_worker");
+}
+
+#[test]
+fn verifier_rejects_control_and_structure_errors() {
+    // bad_return: значение у ret в void-функции.
+    let mut m = module("(fn _start () void (ret))");
+    m.fns[0].blocks[0].term = Term::Ret {
+        value: Some(Operand::Const(Const::int(0, Ty::I64))),
+        span: Default::default(),
+    };
+    expect_code(&m, "bad_return");
+
+    // bad_return: ret без значения в не-void функции.
+    let mut m = module("(fn f () i64 (ret 1)) (fn _start () void (sys.exit (call f)))");
+    m.fns[0].blocks[0].term = Term::Ret {
+        value: None,
+        span: Default::default(),
+    };
+    expect_code(&m, "bad_return");
+
+    // unreachable_without_never: Unreachable без операции с результатом `!`.
+    let mut m = module("(fn _start () void (ret))");
+    m.fns[0].blocks[0].term = Term::Unreachable {
+        span: Default::default(),
+    };
+    expect_code(&m, "unreachable_without_never");
+
+    // unreachable_block: лишний блок, не достижимый из входа.
+    let mut m = module("(fn _start () void (ret))");
+    let clone = Block {
+        id: BlockId(1),
+        label: "bb1".to_string(),
+        insts: Vec::new(),
+        term: Term::Ret {
+            value: None,
+            span: Default::default(),
+        },
+    };
+    m.fns[0].blocks.push(clone);
+    expect_code(&m, "unreachable_block");
+
+    // bad_target: переход на несуществующий блок.
+    let mut m = module("(fn _start () void (if (i64.lt 1 2) (ret)) (ret))");
+    match &mut m.fns[0].blocks[0].term {
+        Term::Branch { else_bb, .. } => *else_bb = BlockId(99),
+        other => panic!("ожидался Branch: {other:?}"),
+    }
+    expect_code(&m, "bad_target");
+
+    // bad_slot: присваивание в несуществующий слот.
+    let mut m = base_module();
+    if let InstKind::Assign { dst, .. } = &mut m.fns[1].blocks[0].insts[0].kind {
+        *dst = SlotId(99);
+    }
+    expect_code(&m, "bad_slot");
+
+    // bad_type: слот с типом void.
+    let mut m = base_module();
+    m.fns[1].slots[0].ty = Ty::Void;
+    expect_code(&m, "bad_type");
+
+    // duplicate_fn: два одинаковых имени функции.
+    let mut m = base_module();
+    let clone = m.fns[0].clone();
+    m.fns.push(clone);
+    expect_code(&m, "duplicate_fn");
+
+    // use_before_def: чтение слота до присваивания (self-copy первым).
+    let mut m = module(
+        "(fn f () i64 (let (x i64) 5) (ret x))\n\
+         (fn _start () void (sys.exit (call f)))",
+    );
+    assert_eq!(verify_codes(&m), Vec::<&'static str>::new());
+    m.fns[0].blocks[0].insts[0].kind = InstKind::Assign {
+        dst: SlotId(0),
+        value: Rvalue::Copy(SlotId(0)),
+    };
+    expect_code(&m, "use_before_def");
+}
+
+#[test]
+fn verifier_checks_target_vector_width() {
+    let m = module(
+        "(fn _start () void\n\
+           (let (v vec8f) (avx.broadcast_ss (i64.to_f32 0)))\n\
+           (let (p ptr) (alloc_aligned 64 64))\n\
+           (avx.store_ps p 0 v)\n\
+           (sys.exit 0))",
+    );
+    assert_eq!(verify_codes(&m), Vec::<&'static str>::new());
+    let mut narrow = *target::active();
+    narrow.vector_width_bits = 128;
+    let errors = ir::verify(&m, &narrow).expect_err("vec8f на 128-битной цели");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.code == "type_not_supported"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn cli_asm_and_spec_baseline_unchanged() {
+    let dir = workdir("cli");
+    for (name, expected) in [
+        ("examples/02_while_sum.sl", ASM_02_WHILE_SUM_SHA256),
+        ("examples/03_vec8f.sl", ASM_03_VEC8F_SHA256),
+    ] {
+        let stem = Path::new(name)
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let copy = dir.join(format!("{stem}.sl"));
+        fs::write(&copy, read(name)).unwrap();
+        let out = run(&[copy.to_str().unwrap(), "-S"], &dir);
+        assert!(
+            out.status.success(),
+            "-S {name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let asm = fs::read(dir.join(format!("{stem}.asm"))).unwrap();
+        assert_eq!(sha256_hex(&asm), expected, "`.asm` {name} изменился");
+    }
+    let out = run(&["--dump-spec"], &dir);
+    assert!(out.status.success());
+    assert_eq!(out.stdout.len(), SPEC_BYTES, "`--dump-spec` изменил размер");
+    assert_eq!(sha256_hex(&out.stdout), SPEC_SHA256, "`--dump-spec` sha256");
+    // `-h` не изменился по содержанию (версия и цель на месте).
+    let out = run(&["-h"], &dir);
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(help.contains(env!("CARGO_PKG_VERSION")));
+    assert!(help.contains("--dump-spec"));
+}
+
+fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_rs(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// Исходник без комментариев и содержимого строк (сквозной сканер).
+fn strip_code(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let ch = bytes[index] as char;
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+                out.push(' ');
+            } else if ch == '\n' {
+                out.push('\n');
+            }
+        } else if ch == '"' {
+            in_string = true;
+        } else if ch == '/' && bytes.get(index + 1) == Some(&b'/') {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        } else {
+            out.push(ch);
+        }
+        index += 1;
+    }
+    out
+}
+
+#[test]
+fn ir_module_is_target_neutral_and_deterministic() {
+    let mut files = Vec::new();
+    collect_rs(&repo().join("src/ir"), &mut files);
+    files.sort();
+    assert_eq!(files.len(), 7, "ожидались 7 файлов src/ir: {files:?}");
+    let names: BTreeSet<String> = files
+        .iter()
+        .map(|file| file.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    for need in [
+        "mod.rs",
+        "types.rs",
+        "inst.rs",
+        "block.rs",
+        "builder.rs",
+        "verify.rs",
+        "dump.rs",
+    ] {
+        assert!(names.contains(need), "нет src/ir/{need}");
+    }
+    let banned_tokens = [
+        "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rsp", "rbp", "nasm", "elf64",
+    ];
+    let banned_words = ["sandybridge", "sandy", "avx2", "pclmulqdq"];
+    for file in &files {
+        let text = fs::read_to_string(file).unwrap();
+        let code = strip_code(&text);
+        let lowered = code.to_lowercase();
+        for (number, line) in lowered.lines().enumerate() {
+            for word in line
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|word| !word.is_empty())
+            {
+                assert!(
+                    !banned_tokens.contains(&word)
+                        && !banned_words.contains(&word)
+                        && !word.starts_with("xmm")
+                        && !word.starts_with("ymm"),
+                    "{}:{}: архитектурная сущность `{word}` в IR",
+                    file.display(),
+                    number + 1
+                );
+            }
+        }
+        assert!(
+            !code.contains("HashMap") && !code.contains("HashSet"),
+            "{}: HashMap/HashSet нарушает детерминизм обхода",
+            file.display()
+        );
+    }
+}
+
+#[test]
+fn stage58_e58_01_closed_in_docs() {
+    let plans = read("docs/plans/README.md");
+    assert!(plans.contains("stage-58.md"), "нет ссылки на план этапа 58");
+    assert!(plans.contains("Этап **58"), "нет абзаца этапа 58");
+    assert!(plans.contains("E58-01"), "нет упоминания E58-01");
+    let stage = read("docs/plans/stage-58.md");
+    assert!(stage.contains("# Этап 58."));
+    assert!(stage.contains("## Критерии приёмки"));
+    assert!(stage.contains("### E58-01"));
+    assert!(stage.contains("E58-02"));
+    let results = read("docs/results.md");
+    assert!(
+        results.contains("## Этап 58"),
+        "нет записи этапа 58 в results.md"
+    );
+    let arch = read("docs/architecture/multi-target-design.md");
+    assert!(arch.contains("stage-58.md"));
+    let status = read("STATUS.md");
+    let src_files: usize = status
+        .lines()
+        .find_map(|line| line.strip_prefix("- src_files: "))
+        .and_then(|value| value.trim().parse().ok())
+        .expect("в STATUS.md нет поля src_files");
+    assert!(src_files >= 41, "src_files: {src_files}");
+    let spec = read("SPEC.md");
+    assert!(spec.contains("src/ir/") || spec.contains("IR"));
+}

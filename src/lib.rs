@@ -16,6 +16,7 @@ pub mod context;
 pub mod diagnostic;
 pub mod inline;
 pub mod interp;
+pub mod ir;
 pub mod lexer;
 pub mod limits;
 pub mod memory;

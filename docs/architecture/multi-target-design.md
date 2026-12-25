@@ -4,7 +4,7 @@
 25.12.2026** (`src/target/`, `TargetDescription`; `src/backend/x86_64/`,
 трейт `Backend`; `src/platform/linux_x86_64.rs`; `--llm --opt-report` и
 `scripts/opt-loop.sh`; план этапа 58 — `docs/plans/stage-58.md`, E58-01
-выполняется: `src/ir/`); см. `docs/plans/stage-55.md`, `docs/plans/stage-56.md`,
+закрыт: `src/ir/`); см. `docs/plans/stage-55.md`, `docs/plans/stage-56.md`,
 `docs/plans/stage-57.md`, `docs/plans/stage-58.md` и `docs/results.md`.
 Дата: 24.12.2026.
 Основание: разбор «Идеи» (рабочий стол) и сверка с деревом на HEAD `0fc8a02`.

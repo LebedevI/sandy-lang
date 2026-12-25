@@ -1,0 +1,76 @@
+//! Типизированное промежуточное представление (этап 58, E58-01).
+//!
+//! IR стоит между frontend (`sema` → `inline` → `vectorize`, работают с AST)
+//! и backend'ом (`backend::Backend::emit`): оптимизации и автовекторизация
+//! перестают зависеть от AST-форм и имён инструкций x86, а backend получает
+//! типизированные операции, базовые блоки и CFG.
+//!
+//! Устройство:
+//! * [`types`] — типы значений (`ast::Ty`) и предикаты классов/поддержки целью;
+//! * [`inst`] — слоты, константы, операнды, [`InstKind`]/[`Rvalue`];
+//! * [`block`] — [`Block`], [`Term`], обходы CFG;
+//! * [`builder`] — `AST → IR` (тем же порядком вычислений и trap-поведением);
+//! * [`verify`] — проверки типов, арности, определённости, достижимости и
+//!   запрещённых целью операций;
+//! * [`dump`] — детерминированный текстовый дамп.
+//!
+//! Инварианты (этап 58): IR архитектурно-нейтрален (нет имён регистров,
+//! инструкций и микроархитектуры), обходы детерминированы
+//! (`BTreeMap`/`BTreeSet`), новых типов и неявных приведений не вводится.
+
+pub mod block;
+pub mod builder;
+pub mod dump;
+pub mod inst;
+pub mod types;
+pub mod verify;
+
+pub use block::{Block, BlockId, Term};
+pub use builder::build;
+pub use dump::dump;
+pub use inst::{Const, ConstValue, Inst, InstKind, Operand, Rvalue, Slot, SlotId, SlotKind};
+pub use verify::verify;
+
+use crate::ast::{Span, Ty};
+
+/// Программа в IR: функции в порядке исходной программы.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Module {
+    pub fns: Vec<Func>,
+}
+
+/// Функция в IR: слоты, базовые блоки и точка входа.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Func {
+    pub name: String,
+    /// Слоты параметров в порядке объявления (обычно первые слоты функции).
+    pub params: Vec<SlotId>,
+    pub ret: Ty,
+    /// Все слоты функции: параметры, локальные переменные, времена.
+    pub slots: Vec<Slot>,
+    pub blocks: Vec<Block>,
+    /// Входной блок (обычно `BlockId(0)`).
+    pub entry: BlockId,
+    pub span: Span,
+    /// Признак `(inline fn ...)` из AST (после `inline::run` таких функций
+    /// в программе не остаётся; поле сохраняет факт исходника).
+    pub inline: bool,
+}
+
+/// Ошибка построения или верификации IR.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrError {
+    /// Стабильный код ошибки (см. список в [`verify`]).
+    pub code: &'static str,
+    pub message: String,
+    pub span: Option<Span>,
+}
+
+impl ::std::fmt::Display for IrError {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self.span {
+            Some(span) => write!(f, "{} ({span}): {}", self.code, self.message),
+            None => write!(f, "{}: {}", self.code, self.message),
+        }
+    }
+}
