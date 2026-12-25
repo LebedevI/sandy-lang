@@ -112,16 +112,16 @@ cargo build --release
 ./target/release/sandyc -h                         # справка (stdout, код 0 в любом режиме)
 ```
 
-- Пайплайн: `.sl` → лексер → парсер → sema → inline → vectorize → `.asm` →
+- Пайплайн (единственный, E58-07): `.sl` → лексер → парсер → sema →
+  типизированное IR (`ir::build`+`ir::verify`) → `ir::inline` → `ir::loops`
+  → lowering (`src/backend/x86_64/lower.rs`, `ir::opt::optimize`) → `.asm` →
   `nasm -f elf64` → `ld` → статический ELF без libc. Генерация `.asm` — backend
   `x86_64` (`src/backend/x86_64/`, трейт `sandyc::backend::Backend`,
-  `active().emit`), вызов `nasm`/`ld` — платформа
+  `active().emit_ir`), вызов `nasm`/`ld` — платформа
   `src/platform/linux_x86_64.rs`; `src/codegen.rs` — только совместимый
-  реэкспорт (новый код ходит через `backend`). Флаг `--ir` (этап 58, E58-02)
-  включает понижение из типизированного IR (`src/ir/` →
-  `src/backend/x86_64/lower.rs`, `Backend::emit_ir`): тот же вывод ELF, но
-  `.asm` и скорость отличаются (слоты в стеке, без AST-оптимизаций);
-  по умолчанию путь прежний.
+  реэкспорт (новый код ходит через `backend`). Старый AST-кодоген,
+  AST-оптимизации и флаг `--ir` удалены в E58-07 (флаг — неизвестная опция,
+  код 2).
 - Флаги отладки/замеров: `--bounds-check` (проверка границ всех обращений к
   памяти: нарушение → `PANIC` в stderr и код 101; замедляет, отключает
   автовекторизацию и `cmov`), `--no-inline`, `--no-vec`, `--vec-reduce`

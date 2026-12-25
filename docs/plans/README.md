@@ -8,25 +8,21 @@
 помощь, структурированные диагностики/исправления, верификация и безопасность
 недоверенного ввода, объяснимость оптимизаций, MCP-интеграция и `docs/ai/*`
 с итоговой приёмкой; этапы **46–50 завершены**, первый следующий этап — **51**.
-Этап **58 «Typed IR и перенос оптимизаций» начат 25.12.2026** (план —
+Этап **58 «Typed IR и перенос оптимизаций» завершён 25.12.2026** (план —
 [`stage-58.md`](stage-58.md), RFC — [`../architecture/multi-target-design.md`](../architecture/multi-target-design.md),
-§3): подэтапы E58-01…E58-07; **E58-01 закрыт 25.12.2026** — ядро `src/ir/`
-(`types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs`):
-AST→IR, верификатор (типы, определённость, достижимость, арность,
-запрещённые целью операции), сборка+верификация IR в конвейере без
-изменения артефактов; E58-02 (закрыт 25.12.2026) — понижение IR → NASM
-(`src/backend/x86_64/lower.rs`) и флаг `--ir` (другой путь кодогенерации, тот
-же вывод ELF); E58-03 (закрыт 25.12.2026) — IR-проходы `src/ir/opt.rs`
+§3): подэтапы E58-01…E58-07; E58-01 — ядро `src/ir/` (`types.rs`/`inst.rs`/
+`block.rs`/`builder.rs`/`verify.rs`/`dump.rs`): AST→IR, верификатор, сборка
+и проверка IR в конвейере; E58-02 — понижение IR → NASM
+(`src/backend/x86_64/lower.rs`); E58-03 — IR-проходы `src/ir/opt.rs`
 (`vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms`,
-`Rvalue::Select`/`MulAddConst`, подъём инвариантов цикла; 482 теста,
-68 suites); E58-04 (закрыт 25.12.2026) — IR-инлайн `src/ir/inline.rs`
-(явные `inline fn` и автоинлайнинг на IR, `--ir` проходит его вместо
-AST-инлайна; 488 тестов, 68 suites); E58-05 (закрыт 25.12.2026) — векторизация
-на IR (`src/ir/loops.rs` + `src/ir/plan.rs` + lowering, `--opt-report` побайтово
-прежний; 497 тестов, 68 suites); E58-06 (закрыт 25.12.2026) — текстовые
-пепхолы оставлены явно помеченным AST-only текстовым этапом (замер: `b1_int`
-400 834 919 → 493 983 661 тактов, IR-прототип выигрыша не дал; 498 тестов,
-68 suites); E58-07 запланирован. До этого:
+`Rvalue::Select`/`MulAddConst`, подъём инвариантов цикла); E58-04 — IR-инлайн
+`src/ir/inline.rs`; E58-05 — векторизация на IR (`src/ir/loops.rs` +
+`src/ir/plan.rs` + lowering, `--opt-report` через `ir::loops::analyze`);
+E58-06 — текстовые пепхолы помечены AST-only по замеру (`b1_int` 400 834 919 →
+493 983 661 тактов, IR-прототип выигрыша не дал); **E58-07 (закрыт
+25.12.2026)** — IR-путь по умолчанию, удалены AST-кодоген и AST-оптимизации
+(`src/inline.rs`, `src/vectorize.rs`, `peephole.rs`, флаг `--ir`); 498
+тестов, 68 suites, все 7 бенчмарков `bench/vs_c` в допуске. До этого:
 Этап **57 «Optimization Report и измерительный контур для LLM» завершён
 24.12.2026** (план — [`stage-57.md`](stage-57.md): `sandyc <файл.sl> --llm
 --opt-report` — схема 1 `kind: "optimization_report"` (`src/optreport.rs`,
@@ -168,7 +164,7 @@ benchmark-инфраструктура» завершён 21.12.2026.
 | [55](stage-55.md) | Target Description: единый источник истины о цели сборки | Завершён 24.12.2026; `src/target/`, 436 тестов, 65 suites, `--dump-spec` и `.asm` побайтово |
 | [56](stage-56.md) | Backend trait, `backend/x86_64` и платформенный слой | Завершён 24.12.2026; `src/backend/`, `src/platform/`, 444 теста, 66 suites, `.asm`/`--dump-spec` побайтово |
 | [57](stage-57.md) | Optimization Report и измерительный контур для LLM | Завершён 24.12.2026; `--llm --opt-report` (схема 1), `scripts/opt-loop.sh`, `docs/optimization-loop.md`, 454 теста, 67 suites |
-| [58](stage-58.md) | Typed IR и перенос оптимизаций | В работе (E58-01…E58-06 закрыты 25.12.2026): `src/ir/` — AST→IR, верификатор, `check_ir`; понижение IR→x86_64 (`lower.rs`) и флаг `--ir`; IR-проходы `src/ir/opt.rs`; IR-инлайн `src/ir/inline.rs`; IR-векторизация `src/ir/loops.rs` + `src/ir/plan.rs`; `peephole.rs` оставлен помеченным AST-only текстовым этапом; 498 тестов, 68 suites; E58-07 запланирован |
+| [58](stage-58.md) | Typed IR и перенос оптимизаций | Завершён 25.12.2026; IR-путь единственный и по умолчанию (`src/ir/` + `lower.rs`), AST-кодоген/AST-оптимизации/флаг `--ir` удалены; 498 тестов, 68 suites |
 
 Новые этапы добавляются по шаблону имени `stage-N.md` и регистрируются в этой
 таблице. Фактические результаты записываются в [`docs/results.md`](../results.md).

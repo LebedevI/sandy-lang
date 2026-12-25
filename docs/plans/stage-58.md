@@ -1,6 +1,6 @@
 # Этап 58. Typed IR и перенос оптимизаций
 
-Статус: **в работе (E58-01…E58-06 закрыты 25.12.2026; E58-07 запланирован)**.
+Статус: **закрыт 25.12.2026 (E58-01…E58-07)**.
 Основание:
 [`docs/architecture/multi-target-design.md`](../architecture/multi-target-design.md)
 (§3, этап 58), `docs/plans/stage-55.md` (`src/target/`), `docs/plans/stage-56.md`
@@ -223,10 +223,14 @@ IR-проход перестановки инкремента на текуще�
 
 ### E58-07. Переключение пути по умолчанию и удаление старого
 
-Запланирован. Дефолт `sandyc` — IR-путь; `--ir` больше не нужен (или
-остаётся no-op для совместимости); старый AST-путь и AST-оптимизации
-удаляются; IR-верификатор обязателен в сборке; все 425+ тестов, 29 `.asm`
-golden, `bench/vs_c` в допуске, `--dump-spec`/JSON-схемы без изменений.
+Закрыт 25.12.2026. Дефолт `sandyc` — IR-путь (`sema → ir::build →
+ir::verify → ir::inline → ir::loops → ir::opt::optimize → lowering`);
+`--ir` удалён из CLI (неизвестная опция, код 2); старый AST-кодоген и
+AST-оптимизации удалены (`src/inline.rs`, `src/vectorize.rs`,
+`src/backend/x86_64/peephole.rs`, AST-функции `codegen.rs`); IR-верификатор
+обязателен после `build`/`inline`/`loops`; все 498 тестов зелёные, 29 `.asm`
+golden нового дефолта зафиксированы, `bench/vs_c` в допуске, `--dump-spec`/
+JSON-схемы без изменений.
 
 ## Границы
 
@@ -576,3 +580,55 @@ golden, `bench/vs_c` в допуске, `--dump-spec`/JSON-схемы без и�
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`, `docs/ci.md`.
+
+### E58-07 (25.12.2026, GitHub Actions run 51824491525 — success, `cf31dad`)
+
+* **Код**: IR-путь стал единственным и по умолчанию. `src/main.rs`: убраны
+  `Options.ir_path`, разбор и конфликты `--ir`, AST-инлайн/AST-векторизация в
+  `compile()`; конвейер — `check_ir()` (`AST → IR` + `verify`) → `ir::inline::run`
+  → `verify` → `ir::loops::run` (`--no-vec`/`--bounds-check` пропускают) →
+  `verify` → `backend::active().emit_ir` (`lower` внутри вызывает
+  `ir::opt::optimize`). `src/optreport.rs` строит отчёт только через
+  `ir::loops::analyze` (типы заметок вынесены в `src/optnote.rs`).
+  Удалены `src/inline.rs`, `src/vectorize.rs`, `src/backend/x86_64/peephole.rs`
+  и AST-кодоген (`generate_with`/`gen_stmt`/`gen_fn`/`gen_block`,
+  `try_deferred_increment`, `cmov_rombus`, `zero_add_arms`,
+  `begin_loop_promotion`, `try_mem_rmw`, поля `pinned`/`zero_loop`, AST-часть
+  `promoted`); `codegen.rs` оставлен как эмиссия операций/рантайма для
+  `lower.rs` (3 452 строки), `registers.rs` — без `is_vec_bin_op`.
+  В `lower.rs` исправлены семантические и качественные дефекты:
+  чистота свёрток (`FoldDef.pure` — `load`/вызовы не отбрасываются как
+  мёртвые под `--bounds-check`), клоббер-проверка листьев дерева, порядок
+  `gen_select_ir` (`else` → `then` → `cond`), планировщик `compute_layout`
+  (тело цикла перед заголовком), веса промоции баз memory-операций,
+  `Rvalue::MulAddConst` → `lea` для `mul ∈ {3,5,9}`, `parity`-план,
+  `defer_latch_increment` не вклинивается между `and`-маской и сравнением с
+  нулём (маска сворачивается в `test`+`setcc`).
+* **Инварианты**: `--dump-spec` 37 389 Б `89ee73d8…` (без изменений);
+  golden `.asm` дефолта: `02_while_sum` `a2c910f1…`, `03_vec8f` `304c14ed…`,
+  сводный sha256 29 файлов `662202899e99e7b07c1ca4aed51456978bf087d06a0eea6c49095ca664fc834f`;
+  `--llm --opt-report` побайтово совпал со старым бинарником на 145
+  комбинациях (29 исходников × 5 наборов флагов); `verify` 29/29,
+  `sldiff` L1–L6 24/24, `check-determinism` совпал, `check-elf` 44/44;
+  `check.py` — все 7 бенчмарков в допуске (инструкции 1.000–1.002×, такты
+  0.971–1.003×; `b1_int` 402 374 605, `b5_scale_f32` 341 454 935,
+  `b7_mask_f32` 390 518 797 тактов).
+* **Тесты**: `tests/e2e_stage58.rs` (22 теста) приведён к новому пути:
+  цепочка `build → inline → loops` на 29 исходниках, golden/детерминизм,
+  `Backend::emit_ir` = CLI `-S`, `--ir` отвергнут (код 2, `-h` без него),
+  поведение на наборах флагов (`[]`/`--no-inline`/`--no-vec`/`--vec-reduce`/
+  `--bounds-check`), IR-инлайн/векторизация/заметки детерминированы, страж
+  `ast_path_removed_from_codebase`; обновлены тесты, проверявшие AST-метки
+  `.asm` (`e2e_stage6/7/8/9/25/33/42/55/56`), типы заметок
+  (`e2e_stage43_diag/44/47` — `optnote`); `ir::loops::analyze` при
+  неразобранном регионе (например, `ret` в теле) выдаёт rejected
+  `unsupported_expression`, как прежний AST-векторизатор. Всего **498
+  тестов, 68 suites** (456 интеграционных + 42 unit, 62 файла); `status.py
+  --write` (`src_files: 44`, `src_loc: 29041`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 498 passed / 0 failed / 68 suites;
+  `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`; GitHub Actions — **success** (run 51824491525, `cf31dad`).
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1/§13,
+  `docs/results.md`, `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`.

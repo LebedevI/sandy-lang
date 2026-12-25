@@ -1838,3 +1838,54 @@ GitHub Actions: run 51818895922 — success (`4cf44da`).
 * **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1, `docs/results.md`,
   `docs/plans/README.md`, `docs/plans/stage-58.md`,
   `docs/architecture/multi-target-design.md`, `docs/ci.md`.
+
+## Этап 58, подэтап E58-07 — IR-путь по умолчанию и удаление AST-пути — 25.12.2026
+
+GitHub Actions: run 51824491525 — success (`cf31dad`).
+
+* **Код**: IR-путь стал единственным и по умолчанию. В `src/main.rs` удалены
+  `Options.ir_path`, `--ir` и конфликты с ним, AST-инлайн/AST-векторизация;
+  конвейер — `sema → check_ir (AST → IR + verify) → ir::inline → verify →
+  ir::loops → verify → backend::active().emit_ir`, `ir::opt::optimize`
+  выполняется в lowering. `src/optreport.rs` строит заметки только через
+  `ir::loops::analyze` (типы заметок — `src/optnote.rs`). Удалены
+  `src/inline.rs`, `src/vectorize.rs`, `src/backend/x86_64/peephole.rs` и
+  AST-кодоген в `codegen.rs` (`generate_with`/`gen_stmt`/`gen_fn`/`gen_block`,
+  `try_deferred_increment`, `cmov_rombus`, `zero_add_arms`,
+  `begin_loop_promotion`, `try_mem_rmw`, `pinned`/`zero_loop`); `codegen.rs`
+  остался эмиссией операций и рантайма для `lower.rs` (3 452 строки).
+  Исправлены дефекты lowering: чистота дерева свёрток (`FoldDef.pure` —
+  `load`/вызовы не отбрасываются как мёртвые, `--bounds-check` ловит OOB),
+  клоббер листьев, порядок `gen_select_ir`, `compute_layout` (тело цикла
+  перед заголовком), веса промоции баз memory-операций, `MulAddConst` → `lea`,
+  `defer_latch_increment` обходит пару `and`/сравнение с нулём (маска
+  сворачивается в `test`+`setcc`, как в AST-пути). `ir::loops::analyze` при
+  неразобранном регионе выдаёт rejected `unsupported_expression`.
+* **Инварианты**: `--dump-spec` 37 389 Б `89ee73d8…` без изменений; golden
+  `.asm` дефолта: `02_while_sum` `a2c910f1…`, `03_vec8f` `304c14ed…`,
+  сводный sha256 29 файлов `662202899e99e7b07c1ca4aed51456978bf087d06a0eea6c49095ca664fc834f`;
+  `--llm --opt-report` побайтово совпал со старым бинарником на 145
+  комбинациях (29 исходников × 5 наборов флагов); `verify` 29/29, `sldiff`
+  L1–L6 24/24, `check-determinism` совпал, `check-elf` 44/44.
+* **Замер** (`bench/vs_c/check.py`, `perf stat`, min из 5, `taskset -c 2`;
+  baseline → IR, такты): `b1_int` 401 325 768 → 402 374 605 (1.003×),
+  `b2_dot` 404 819 059 → 404 214 283 (0.999×), `b3_collatz` 712 237 974 →
+  691 562 852 (0.971×), `b4_axpy_f64` 387 257 962 → 387 013 065 (0.999×),
+  `b5_scale_f32` 340 946 856 → 341 454 935 (1.001×), `b6_dot_f64` 328 748 883 →
+  328 354 217 (0.999×), `b7_mask_f32` 389 644 751 → 390 518 797 (1.002×);
+  инструкции 1.000–1.002× — все 7 бенчмарков в допуске (≤1.03/≤1.05).
+* **Тесты**: `tests/e2e_stage58.rs` (22 теста) переписан под IR-only путь:
+  `build → inline → loops` на 29 исходниках, golden/детерминизм, `emit_ir` =
+  CLI `-S`, `--ir` отвергнут (`E_CLI_USAGE`, код 2), поведение на наборах
+  флагов, IR-инлайн/векторизация/заметки детерминированы, страж удаления
+  AST-пути; обновлены тесты с AST-метками `.asm` (`e2e_stage6/7/8/9/25/33/42/
+  55/56`), импорты заметок (`optnote` в `e2e_stage43_diag/44/47`). Всего
+  **498 тестов, 68 suites** (456 интеграционных + 42 unit, 62 файла),
+  `status.py --write` (`src_files: 44`, `src_loc: 29041`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `env -u DISPLAY cargo test` — 498 passed / 0 failed / 68 suites;
+  `python3 scripts/status.py --check` — OK; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`.
+* **Документы**: `STATUS.md`, `README.md`, `SPEC.md` §1/§13,
+  `docs/plans/README.md`, `docs/plans/stage-58.md`,
+  `docs/architecture/multi-target-design.md`.

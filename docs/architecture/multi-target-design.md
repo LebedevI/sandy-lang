@@ -1,13 +1,12 @@
 # SandyLang v4: план перехода к многоплатформенной архитектуре
 
-Статус: **принят; этапы 55–57 выполнены 24.12.2026, этап 58 начат
-25.12.2026** (`src/target/`, `TargetDescription`; `src/backend/x86_64/`,
-трейт `Backend`; `src/platform/linux_x86_64.rs`; `--llm --opt-report` и
-`scripts/opt-loop.sh`; план этапа 58 — `docs/plans/stage-58.md`, E58-01…E58-05
-закрыты: `src/ir/`, понижение IR → x86_64 `lower.rs` с флагом `--ir`, IR-проходы
-`src/ir/opt.rs`, IR-инлайн `src/ir/inline.rs`, IR-векторизация
-`src/ir/loops.rs` + `src/ir/plan.rs` с lowering; текстовые пепхолы оставлены
-помеченным AST-only этапом до E58-07 по замеру); см.
+Статус: **принят; этапы 55–58 выполнены 25.12.2026** (`src/target/`,
+`TargetDescription`; `src/backend/x86_64/`, трейт `Backend`;
+`src/platform/linux_x86_64.rs`; `--llm --opt-report` и `scripts/opt-loop.sh`;
+план этапа 58 — `docs/plans/stage-58.md`: E58-01…E58-07 закрыты, IR-путь —
+единственный и по умолчанию: `src/ir/` (`build`/`verify`/`opt`/`inline`/
+`loops`/`plan`), понижение IR → x86_64 `lower.rs`; AST-кодоген,
+AST-оптимизации и флаг `--ir` удалены); см.
 `docs/plans/stage-55.md`, `docs/plans/stage-56.md`,
 `docs/plans/stage-57.md`, `docs/plans/stage-58.md` и `docs/results.md`.
 Дата: 24.12.2026.
@@ -186,7 +185,8 @@ target нужен.
      явной пометкой «текстовый этап, удалить после IR». Решено в E58-06:
      оставлены явно помеченным AST-only текстовым этапом (замер и пробный
      IR-проход — `docs/results.md`, E58-06; удалить/заменить при E58-07).
-* Двойной путь: `--ir` (новый) рядом со старым, по умолчанию — старый.
+* Двойной путь: `--ir` (новый) рядом со старым, по умолчанию — старый
+  (выполнено в E58-07: дефолт переключён на IR, AST-путь удалён).
   Переключение дефолта только после: побайтовое совпадение `.asm` на golden-
   наборе (или явно обоснованные отличия, каждое — с замером), `sldiff` L1–L6
   `fail=0`, `bench/vs_c` в допуске `check.py`, все 425+ тестов.

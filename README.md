@@ -60,28 +60,25 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/sema.rs` | 1 929 | отсортированная `BUILTIN_OPS`: **171** операция, бинарный поиск в `builtin_sig()`; лимиты ABI `MAX_INT_PARAMS`/`MAX_VEC_PARAMS`; полные `details` и устранение каскадов |
 | `src/spec.rs` | 866 | versioned JSON-манифест схемы 3: типы, операции с категориями, каталоги, грамматика, семантика, память, лимиты (включая `verification`), автовекторизация, неподдерживаемое, `capabilities`; `pub(crate)`-построители секций |
 | `src/context.rs` | 735 | контекстная помощь LLM (этап 48): глобальный и локальный контекст `--context` (схема 1), 5 проверяемых примеров, бюджет токенов `ceil(len/4)` и усечение, `--dump-capabilities` |
-| `src/inline.rs` | 747 | явный и автоматический инлайнинг на AST (путь по умолчанию; на `--ir` заменён `src/ir/inline.rs`, до E58-07), уникальные имена `__inl_*`; функции с `alloc_aligned` не встраиваются (буфер на место вызова) |
-| `src/vectorize.rs` | 2 353 | автовекторизация на AST (путь по умолчанию; на `--ir` заменена `src/ir/loops.rs` + `src/ir/plan.rs`, до E58-07), точные причины/span и категории применения/отказа |
-| `src/ir/` | 7 855 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями |
+| `src/ir/` | 8 061 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла, `defer_latch_increment`); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями |
 | `src/backend/mod.rs` | 58 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`, `emit_ir`), `Artifact`, `EmitOptions`, `active()` |
-| `src/backend/x86_64/mod.rs` | 53 | backend `x86_64` (этап 56): `X86_64Backend`/`X86_64`, делегация в `codegen::generate_with` и (путь `--ir`) в `codegen::lower::generate_ir` |
-| `src/backend/x86_64/codegen.rs` | 4 941 | кодогенератор, перенесённый из `src/codegen.rs` 1:1 (этап 56): аллокатор, промоция, складка адресов, `cmov`, VEX, NASM-эмиссия; `reason`-теги ошибок кодогенерации |
-| `src/backend/x86_64/lower.rs` | 473 | понижение IR → NASM (этап 58, E58-02/E58-03): слоты IR в кадре `[rbp-N]`, блоки/терминаторы `__ir_bb_*`, переиспользование эмиссии операций и рантайма AST-кодогена, прогон `ir::opt` перед понижением (`Select` → `test`+`cmovnz`, `MulAddConst` → `lea`); путь `--ir` |
+| `src/backend/x86_64/mod.rs` | 46 | backend `x86_64` (этап 56): `X86_64Backend`/`X86_64`, делегация в `codegen::lower::generate_ir` (единственный путь кодогена, E58-07) |
+| `src/backend/x86_64/codegen.rs` | 3 452 | эмиссия операций/регистров/рантайма для IR-lowering (после E58-07 AST-кодоген удалён): `eval_op` (171 операция), VEX/SSE/AES, рантайм-хелперы, `reason`-теги ошибок кодогенерации |
+| `src/backend/x86_64/lower.rs` | 2 103 | понижение IR → NASM — единственный путь (E58-02…E58-07): слоты IR в кадре `[rbp-N]`, промоция/пиннинг и свёртка выражений (fold/dead, без утечки `load`/вызовов), планировщик блоков (тело перед заголовком), `Select` → `test`+`cmovnz`, `MulAddConst` → `lea`, `ir::opt::optimize` перед понижением |
 | `src/backend/x86_64/abi.rs` | 11 | таблицы System V AMD64: `ARG_REGS`, `XMM_REGS` |
-| `src/backend/x86_64/registers.rs` | 83 | классификация векторных операций: `vec_mnemonic`, `is_vec_bin_op`, `vec_commutative` |
+| `src/backend/x86_64/registers.rs` | 78 | классификация векторных операций: `vec_mnemonic`, `vec_commutative` |
 | `src/backend/x86_64/runtime.rs` | 682 | asm-шаблоны рантайм-хелперов (`RT_CHECK_BOUNDS_HEAD`, `RT_PRINT_*`, `RT_MMAP_TABLE`, `MMAP_CAP`) |
-| `src/backend/x86_64/peephole.rs` | 159 | явно помеченный текстовый этап только AST-кодогена (E58-06: оставлен по замеру, удалить/заменить при E58-07): `line_rw`, `deferred_insert_offset`, `stmt_blocks_deferred` |
 | `src/platform/mod.rs` | 9 | платформенный слой (этап 56): ОС/ABI-зависимые части отдельно от backend |
 | `src/platform/linux_x86_64.rs` | 118 | тулчейн linux/x86-64: `find_assembler`/`find_linker` (`SANDY_NASM`/`SANDY_LD`), `assemble` (`nasm -f elf64`), `link` (`ld`, `--strip`), `ToolRun` |
 | `src/codegen.rs` | 10 | совместимый реэкспорт `backend::x86_64::codegen` (этап 56) |
-| `src/main.rs` | 1 284 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`, `--ir`, `--verify`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL; кодоген — `backend::active().emit` (или `emit_ir` с `--ir`; на `--ir` AST-инлайн пропускается, `ir::inline` выполняется после построения IR), тулчейн — `platform::linux_x86_64` |
+| `src/main.rs` | 1 232 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`, `--verify`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL; конвейер `sema → ir::build → ir::inline → ir::loops → backend::active().emit_ir` (флаг `--ir` удалён в E58-07), тулчейн — `platform::linux_x86_64` |
 | `src/lib.rs` | 28 | библиотека компилятора: общие модули для CLI и эталонной модели |
 | `src/interp.rs` | 1 225 | эталонная модель семантики: L1 (`eval`) и интерпретатор AST L2–L5 (`run_program`, лимиты шагов и вывода) |
 | `src/memory.rs` | 165 | модель памяти L3: регионы, `alloc_aligned` по месту вызова, read-only литералы, `MAX_MEMORY` |
 | `src/simd.rs` | 660 | модель SIMD L4: `vec*`, `sse.*`/`avx.*`/`aes.*`/`sse4.crc32_u64` |
 | `src/limits.rs` | 303 | лимиты недоверенного ввода (этап 50): `read_source_limited` (жёсткий предел 2 МиБ, `E_IO` с `reason`), приватный `TempDir` (0700, RAII), `safe_stem`, `write_new` (без перезаписи/симлинков) |
 | `src/verify.rs` | 1 731 | верификация и общий движок (этап 50): `run_elf_limited` (rlimit/таймаут/лимит вывода), `run_model_limited`, `compare_observables`, `collect_coverage`, отчёт схемы 1 `--llm --verify` с политикой `--allow-exec` и repro |
-| `src/optreport.rs` | 226 | отчёт об оптимизациях (этап 57): `--llm --opt-report` схема 1 `kind: "optimization_report"` — `build`/`Options`, `strategy` (`avx_256`/`masked`/`reduction`/`scalar`), `estimated_speedup: null`; заметки — из `vectorize`/`ir::loops::analyze` (E58-05, `span`/причины прежние) |
+| `src/optreport.rs` | 249 | отчёт об оптимизациях (этап 57): `--llm --opt-report` схема 1 `kind: "optimization_report"` — `build`/`Options`, `strategy` (`avx_256`/`masked`/`reduction`/`scalar`), `estimated_speedup: null`; заметки — из `ir::loops::analyze` (E58-05/E58-07, `span`/причины прежние) |
 | `src/bin/slref.rs` | 171 | CLI эталонного интерпретатора `slref` (L1–L5, `-- арг…`) |
 | `src/slgen.rs` | 1 404 | генератор типизированных случайных программ (L1–L6) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
@@ -89,16 +86,15 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `tests/` | — | e2e по этапам 2–50, 54–58, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**456** интеграционных + 42 unit-тестов) |
 | `SPEC.md` | — | спецификация языка и JSON-контрактов — документация для LLM |
 
-Пайплайн: `.sl` → лексер → парсер (AST) → семантический анализ → **выход для
-`--check`** → явный и автоматический инлайнинг → автовекторизация → построение
-и проверка типизированного IR (`src/ir/`, этап 58) → NASM `.asm`
+Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
+семантический анализ → **выход для `--check`** → построение и проверка
+типизированного IR (`ir::build`+`ir::verify`) → `ir::inline` → `ir::loops`
+(автовекторизация; `ir::opt::optimize` вызывается в lowering) → NASM `.asm`
 → `nasm -f elf64` → `ld` → статический ELF без libc. Генерация `.asm` —
-backend `x86_64` (`sandyc::backend`, `active().emit`), вызов `nasm`/`ld` —
-платформенный слой `src/platform/linux_x86_64.rs`. Флаг `--ir` (этап 58,
-E58-02) включает понижение из IR (`lower.rs`): тот же ELF и то же поведение,
-другой путь кодогенерации; на `--ir` AST-инлайн и AST-векторизация
-пропускаются и заменяются `ir::inline` и `ir::loops` (E58-04/E58-05); по
-умолчанию путь прежний.
+backend `x86_64` (`sandyc::backend`, `active().emit_ir`), вызов `nasm`/`ld` —
+платформенный слой `src/platform/linux_x86_64.rs`. Старый AST-кодоген и
+AST-оптимизации (`src/inline.rs`, `src/vectorize.rs`, `peephole.rs`, флаг
+`--ir`) удалены в E58-07; `--ir` теперь неизвестная опция (код 2).
 
 ### Ключевые гарантии и оптимизации
 
@@ -586,6 +582,20 @@ lowering. `src/ir/loops.rs` находит естественные циклы �
 `lower.rs`, поведение и `.asm` не изменились; `tests/e2e_stage58.rs` (22 теста)
 + 42 unit-теста; всего 498 тестов (456 интеграционных + 42 unit), 68 suites,
 `src` — 46 файлов.
+
+Этап 58, E58-07 (закрыт 25.12.2026): IR-путь стал единственным и по
+умолчанию. Удалены `src/inline.rs`, `src/vectorize.rs`,
+`src/backend/x86_64/peephole.rs` и AST-кодоген в `codegen.rs` (осталась
+эмиссия операций/рантайма для `lower.rs`), флаг `--ir` убран из CLI, а
+`--llm --opt-report` строит заметки только через `ir::loops::analyze`.
+`src/optnote.rs` вынес типы заметок из удалённого `vectorize`. Исправлены
+семантические и качественные дефекты lowering (чистота свёрток, `load` под
+`--bounds-check`, планировщик, промоция, `defer_latch_increment`). Golden
+`.asm` пути по умолчанию: `02_while_sum` `a2c910f1…`, `03_vec8f` `304c14ed…`,
+сводный sha256 29 файлов `66220289…`; `--dump-spec` 37 389 Б `89ee73d8…`.
+`bench/vs_c/check.py` — все 7 бенчмарков в допуске (инструкции ≤ 1.002×,
+такты 0.971–1.003×), `sldiff` L1–L6 24/24, CI OK; 498 тестов (456
+интеграционных + 42 unit), 68 suites, `src` — 44 файла.
 
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
