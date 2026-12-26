@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 605 (integration: 533, unit: 72)
+- tests: 624 (integration: 533, unit: 91)
 - test_files: 68
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 50
-- src_loc: 34134
+- src_files: 51
+- src_loc: 37589
 <!-- status:facts:end -->
 
 ## Реализованные возможности

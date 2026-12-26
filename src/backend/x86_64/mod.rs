@@ -7,6 +7,7 @@
 
 pub mod abi;
 pub mod codegen;
+pub mod regalloc;
 pub mod registers;
 pub mod runtime;
 
