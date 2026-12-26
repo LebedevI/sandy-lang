@@ -1,6 +1,6 @@
 # Этап 54. Эргономика разработки на SandyLang: диагностика границ, регистры, модули и стандартные средства
 
-Статус: **в работе (E54-01, E54-02, E54-03 закрыты 23–26.12.2026; E54-04…E54-08 запланированы)**. Основание: практика реализации
+Статус: **в работе (E54-01…E54-04 закрыты 23–26.12.2026; E54-05…E54-08 запланированы)**. Основание: практика реализации
 `projects/snake_10x10_ai` (`snake10.sl` + `train_evo.sl`, коммит `455fdf9`,
 задача `GG.md`), `ROADMAP-AI.md` (этапы 46–53), `SPEC.md` (§4–§7, §9–§10),
 `AGENTS.md`. Этап вне очереди 46–53: он не меняет `Первый следующий этап: **50**`
@@ -275,28 +275,55 @@
   `projects/mlp_engine/mlp_engine.sl` по-прежнему без усечения `source`
   (38/38 операций, `estimated_tokens` 3986).
 
-### 4. Целочисленные константы `const` (E54-04)
+### 4. Целочисленные константы `const` (E54-04) — [x] закрыт 26.12.2026
 
-* Синтаксис: top-level `(const <NAME> <int-literal>)`; значение — i64
-  (включая отрицательные); только литерал (без выражений и ссылок на другие
-  `const` — проще и однозначно для `alloc_aligned`). Форма добавляется в
-  `grammar.forms` (`name: "const"`, `syntax: "(const <имя> <int-литерал>)"`),
-  в `semantics.rules` — правило `const_literal_only`
-  (`E_PARSE_UNEXPECTED_TOKEN` для нелитерала, `expected: int_literal`).
-* Именование: глобальное пространство имён; совпадение с функцией, другим
-  `const`, параметром или локальной переменной — `E_SEMA_DUPLICATE_NAME`
-  (`first_line/first_column/name`); `const` внутри тела функции —
-  `E_PARSE_UNEXPECTED_TOKEN` («ожидалось определение `(fn ...)`»).
-* Реализация: сбор констант в парсере (до семы) + подстановка `Ident`
-  → `Expr::Int` в отдельном проходе перед sema (не в позициях `let`/`set`
-  target и не в голове вызова); после подстановки `alloc_aligned BUF 64`,
-  смещения `load.*`/`store.*`, сдвиги и условия видят литерал. Семантика
-  идентична ручному литералу (проверка `--bounds-check` и модели L1–L5).
-* Тесты: `(const N 10)`, отрицательная константа, `(const SZ 8192)` в
-  `alloc_aligned` и в `store.i64 buf (+ 256 i)`; константа в условии
-  `while`/`if`; коллизии имён; `--dump-spec` содержит форму `const`;
-  `slref`/`sldiff` исполняют программу так же, как нативный ELF (код
-  возврата/stdout).
+* **Синтаксис/правила**: top-level `(const <NAME> <int-literal>)`; значение —
+  i64 (включая отрицательные), только литерал (без выражений и ссылок на
+  другие `const`). Форма добавлена в `grammar.forms` (`name: "const"`,
+  `syntax: "(const <имя> <int-литерал>)"`), `const` добавлен в
+  `grammar.reserved`, в `semantics.rules` — правило `const_literal_only`
+  (`E_PARSE_UNEXPECTED_TOKEN` для нелитерала, `details.expected =
+  "int_literal"`). `const` внутри тела функции — `E_PARSE_UNEXPECTED_TOKEN`
+  («ожидалось определение `(fn ...)`»).
+* **Именование**: глобальное пространство имён; совпадение с функцией,
+  другим `const`, параметром или локальной переменной —
+  `E_SEMA_DUPLICATE_NAME` (`details.first_line/first_column/name`,
+  `namespace`: `const`/`function`/`parameter`/`variable`; диагностика на
+  позднем объявлении, `first_*` — на раннем).
+* **Реализация**: `Program.consts: Vec<ConstDef>` (`ast.rs`), сбор в
+  `parser::parse_const`; новый `src/consts.rs::resolve(&mut Program)` до
+  sema: проверяет коллизии и подставляет `Ident → Expr::Int` в выражениях
+  (`let`/`set`-значения, `ret`, условия `if`/`while`, аргументы вызовов),
+  **не** трогая `let`/`set`-цель, имя функции в `(call ...)`/`(thread.spawn
+  ...)` и голову операции. Подключён в `sandyc::compile`, `slref`, `sldiff`,
+  `explain`, `optreport`, `verify::front_end`, `context::analyze`. После
+  подстановки `alloc_aligned`, смещения `load.*`/`store.*`, сдвиги и условия
+  видят литерал; семантика идентична ручному литералу.
+* **Контекст**: в `src/context.rs` приоритет усечения при нехватке бюджета
+  изменён в пользу локального анализа: после examples/catalog/operations
+  сначала усекаются справочные разделы (types/rules/grammar/limits/target),
+  и только затем `source` (порядок отображения `truncated_sections`
+  прежний). Это сохраняет `source` целым при росте манифеста; для
+  `projects/mlp_engine/mlp_engine.sl` на бюджете 4000: 38/38 операций,
+  `estimated_tokens` 3910, усечены только метаразделы.
+* **Тесты**: +5 в `tests/e2e_stage54.rs` (всего 23) и +3 unit в
+  `src/consts.rs`: `(const N 10)`, `NEG -7`, `SZ 8192` в `alloc_aligned`,
+  `OFF 256` в `store.i64`/`load.i64` с `(i64.add OFF (i64.mul i 8))`, условие
+  `while`/`if` — натив == `slref` в default и `--bounds-check` (stdout
+  `12\n-2\n5\n`, код 3); коллизии с `const`/функцией/параметром/локальной —
+  ровно одна `E_SEMA_DUPLICATE_NAME` с `first_line/first_column/name/
+  namespace`; нелитерал (`(+ 1 2)`, `1.5`, идентификатор, пропуск, лишний
+  аргумент) и `const` в теле — `E_PARSE_UNEXPECTED_TOKEN` с
+  `expected/found_kind`; `--dump-spec` содержит форму/правило/`reserved`;
+  локальный `--context`, `--opt-report`, `--explain` принимают программу с
+  константами. Обновлены ожидания `e2e_stage48` (форм 11, правил 19).
+* **Инварианты**: baseline `.asm` 29/29 побайтово совпал со сборкой `HEAD
+  0d19738` (сводный sha256 `d47f103b…`); `--dump-spec` — **38 630 Б**, sha256
+  `e37987f1170d866923088c650a8a2fac731cfaa533e62a3ee362b0b7714fa3b4`
+  (добавлены форма `const` и правило `const_literal_only`; `spec_version` 4,
+  схема отчёта 3, `operations` 176, `types` 11 не менялись);
+  `docs/ai/language-spec.json` перегенерирован, константы
+  `e2e_stage55/58` обновлены; `src` — 48 файлов, 32 151 строка.
 
 ### 5. Импорт файлов `import` (E54-05)
 
@@ -478,17 +505,18 @@
 
 ## Результат этапа
 
-**Промежуточный итог (26.12.2026): E54-01…E54-03 закрыты** — E54-01 закрыт
+**Промежуточный итог (26.12.2026): E54-01…E54-04 закрыты** — E54-01 закрыт
 23.12.2026 (информативный PANIC границ, 9 тестов `e2e_stage54`), E54-02 закрыт
 26.12.2026 (спил/повторная эмиссия с меньшим продвижением слотов +
 `details.function`/`live` у `scratch_exhausted`, +5 тестов), E54-03 закрыт
-26.12.2026 (области видимости, `src/scope.rs`, +4 e2e +3 unit). История
+26.12.2026 (области видимости, `src/scope.rs`, +4 e2e +3 unit), E54-04 закрыт
+26.12.2026 (целочисленные `const`, `src/consts.rs`, +5 e2e +3 unit). История
 E54-01 (на 23.12.2026): 405 тестов, 63 suites, 57 файлов, `--dump-spec` 37 145 Б
-`f1a68f04…`. Сейчас: **571 тест (513 интеграционных + 58 unit), 73 suites,
-67 тест-файлов**; `--dump-spec` 38 145 Б (sha `2be7054e…`, изменился текст
-`semantics.rules.no_shadowing`; `spec_version` 4 не менялся);
-baseline `.asm` 29/29 побайтово совпал с `HEAD c372fe2`. Очередь —
-E54-04…E54-08.
+`f1a68f04…`. Сейчас: **579 тестов (518 интеграционных + 61 unit), 73 suites,
+67 тест-файлов**; `--dump-spec` 38 630 Б (sha `e37987f1…`, форма `const` и
+правило `const_literal_only`; `spec_version` 4 не менялся);
+baseline `.asm` 29/29 побайтово совпал с `HEAD 0d19738`. Очередь —
+E54-05…E54-08.
 
 Заполняется по факту выполнения: список закрытых пунктов E54-01…E54-08,
 число тестов/suites, новые размер и sha `--dump-spec`, подтверждённый

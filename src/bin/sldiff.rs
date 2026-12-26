@@ -294,6 +294,15 @@ fn run_model(src: &str, max_steps: u64) -> Result<RunOutcome, String> {
                 .join("; ")
         )
     })?;
+    if let Err(errs) = sandyc::consts::resolve(&mut prog) {
+        return Err(format!(
+            "sema: {}",
+            errs.iter()
+                .map(|d| d.to_string())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
     if let Err(errs) = sema::check(&prog) {
         return Err(format!(
             "sema: {}",

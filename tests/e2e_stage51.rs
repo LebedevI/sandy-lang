@@ -2101,7 +2101,7 @@ fn stage_closed_in_docs() {
         ci.contains("этап 53 завершён"),
         "docs/ci.md: нет статуса завершения этапа 53"
     );
-    assert!(ci.contains("571 теста"), "docs/ci.md: счётчик тестов");
+    assert!(ci.contains("579 тестов"), "docs/ci.md: счётчик тестов");
 
     let status = read("STATUS.md");
     assert!(status.contains("A46-06"), "STATUS.md: нет A46-06");
@@ -2121,5 +2121,5 @@ fn stage_closed_in_docs() {
         readme.contains("Этап 51 завершён"),
         "README.md: нет закрытия"
     );
-    assert!(readme.contains("571 тестами"), "README.md: счётчик");
+    assert!(readme.contains("579 тестами"), "README.md: счётчик");
 }

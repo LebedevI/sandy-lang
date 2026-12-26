@@ -116,6 +116,10 @@ fn main() {
             exit(2);
         }
     };
+    if let Err(errors) = sandyc::consts::resolve(&mut prog) {
+        report_compile_errors(&errors);
+        exit(2);
+    }
     if let Err(errors) = sema::check(&prog) {
         report_compile_errors(&errors);
         exit(2);

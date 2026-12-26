@@ -192,6 +192,7 @@ fn verify_ir(module: &ir::Module) -> Result<(), Vec<Diagnostic>> {
 fn analyze(src: &str, opts: Options) -> Result<Analysis, Vec<Diagnostic>> {
     let tokens = lexer::tokenize(src)?;
     let mut program = parser::parse(&tokens)?;
+    crate::consts::resolve(&mut program)?;
     sema::check(&program)?;
     crate::scope::resolve(&mut program);
     let mut module = ir::build(&program).map_err(|errors| {

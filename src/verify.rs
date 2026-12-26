@@ -1471,6 +1471,7 @@ fn compile_native(
 fn front_end(src: &str) -> Result<Program, Vec<Diagnostic>> {
     let tokens = lexer::tokenize(src)?;
     let mut program = parser::parse(&tokens)?;
+    crate::consts::resolve(&mut program)?;
     sema::check(&program)?;
     crate::scope::resolve(&mut program);
     Ok(program)

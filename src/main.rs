@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use sandyc::diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
 use sandyc::optnote::OptimizationNote;
 use sandyc::{
-    backend, context, explain, ir, lexer, limits, optreport, parser, platform, scope, sema, spec,
-    target, verify,
+    backend, consts, context, explain, ir, lexer, limits, optreport, parser, platform, scope, sema,
+    spec, target, verify,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1133,6 +1133,13 @@ fn compile(opts: Options) -> CompileReport {
             "[3/7] семантический анализ и проверка типов ({} функций)",
             prog.fns.len()
         );
+    }
+    // E54-04: проверка коллизий и подстановка `(const ...)` до sema.
+    if let Err(errors) = consts::resolve(&mut prog) {
+        let count = errors.len();
+        report.diagnostics = errors;
+        report.summary = Some(format!("{count} семантических ошибок(и)"));
+        return report;
     }
     if let Err(errors) = sema::check(&prog) {
         let count = errors.len();

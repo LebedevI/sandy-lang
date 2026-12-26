@@ -94,6 +94,11 @@ const GRAMMAR_FORMS: &[(&str, &str, &str)] = &[
         "встраиваемая функция; ограничения — в semantics",
     ),
     (
+        "const",
+        "(const <имя> <int-литерал>)",
+        "целочисленная константа верхнего уровня; подставляется в выражения до sema",
+    ),
+    (
         "let",
         "(let (<имя> <тип>) <expr>)",
         "объявление локальной переменной; инициализатор обязателен",
@@ -130,7 +135,7 @@ const GRAMMAR_FORMS: &[(&str, &str, &str)] = &[
 const GRAMMAR_EXPRESSIONS: &[&str] = &["int", "float", "str", "ident", "call", "op_call"];
 
 const GRAMMAR_RESERVED: &[&str] = &[
-    "fn", "inline", "let", "set", "ret", "if", "else", "while", "call",
+    "fn", "inline", "const", "let", "set", "ret", "if", "else", "while", "call",
 ];
 
 const GRAMMAR_ESCAPES: &[&str] = &["\\n", "\\t", "\\r", "\\\\", "\\\""];
@@ -152,6 +157,11 @@ const SEMANTIC_RULES: &[(&str, &str, &str)] = &[
         "no_shadowing",
         "имена переменных уникальны в видимой области; if-ветки можно",
         "E_SEMA_DUPLICATE_NAME",
+    ),
+    (
+        "const_literal_only",
+        "значение const — целочисленный литерал; константы подставляются в выражения до sema",
+        "E_PARSE_UNEXPECTED_TOKEN,E_SEMA_DUPLICATE_NAME",
     ),
     (
         "condition_type_i64",

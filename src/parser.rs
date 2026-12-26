@@ -1,14 +1,15 @@
 //! Рекурсивный парсер S-выражений SandyLang -> AST.
 //!
 //! Грамматика верхнего уровня:
-//!   program := fn*
+//!   program := (fn | const)*
 //!   fn      := '(' 'inline'? 'fn' IDENT '(' param* ')' TYPE stmt* ')'
+//!   const   := '(' 'const' IDENT INT ')'
 //!   param   := '(' IDENT TYPE ')'
 //!   stmt    := '(' 'let' '(' IDENT TYPE ')' expr ')'
 //!            | '(' 'ret' expr? ')'
 //!            | '(' IDENT expr* ')'
 
-use crate::ast::{Expr, FnDef, Param, Program, Span, Stmt, Ty};
+use crate::ast::{ConstDef, Expr, FnDef, Param, Program, Span, Stmt, Ty};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Stage};
 use crate::lexer::{Tok, Token};
 use crate::suggestions::{KNOWN_TYPES, nearest};
@@ -188,27 +189,72 @@ impl<'a> Parser<'a> {
 
     pub fn parse_program(&mut self) -> Result<Program, Vec<ParseError>> {
         let mut fns = Vec::new();
+        let mut consts = Vec::new();
         let mut errs = Vec::new();
 
         while !matches!(self.peek().kind, Tok::Eof) {
             let base = self.paren;
-            match self.parse_fn() {
-                Ok(f) => fns.push(f),
-                Err(e) => {
-                    errs.push(e);
-                    if self.depth_exceeded {
-                        break;
-                    }
-                    self.recover_to_level(base);
+            let res = if self.at_const_form() {
+                self.parse_const().map(|c| consts.push(c))
+            } else {
+                self.parse_fn().map(|f| fns.push(f))
+            };
+            if let Err(e) = res {
+                errs.push(e);
+                if self.depth_exceeded {
+                    break;
                 }
+                self.recover_to_level(base);
             }
         }
 
         if errs.is_empty() {
-            Ok(Program { fns })
+            Ok(Program { fns, consts })
         } else {
             Err(errs)
         }
+    }
+
+    /// Верхнеуровневая форма `(const ...)`: смотрим на `(` и следующий
+    /// идентификатор, не потребляя токены.
+    fn at_const_form(&self) -> bool {
+        matches!(self.peek().kind, Tok::LParen)
+            && matches!(self.toks.get(self.pos + 1).map(|t| &t.kind), Some(Tok::Ident(s)) if s == "const")
+    }
+
+    /// `(` `const` IDENT INT `)` — значение только целочисленный литерал.
+    fn parse_const(&mut self) -> Result<ConstDef, ParseError> {
+        let span = self.expect_lparen("const_form", "определении константы")?;
+        let (head, hspan) = self.expect_ident("const_keyword", "`const`")?;
+        if head != "const" {
+            return self.err(
+                "const_keyword",
+                format!("ожидалось `const`, а встретилось `{head}`"),
+                &Tok::Ident(head.clone()),
+                hspan,
+            );
+        }
+        let (name, _) = self.expect_ident("const_name", "имя константы после `const`")?;
+        let t = self.peek().clone();
+        let value = match t.kind {
+            Tok::Int(v) => {
+                self.bump();
+                v
+            }
+            other => {
+                return self.err(
+                    "int_literal",
+                    format!(
+                        "значение константы `{name}` должно быть целочисленным литералом, а встретилось {}",
+                        other.describe()
+                    ),
+                    &other,
+                    t.span,
+                );
+            }
+        };
+        self.expect_rparen("rparen", "определении `const`")?;
+        Ok(ConstDef { name, value, span })
     }
 
     /// Аварийное восстановление после ошибки в форме верхнего уровня:
@@ -366,6 +412,12 @@ impl<'a> Parser<'a> {
             }
             "if" => self.parse_if(span),
             "while" => self.parse_while(span),
+            "const" => self.err(
+                "statement",
+                "`const` допустим только на верхнем уровне: ожидалось определение `(fn ...)`",
+                &Tok::Ident(head.clone()),
+                span,
+            ),
             _ => {
                 let mut args = Vec::new();
                 while !matches!(self.peek().kind, Tok::RParen) {

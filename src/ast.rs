@@ -104,6 +104,16 @@ impl fmt::Display for Ty {
 #[derive(Clone, Debug)]
 pub struct Program {
     pub fns: Vec<FnDef>,
+    /// Целочисленные константы верхнего уровня `(const <имя> <int-literal>)`
+    /// (E54-04); подставляются в выражения до sema проходом `consts::resolve`.
+    pub consts: Vec<ConstDef>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConstDef {
+    pub name: String,
+    pub value: i64,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]

@@ -81,6 +81,7 @@ pub fn strategy(note: &OptimizationNote) -> &'static str {
 fn analyze(src: &str, opts: Options) -> Result<Vec<OptimizationNote>, Vec<Diagnostic>> {
     let tokens = lexer::tokenize(src)?;
     let mut program = parser::parse(&tokens)?;
+    crate::consts::resolve(&mut program)?;
     sema::check(&program)?;
     crate::scope::resolve(&mut program);
     let mut module = ir::build(&program).map_err(|errors| {

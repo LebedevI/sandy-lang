@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 571 (integration: 513, unit: 58)
+- tests: 579 (integration: 518, unit: 61)
 - test_files: 67
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 47
-- src_loc: 31759
+- src_files: 48
+- src_loc: 32151
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -461,10 +461,11 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
    [`docs/audit-stage-46.md`](docs/audit-stage-46.md)); `A46-08` закрыт,
    `A46-10`/`A46-12` закрыты в объёме машинных контрактов и приёмки
    (формальных JSON Schema-файлов нет).
-3. Этап 54 (E54-04…E54-08) по [`docs/plans/stage-54.md`](docs/plans/stage-54.md) —
-   эргономика языка (`const`/`import`, stdlib, f32-литералы, документация
-   ловушек; E54-01…E54-03 закрыты; E54-02 сверен с IR-lowering, E54-03 —
-   области видимости и переименование `имя#<id>` в `src/scope.rs`).
+3. Этап 54 (E54-05…E54-08) по [`docs/plans/stage-54.md`](docs/plans/stage-54.md) —
+   эргономика языка (`import`, stdlib, f32-литералы, документация ловушек;
+   E54-01…E54-04 закрыты; E54-02 сверен с IR-lowering, E54-03 — области
+   видимости и переименование `имя#<id>` в `src/scope.rs`, E54-04 —
+   целочисленные `const` и подстановка до sema в `src/consts.rs`).
 4. `A36-07` — явная модель эффектов инструкций только при появлении
    подтверждённого класса ошибок, который точечные исправления не закрывают.
 5. Новые виды автовекторизации (целочисленные циклы, float→int) — только

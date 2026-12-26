@@ -2438,3 +2438,52 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   ./scripts/ci.sh` — `CI OK` (44/44 сборок, `check-elf` 44/0, детерминизм,
   `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`, MCP, AI-документация);
   GitHub Actions run 51929350734 (`45eafdd`) — success.
+
+## Этап 54, пункт E54-04 — целочисленные константы `const` — 26.12.2026
+
+* **Что сделано**: top-level `(const <имя> <int-литерал>)` (`Program.consts`,
+  `parser::parse_const`); значение — только целочисленный литерал `i64`
+  (включая отрицательные), иначе `E_PARSE_UNEXPECTED_TOKEN` с
+  `details.expected = "int_literal"`. Новый `src/consts.rs::resolve(&mut
+  Program)` до sema проверяет глобальные коллизии (`const`/`function`/
+  `parameter`/`variable` → `E_SEMA_DUPLICATE_NAME` с
+  `first_line/first_column/name/namespace`) и подставляет `Ident → Expr::Int`
+  в выражения (включая аргументы `alloc_aligned`, смещения `load.*`/`store.*`,
+  сдвиги, условия `if`/`while`), не трогая `let`/`set`-цель, имя функции в
+  `(call ...)`/`(thread.spawn ...)` и голову вызова. Проход подключён в
+  `sandyc::compile`, `slref`, `sldiff`, `explain`, `optreport`,
+  `verify::front_end`, `context::analyze`. `const` внутри тела функции —
+  `E_PARSE_UNEXPECTED_TOKEN`.
+* **Спецификация/документация**: `grammar.forms` — форма `const`, `const` в
+  `grammar.reserved`, `semantics.rules.const_literal_only`; `SPEC.md`
+  (грамматика §4, §4.1 п.10, §5 форма `(const ...)`, чек-лист §12),
+  `AGENTS.md`, `docs/ai/{language-overview,generation-guide}.md`,
+  `docs/plans/{stage-54,ROADMAP-AI,README}.md`, `STATUS.md`.
+* **Контекст**: в `src/context.rs` приоритет усечения изменён — при нехватке
+  бюджета сначала усекаются справочные разделы (`types`/`rules`/`grammar`/
+  `limits`/`target`), и только затем `source`; порядок отображения
+  `truncated_sections` прежний. Для `projects/mlp_engine/mlp_engine.sl` на
+  бюджете 4000 токенов: `source` цел (38/38 операций), `estimated_tokens`
+  3910, усечены только метаразделы.
+* **Тесты**: +5 в `tests/e2e_stage54.rs` (всего 23) и +3 unit в
+  `src/consts.rs`: `(const N 10)`, `NEG -7`, `SZ 8192` в `alloc_aligned`,
+  `OFF 256` в `store.i64`/`load.i64` (`(i64.add OFF (i64.mul i 8))`), условие
+  `while`/`if` — натив == `slref` в default и `--bounds-check` (stdout
+  `12\n-2\n5\n`, код 3); коллизии константы с константой/функцией/
+  параметром/локальной — ровно одна `E_SEMA_DUPLICATE_NAME` с
+  `first_line/first_column/name/namespace`; нелитерал (`(+ 1 2)`, `1.5`,
+  идентификатор, пропуск, лишний аргумент) и `const` в теле —
+  `E_PARSE_UNEXPECTED_TOKEN` с `expected/found_kind`; `--dump-spec` содержит
+  форму/правило/`reserved`; локальный `--context`, `--opt-report`, `--explain`
+  принимают программу с константами. Обновлены ожидания `e2e_stage48`
+  (форм 11, правил 19). Итого **579 тестов (518 интеграционных + 61 unit),
+  73 suites, 67 тест-файлов**; `src` — 48 файлов, 32 151 строка.
+* **Инварианты**: baseline `.asm` 29/29 побайтово совпал со сборкой `HEAD
+  0d19738` (сводный sha256
+  `d47f103b4ef038f580e4c2547c9845797e1de7479a53b139487bb5a1c4803e1f`);
+  `--dump-spec` — **38 630 Б**, sha256
+  `e37987f1170d866923088c650a8a2fac731cfaa533e62a3ee362b0b7714fa3b4`
+  (было 38 145 Б `2be7054e…`; добавлены форма `const` и правило
+  `const_literal_only`, `const` в `reserved`; `spec_version` 4, схема отчёта
+  3, `operations` 176, `types` 11 не менялись); `docs/ai/language-spec.json`
+  перегенерирован, константы `e2e_stage55/58` обновлены.

@@ -14,6 +14,7 @@
 pub mod ast;
 pub mod backend;
 pub mod codegen;
+pub mod consts;
 pub mod context;
 pub mod diagnostic;
 pub mod explain;

@@ -439,7 +439,10 @@ impl TruncState {
     }
 
     /// Один шаг усечения: от самого низкого приоритета (examples) к самому
-    /// высокому (target). Возвращает `false`, когда усекать больше нечего.
+    /// высокому (source). Локальный анализ файла (`source`) важнее
+    /// метаданных (правила/грамматика/типы): при нехватке бюджета сначала
+    /// усекаются справочные разделы, и только затем — `source`. Возвращает
+    /// `false`, когда усекать больше нечего.
     fn step(&mut self) -> bool {
         if self.ex_len > 0 {
             self.ex_len -= 1;
@@ -463,6 +466,26 @@ impl TruncState {
         }
         if !self.memory_empty {
             self.memory_empty = true;
+            return true;
+        }
+        if !self.types_empty {
+            self.types_empty = true;
+            return true;
+        }
+        if !self.rules_empty {
+            self.rules_empty = true;
+            return true;
+        }
+        if !self.grammar_empty {
+            self.grammar_empty = true;
+            return true;
+        }
+        if !self.limits_empty {
+            self.limits_empty = true;
+            return true;
+        }
+        if !self.target_empty {
+            self.target_empty = true;
             return true;
         }
         if self.src_rel_len > 0 {
@@ -491,26 +514,6 @@ impl TruncState {
         }
         if self.has_source && !self.src_null {
             self.src_null = true;
-            return true;
-        }
-        if !self.types_empty {
-            self.types_empty = true;
-            return true;
-        }
-        if !self.rules_empty {
-            self.rules_empty = true;
-            return true;
-        }
-        if !self.grammar_empty {
-            self.grammar_empty = true;
-            return true;
-        }
-        if !self.limits_empty {
-            self.limits_empty = true;
-            return true;
-        }
-        if !self.target_empty {
-            self.target_empty = true;
             return true;
         }
         false
@@ -672,10 +675,14 @@ fn analyze(src: &str) -> (bool, Vec<Diagnostic>, Option<SourceInfo>) {
         Ok(tokens) => tokens,
         Err(errors) => return (false, errors, None),
     };
-    let program = match parser::parse(&tokens) {
+    let mut program = match parser::parse(&tokens) {
         Ok(program) => program,
         Err(errors) => return (false, errors, None),
     };
+    if let Err(errors) = crate::consts::resolve(&mut program) {
+        let info = collect_source(&program);
+        return (false, errors, Some(info));
+    }
     let info = collect_source(&program);
     match check(&program) {
         Ok(()) => (true, Vec::new(), Some(info)),

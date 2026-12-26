@@ -743,3 +743,254 @@ fn shadowing_and_same_block_duplicate_report_once_without_cascade() {
         assert!(!tjson.contains("не объявлена"), "{name}: {tjson}");
     }
 }
+
+// ---------- E54-04: целочисленные константы `const` ----------
+
+const CONST_PROGRAM: &str = r#"
+(const N 10)
+(const NEG -7)
+(const SZ 8192)
+(const OFF 256)
+(const LIMIT 5)
+(fn _start () void
+  (let (buf ptr) (alloc_aligned SZ 64))
+  (let (i i64) 0)
+  (while (i64.lt i LIMIT)
+    (store.i64 buf (i64.add OFF (i64.mul i 8)) (i64.add i 1))
+    (set i (i64.add i 1)))
+  (let (v i64) (load.i64 buf (i64.add OFF 8)))
+  (print.i64 (i64.add N v))
+  (print.i64 (i64.add NEG i))
+  (if (i64.gt LIMIT 3)
+    (print.i64 LIMIT)
+    (else (print.i64 0)))
+  (sys.exit (i64.add (i64.add N NEG) (i64.lt i LIMIT))))
+"#;
+
+/// `(const ...)` подставляется до sema: `alloc_aligned SZ`, смещение
+/// `(i64.add OFF ...)`, условие `while`/`if`, отрицательная константа; натив
+/// совпадает с `slref` в default и `--bounds-check`.
+#[test]
+fn const_literals_compile_and_match_model_in_both_modes() {
+    let (dir, file) = compile("e54_04_const", CONST_PROGRAM, &[]);
+    let (code, stdout, stderr) = run(&dir.join("prog"), &[]);
+    assert!(stderr.is_empty(), "stderr: {stderr:?}");
+    assert_eq!(code, 3, "stdout: {stdout:?}");
+    assert_eq!(stdout, "12\n-2\n5\n");
+    let (mcode, mout) = run_model(&file);
+    assert_eq!((mcode, mout.as_str()), (code, stdout.as_str()), "slref");
+    let (dir_bc, file_bc) = compile("e54_04_const_bc", CONST_PROGRAM, &["--bounds-check"]);
+    let (code_bc, stdout_bc, stderr_bc) = run(&dir_bc.join("prog"), &[]);
+    assert!(stderr_bc.is_empty(), "stderr: {stderr_bc:?}");
+    assert_eq!((code_bc, stdout_bc.as_str()), (code, stdout.as_str()));
+    let (mcode_bc, mout_bc) = run_model(&file_bc);
+    assert_eq!((mcode_bc, mout_bc.as_str()), (code, stdout.as_str()));
+}
+
+/// Коллизии константы с функцией, другой константой, параметром и локальной
+/// переменной — ровно одна `E_SEMA_DUPLICATE_NAME` с
+/// `first_line/first_column/name`.
+#[test]
+fn const_name_collisions_report_duplicate_with_first_position() {
+    let cases = [
+        (
+            "const_const",
+            "(const N 1)\n(const N 2)\n(fn _start () void (sys.exit N))\n",
+            "1",
+            "1",
+            "function_or_const_check",
+        ),
+        (
+            "const_fn",
+            "(const N 1)\n(fn N () void (ret))\n(fn _start () void (sys.exit 0))\n",
+            "1",
+            "1",
+            "function",
+        ),
+        (
+            "fn_const",
+            "(fn N () void (ret))\n(const N 1)\n(fn _start () void (sys.exit 0))\n",
+            "1",
+            "1",
+            "const",
+        ),
+        (
+            "const_param",
+            "(const N 1)\n(fn f ((N i64)) void (ret))\n(fn _start () void (sys.exit 0))\n",
+            "1",
+            "1",
+            "parameter",
+        ),
+        (
+            "const_local",
+            "(const N 1)\n(fn _start () void (let (N i64) 0) (sys.exit N))\n",
+            "1",
+            "1",
+            "variable",
+        ),
+    ];
+    for (name, src, first_line, first_col, namespace) in cases {
+        let dir = workdir(&format!("e54_04_dup_{name}"));
+        let file = dir.join("prog.sl");
+        std::fs::write(&file, src).unwrap();
+        let (code, json) = check_llm(&file);
+        assert_eq!(code, 1, "{name}: {json}");
+        assert_eq!(json.matches("\"code\":").count(), 1, "{name}: {json}");
+        assert!(
+            json.contains("\"code\":\"E_SEMA_DUPLICATE_NAME\""),
+            "{name}: {json}"
+        );
+        assert_eq!(json_string_field(&json, "name"), "N", "{name}: {json}");
+        assert_eq!(
+            json_string_field(&json, "first_line"),
+            first_line,
+            "{name}: {json}"
+        );
+        assert_eq!(
+            json_string_field(&json, "first_column"),
+            first_col,
+            "{name}: {json}"
+        );
+        if namespace != "function_or_const_check" {
+            assert_eq!(
+                json_string_field(&json, "namespace"),
+                namespace,
+                "{name}: {json}"
+            );
+        }
+    }
+}
+
+/// Значение `const` — только целочисленный литерал; `const` внутри тела
+/// функции запрещён. Везде `E_PARSE_UNEXPECTED_TOKEN`, у нелитерала
+/// `expected = int_literal`.
+#[test]
+fn const_non_literal_and_nested_are_parse_errors() {
+    let cases = [
+        (
+            "expr",
+            "(const N (+ 1 2))\n(fn _start () void (sys.exit N))\n",
+            "int_literal",
+            "lparen",
+        ),
+        (
+            "float",
+            "(const N 1.5)\n(fn _start () void (sys.exit 0))\n",
+            "int_literal",
+            "float",
+        ),
+        (
+            "ident",
+            "(const X 1)\n(const N X)\n(fn _start () void (sys.exit N))\n",
+            "int_literal",
+            "ident",
+        ),
+        (
+            "missing",
+            "(const N)\n(fn _start () void (sys.exit 0))\n",
+            "int_literal",
+            "rparen",
+        ),
+        (
+            "extra",
+            "(const N 1 2)\n(fn _start () void (sys.exit N))\n",
+            "rparen",
+            "int",
+        ),
+        (
+            "nested",
+            "(fn _start () void\n  (const N 1)\n  (sys.exit N))\n",
+            "statement",
+            "ident",
+        ),
+    ];
+    for (name, src, expected, found_kind) in cases {
+        let dir = workdir(&format!("e54_04_bad_{name}"));
+        let file = dir.join("prog.sl");
+        std::fs::write(&file, src).unwrap();
+        let (code, json) = check_llm(&file);
+        assert_eq!(code, 1, "{name}: {json}");
+        assert_eq!(json.matches("\"code\":").count(), 1, "{name}: {json}");
+        assert!(
+            json.contains("\"code\":\"E_PARSE_UNEXPECTED_TOKEN\""),
+            "{name}: {json}"
+        );
+        assert_eq!(
+            json_string_field(&json, "expected"),
+            expected,
+            "{name}: {json}"
+        );
+        assert_eq!(
+            json_string_field(&json, "found_kind"),
+            found_kind,
+            "{name}: {json}"
+        );
+        if name == "nested" {
+            assert!(
+                json.contains("ожидалось определение `(fn ...)`"),
+                "{name}: {json}"
+            );
+        }
+    }
+}
+
+/// `--dump-spec` содержит форму `const`, правило `const_literal_only` и
+/// `const` в зарезервированных словах; номер версии схемы не изменился.
+#[test]
+fn dump_spec_lists_const_form_and_rule() {
+    let out = Command::new(BIN).arg("--dump-spec").output().unwrap();
+    assert!(out.status.success());
+    let json = String::from_utf8_lossy(&out.stdout);
+    assert!(json.contains("\"spec_version\":4"), "{json}");
+    assert!(json.contains("\"name\":\"const\""), "нет формы const");
+    assert!(
+        json.contains("(const <имя> <int-литерал>)"),
+        "нет синтаксиса const"
+    );
+    assert!(
+        json.contains("\"id\":\"const_literal_only\""),
+        "нет правила"
+    );
+    assert!(
+        json.contains("\"diagnostics\":[\"E_PARSE_UNEXPECTED_TOKEN\",\"E_SEMA_DUPLICATE_NAME\"]"),
+        "нет диагностик правила const_literal_only"
+    );
+    assert!(
+        json.contains("\"reserved\":[\"fn\",\"inline\",\"const\","),
+        "const отсутствует в reserved"
+    );
+}
+
+/// Программа с `const` проходит все front-end команды: локальный `--context`
+/// (status ok), `--opt-report` и `--explain` (константы подставлены до sema).
+#[test]
+fn const_program_is_accepted_by_ai_frontends() {
+    let dir = workdir("e54_04_frontends");
+    let file = dir.join("prog.sl");
+    std::fs::write(&file, CONST_PROGRAM).unwrap();
+    let ctx = Command::new(BIN)
+        .args(["--llm", "--context", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        ctx.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&ctx.stdout)
+    );
+    let ctx_json = String::from_utf8_lossy(&ctx.stdout);
+    assert!(ctx_json.contains("\"status\":\"ok\""), "{ctx_json}");
+    assert!(ctx_json.contains("\"name\":\"_start\""), "{ctx_json}");
+    assert!(ctx_json.contains("\"used_operations\""), "{ctx_json}");
+    for args in [vec!["--llm", "--opt-report"], vec!["--llm", "--explain"]] {
+        let out = Command::new(BIN).arg(&file).args(&args).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let json = String::from_utf8_lossy(&out.stdout);
+        assert!(json.contains("\"status\":\"ok\""), "{args:?}: {json}");
+    }
+}
