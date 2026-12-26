@@ -2585,3 +2585,8 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   `--dump-spec` 38 939 Б sha
   `826b33898d16fed70f63e64d864a84ebdbf433343bbce2a385dff0cb98a2e431`;
   `operations` 176, `types` 11, `spec_version` 4 не менялись.
+* **Проверки**: `cargo fmt --check`, `cargo build --release`, `env -u DISPLAY
+  cargo test` — 586 passed / 0 failed / 73 suites; `env -u DISPLAY
+  ./scripts/ci.sh` — `CI OK` (44/44 сборок, `check-elf` 44/0, детерминизм,
+  `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`, MCP, AI-документация);
+  GitHub Actions run 51938036952 (`b99e4ab`) — success.
