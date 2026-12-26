@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 524 (integration: 474, unit: 50)
+- tests: 529 (integration: 474, unit: 55)
 - test_files: 64
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 45
-- src_loc: 30826
+- src_files: 46
+- src_loc: 31376
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -212,6 +212,18 @@
   сумме `Stats`; `analyze`/`run`/`optimize`/`optimize_opts` сохраняют
   сигнатуры; 5 unit-тестов (`opt` 2, `inline` 1, `loops` 2); 524 теста, 70
   suites; `.asm` 29/29 и `--dump-spec` побайтово совпали.
+* Объяснение оптимизаций, библиотечная часть (E51-02, 26.12.2026):
+  `src/explain.rs` (548 строк, `pub mod explain` в `lib.rs`) — схема 1
+  `kind:"explain"`: `catalog()` (8 видов оптимизаций, 12 причин, 6 кодов
+  ограничений, `target`) и `build(path, Options)` (`scope:"file"`:
+  `candidates[]` с `affected`/`target_forms`/`alias`/`constraints`/
+  `estimated_speedup:null`, `passes[]` — 7 проходов со `sites`, `summary` с
+  `passes_applied`, `diagnostics` схемы 3; ошибки — `status:"error"`, пустые
+  `candidates`/`passes`, `ok:false`); `constraints_for` — исчерпывающий
+  маппинг 12 причин; конвейер `lexer → parser → sema → ir::build → verify →
+  inline::run_logged → verify → loops::run_explained → verify →
+  opt::optimize_logged → verify`; 5 unit-тестов; CLI-флаг `--explain` —
+  E51-03; 529 тестов, 70 suites.
 * IR-путь по умолчанию (E58-07, 25.12.2026): удалены `src/inline.rs`,
   `src/vectorize.rs`, `src/backend/x86_64/peephole.rs` и AST-кодоген в
   `codegen.rs`; флаг `--ir` убран из CLI (неизвестная опция, код 2);

@@ -4,7 +4,8 @@
 //! (`ir`: AST→IR, верификатор, IR-инлайн, IR-векторизация, IR-проходы),
 //! backend (`backend::x86_64` — понижение IR в NASM), диагностика
 //! (`diagnostic`), машинный манифест (`spec`), контекстная помощь (`context`,
-//! этап 48) и эталонная модель семантики (`interp`, этап 39).
+//! этап 48), объяснение оптимизаций (`explain`, этап 51) и эталонная модель
+//! семантики (`interp`, этап 39).
 //!
 //! `sandyc` (`src/main.rs`) — тонкий CLI поверх этой библиотеки. Эталонная
 //! модель не обращается к кодогенератору и IR-проходам и используется
@@ -15,6 +16,7 @@ pub mod backend;
 pub mod codegen;
 pub mod context;
 pub mod diagnostic;
+pub mod explain;
 pub mod interp;
 pub mod ir;
 pub mod lexer;

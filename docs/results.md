@@ -2014,3 +2014,47 @@ GitHub Actions: run 51899789768 — success (`250e182`); локально `CI OK
 * **Документы**: `README.md` (счётчики, таблица модулей `src/ir/`, абзац
   E51-01), `STATUS.md`, `docs/ci.md`, `docs/plans/stage-51.md` (E51-01
   закрыт), `docs/plans/README.md`, `docs/plans/ROADMAP-AI.md`.
+
+## Этап 51, подэтап E51-02 — модуль `src/explain.rs` — 26.12.2026
+
+GitHub Actions: run дополняется после push; локально `CI OK`.
+
+* **Код**: `src/explain.rs` (548 строк) + `pub mod explain;` в `src/lib.rs`:
+  `EXPLAIN_SCHEMA_VERSION` 1, `KIND = "explain"`, `OPTIMIZATION =
+  "auto_vectorization"`, `CONSTRAINTS` (6 кодов: `avx_256_vectors`,
+  `wide_int_vectors_unsupported`, `float_to_int_vector_unsupported`,
+  `vec_reduce_required`, `masked_memory_unavailable`, `aliasing_unproven`),
+  `OPTIMIZATIONS` (8: `auto_vectorization` + `inline` + 6 `ir_opt` из
+  констант `ir::inline::PASS_INLINE`/`ir::opt::PASS_*`), `STRATEGIES` (4),
+  `constraints_for` (исчерпывающий `match` по `OptimizationReason`),
+  `Options { auto_inline, vectorize, vec_reduce }` (`Default == all_enabled`),
+  `ExplainReport { json, ok }`, `catalog()`, `build(path, Options)`;
+  приватный конвейер `analyze` (`lexer → parser → sema → ir::build → verify →
+  inline::run_logged → verify → loops::run_explained → verify →
+  opt::optimize_logged → verify`, ошибки IR — `Codegen` с `details.reason`
+  `ir_build_failed`/`ir_verify_failed`) и `render_report`.
+* **Контракт JSON** (`schema_version` 1): `catalog` — `schema_version, kind,
+  status, scope, target, optimizations, constraints, diagnostics`;
+  `file` — `schema_version, kind, status, scope, file, target, options,
+  summary {candidates, applied, rejected, passes_applied}, candidates,
+  passes, diagnostics`. Кандидат: `function, optimization, status, reason,
+  category, strategy, span, loop_span, affected [{operation, span}],
+  target_forms, alias, constraints, estimated_speedup: null`. `passes[]` — 7
+  проходов в порядке каталога: `{id, stage, applied, sites}`, `applied ==
+  sites.len()`; сайт — `{function, span}`, у `inline` ещё `callee` и
+  `kind: explicit|auto`. Ошибки: `status: "error"`, `candidates: []`,
+  `passes: []`, `diagnostics` схемы 3, `ok: false`.
+* **Тесты**: 5 unit-тестов `src/explain.rs` (каталог — порядок/состав/
+  детерминизм; закрытость словаря ограничений и все 12 причин; `Default ==
+  all_enabled`; анализ исходника через `render_report` — applied-кандидат,
+  `target_forms`, inline/IR-сайты; форма отчёта ошибки с пустыми массивами).
+  Всего **529 тестов, 70 suites** (474 интеграционных + 55 unit), `src` — 46
+  файлов, 31 376 строк; `status.py --write`.
+* **Инварианты**: `.asm` 29/29 побайтово совпали с HEAD `d7ee9bf`; `--dump-spec`
+  без изменений (38 126 Б, sha256 `c4f54d7f…`); поведение компилятора и CLI
+  не менялись (флаг `--explain` — E51-03).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`, `cargo test
+  --no-fail-fast` — 0 failed; `env -u DISPLAY ./scripts/ci.sh` — `CI OK`.
+* **Документы**: `README.md` (счётчики, таблица модулей `src/explain.rs`,
+  абзац E51-02), `STATUS.md`, `docs/ci.md`, `docs/plans/stage-51.md` (E51-02
+  закрыт), `docs/plans/README.md`, `docs/plans/ROADMAP-AI.md`.

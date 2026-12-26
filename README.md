@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **524 тестами**: 474 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 50 — unit-теста.
+закреплена **529 тестами**: 474 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 55 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -80,11 +80,12 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/limits.rs` | 303 | лимиты недоверенного ввода (этап 50): `read_source_limited` (жёсткий предел 2 МиБ, `E_IO` с `reason`), приватный `TempDir` (0700, RAII), `safe_stem`, `write_new` (без перезаписи/симлинков) |
 | `src/verify.rs` | 1 731 | верификация и общий движок (этап 50): `run_elf_limited` (rlimit/таймаут/лимит вывода), `run_model_limited`, `compare_observables`, `collect_coverage`, отчёт схемы 1 `--llm --verify` с политикой `--allow-exec` и repro |
 | `src/optreport.rs` | 249 | отчёт об оптимизациях (этап 57): `--llm --opt-report` схема 1 `kind: "optimization_report"` — `build`/`Options`, `strategy` (`avx_256`/`masked`/`reduction`/`scalar`), `estimated_speedup: null`; заметки — из `ir::loops::analyze` (E58-05/E58-07, `span`/причины прежние) |
+| `src/explain.rs` | 548 | объяснение оптимизаций (этап 51, E51-02): `--llm --explain [<файл.sl>]` схема 1 `kind: "explain"` — `catalog()` (8 видов, 12 причин, 6 ограничений, `target`) и `build()`/`Options` (кандидаты с `affected`/`target_forms`/`alias`/`constraints`, `passes[]` со `sites` инлайна/IR, `constraints_for` — исчерпывающий маппинг 12 причин) |
 | `src/bin/slref.rs` | 171 | CLI эталонного интерпретатора `slref` (L1–L5, `-- арг…`) |
 | `src/slgen.rs` | 1 481 | генератор типизированных случайных программ (L1–L6; L4 включает переносимые `vec.*`) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–50, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**474** интеграционных + 50 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–50, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**474** интеграционных + 55 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -656,6 +657,21 @@ span }` с 6 стабильными id (`commutative_canonicalization`, `mul_add
 интеграционных + 50 unit), 70 suites, `src` — 45 файлов, 30 826 строк,
 `.asm` 29/29 побайтово совпали с HEAD `d7ee9bf`.
 
+Этап 51, E51-02 (закрыт 26.12.2026): модуль `src/explain.rs` (`pub mod
+explain` в `lib.rs`) — библиотечная часть `--llm --explain [<файл.sl>]`,
+схема 1 `kind:"explain"`, два `scope`: `catalog()` (JSON каталога без файла:
+8 видов оптимизаций с `strategies`/`reasons` у `auto_vectorization`, словарь
+6 ограничений, `target`) и `build(path, Options)` (конвейер `lexer → parser →
+sema → ir::build → verify → inline::run_logged → verify → loops::run_explained
+→ verify → opt::optimize_logged → verify`; кандидаты в порядке заметок,
+`affected`/`target_forms`/`alias`/`constraints`/`estimated_speedup: null`,
+`passes[]` — 7 проходов со `sites`, `summary` с `passes_applied`,
+`diagnostics` схемы 3; ошибки — `status:"error"`, пустые `candidates`/
+`passes`, код 1); `CONSTRAINTS` (6), `OPTIMIZATIONS` (8), `constraints_for` —
+исчерпывающий `match` по 12 причинам; 5 unit-тестов; поведение, `.asm` 29/29
+и `--dump-spec` (38 126 Б, `c4f54d7f…`) не изменились; всего 529 тестов (474
+интеграционных + 55 unit), 70 suites, `src` — 46 файлов, 31 376 строк.
+
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
 "optimization_report"` (`src/optreport.rs`): `target` из профиля, `options`
@@ -733,7 +749,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 524 теста: 474 интеграционных (ELF, differential, модель L1–L5, стенд) + 50 unit
+cargo test    # 529 теста: 474 интеграционных (ELF, differential, модель L1–L5, стенд) + 55 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -934,7 +950,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 524 тестами, включая 474 проверок
+зависимостей, с детерминированной сборкой, обязательным CI и 529 тестами, включая 474 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

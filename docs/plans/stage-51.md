@@ -1,6 +1,6 @@
 # Этап 51. Объяснимость оптимизаций
 
-Статус: **в работе (E51-01 закрыт 26.12.2026; E51-02…E51-05 запланированы)**.
+Статус: **в работе (E51-01 и E51-02 закрыты 26.12.2026; E51-03…E51-05 запланированы)**.
 Основание: [`docs/plans/ROADMAP-AI.md`](ROADMAP-AI.md) (этап 51),
 [`docs/audit-stage-46.md`](../audit-stage-46.md) (пробел `A46-06`),
 [`ARCH.md`](../../ARCH.md) §9; предшественники — этап 57 (`--llm --opt-report`,
@@ -186,7 +186,7 @@ unit-теста); `run`/`analyze`/`optimize`/`optimize_opts` делегирую�
 `cargo test` — 524 теста (474 интеграционных + 50 unit), 70 suites;
 `scripts/ci.sh` — `CI OK`; GitHub Actions run 51899789768 — success (`250e182`).
 
-### E51-02. Модуль `src/explain.rs` и команда `--llm --explain [<файл.sl>]`
+### E51-02. Модуль `src/explain.rs` и команда `--llm --explain [<файл.sl>]` — [x] закрыт 26.12.2026
 
 * Константы `EXPLAIN_SCHEMA_VERSION: u32 = 1`, `KIND = "explain"`.
 * `Options { auto_inline: bool, vectorize: bool, vec_reduce: bool }`
@@ -262,6 +262,24 @@ unit-теста); `run`/`analyze`/`optimize`/`optimize_opts` делегирую�
   `masked_memory_unavailable` (маскированных load/store нет),
   `aliasing_unproven` (независимость доступа не доказана).
 * `src/lib.rs`: `pub mod explain;`.
+
+**Результат E51-02 (26.12.2026):** `src/explain.rs` (548 строк) + `pub mod
+explain` в `src/lib.rs`: `EXPLAIN_SCHEMA_VERSION` 1, `KIND = "explain"`,
+`constraints_for` (исчерпывающий `match` по 12 причинам), `Options`
+(`all_enabled`/`Default`), `ExplainReport { json, ok }`, `catalog()` и
+`build(path, Options)`; JSON каталога и файла в полном соответствии с
+контрактом E51-02 (порядок полей, 8 оптимизаций, 12 причин, 6 ограничений,
+`candidates[]` с `affected`/`target_forms`/`alias`/`constraints`/
+`estimated_speedup: null`, `passes[]` — 7 проходов со `sites` и `callee`/
+`kind` у `inline`, `summary.passes_applied`); ошибки чтения/лекс/парс/sema/IR
+дают `status:"error"`, пустые `candidates`/`passes`, диагностики схемы 3 и
+`ok:false`. 5 unit-тестов (каталог/порядок/детерминизм, закрытость словаря
+ограничений и полнота 12 причин, `Default == all_enabled`, анализ исходника
+через `render_report`, форма отчёта ошибки). CLI-флаг, `capabilities` и
+тесты `e2e_stage51` — в E51-03/E51-04. `.asm` 29/29 и `--dump-spec`
+(38 126 Б, `c4f54d7f…`) не изменились; `cargo test` — 529 тестов (474
+интеграционных + 55 unit), 70 suites; `scripts/ci.sh` — `CI OK`; GitHub
+Actions run дополняется в `docs/results.md` после push.
 
 ### E51-03. CLI, `--dump-spec`/`capabilities` и справка
 
