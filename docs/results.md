@@ -2433,3 +2433,8 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   обновлены; контекст по умолчанию (бюджет 4000 токенов) для
   `projects/mlp_engine/mlp_engine.sl` остаётся без усечения `source`
   (38/38 операций, `estimated_tokens` 3986).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`, `env -u DISPLAY
+  cargo test` — 571 passed / 0 failed / 73 suites; `env -u DISPLAY
+  ./scripts/ci.sh` — `CI OK` (44/44 сборок, `check-elf` 44/0, детерминизм,
+  `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`, MCP, AI-документация);
+  GitHub Actions run 51929350734 (`45eafdd`) — success.
