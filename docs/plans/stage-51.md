@@ -430,7 +430,7 @@ alias/constraints/target_forms»), новый §10.6 (оба `scope`, поряд
 `STATUS.md`, `docs/ci.md`, `docs/plans/README.md`, `ROADMAP-AI.md`,
 `docs/results.md`. `cargo test` — **538 тестов, 71 suites** (483
 интеграционных + 55 unit), `test_files` 65; `scripts/ci.sh` — `CI OK`;
-GitHub Actions run дополняется после push.
+GitHub Actions run 51904307498 — success (`5f94f5d`).
 
 ### E51-05. Документация и закрытие
 

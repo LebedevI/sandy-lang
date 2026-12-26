@@ -2114,7 +2114,7 @@ GitHub Actions: run 51902864215 — success (`26ede89`); локально `CI OK
 
 ## Этап 51, подэтап E51-04 — тесты `tests/e2e_stage51.rs` и смоук CI — 26.12.2026
 
-GitHub Actions: run дополняется после push; локально `CI OK`.
+GitHub Actions: run 51904307498 — success (`5f94f5d`); локально `CI OK`.
 
 * **Код**: `tests/e2e_stage51.rs` — 9 тестов:
   `explain_catalog_schema_and_determinism` (каталог: ключи/порядок, 8 видов,
