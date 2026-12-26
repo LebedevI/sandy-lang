@@ -624,10 +624,11 @@ ELF не изменились; дорожная карта AI-native 46–53 в�
       ловушка `(if c a b)` (`(else b)`, пустая ветка `(if c (else ...))` и
       alloc_aligned в потоках); docs/ai/generation-guide ссылается на них;
       +1 e2e (591 тест), кодоген/--dump-spec не менялись.
-- [ ] Тесты `e2e_stage54` (≥10), обновление счётчиков README/STATUS
-      (`status.py --write`), `docs/results.md` (новый размер/sha `--dump-spec`),
-      `scripts/ci.sh` — `CI OK`, baseline `.asm` не изменился, push + зелёный
-      GitHub Actions.
+- [x] Тесты `e2e_stage54` (35 тестов, покрывают E54-01…E54-08), обновление
+      счётчиков README/STATUS (`status.py --write`), `docs/results.md` (итог
+      этапа, `--dump-spec` 39 043 Б sha `65a9e3aa…`), `scripts/ci.sh` —
+      `CI OK` (591 тест), baseline `.asm` 29/29 прежний (`d47f103b…`), push +
+      зелёный GitHub Actions.
 
 Критерий приёмки: все восемь барьеров, зафиксированных живыми пробами
 `/tmp/s51/*.sl`, устранены или явно закрыты границей этапа; обычная сборка,
