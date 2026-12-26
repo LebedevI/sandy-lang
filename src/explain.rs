@@ -191,8 +191,9 @@ fn verify_ir(module: &ir::Module) -> Result<(), Vec<Diagnostic>> {
 /// verify) → opt::optimize_logged → verify`.
 fn analyze(src: &str, opts: Options) -> Result<Analysis, Vec<Diagnostic>> {
     let tokens = lexer::tokenize(src)?;
-    let program = parser::parse(&tokens)?;
+    let mut program = parser::parse(&tokens)?;
     sema::check(&program)?;
+    crate::scope::resolve(&mut program);
     let mut module = ir::build(&program).map_err(|errors| {
         vec![
             Diagnostic::new(

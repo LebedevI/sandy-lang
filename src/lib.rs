@@ -26,6 +26,7 @@ pub mod optnote;
 pub mod optreport;
 pub mod parser;
 pub mod platform;
+pub mod scope;
 pub mod sema;
 pub mod simd;
 pub mod slgen;

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use sandyc::diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
 use sandyc::optnote::OptimizationNote;
 use sandyc::{
-    backend, context, explain, ir, lexer, limits, optreport, parser, platform, sema, spec, target,
-    verify,
+    backend, context, explain, ir, lexer, limits, optreport, parser, platform, scope, sema, spec,
+    target, verify,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1118,7 +1118,7 @@ fn compile(opts: Options) -> CompileReport {
     if verbose {
         println!("[2/7] разбор в AST ({} токенов)", tokens.len());
     }
-    let prog = match parser::parse(&tokens) {
+    let mut prog = match parser::parse(&tokens) {
         Ok(prog) => prog,
         Err(errors) => {
             let count = errors.len();
@@ -1140,6 +1140,9 @@ fn compile(opts: Options) -> CompileReport {
         report.summary = Some(format!("{count} семантических ошибок(и)"));
         return report;
     }
+    // E54-03: одинаковые имена в непересекающихся ветках `if` допустимы;
+    // проход переименовывает повторные привязки в уникальные `имя#<id>`.
+    scope::resolve(&mut prog);
     if opts.check {
         return report;
     }

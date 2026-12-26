@@ -2386,3 +2386,50 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   ./scripts/ci.sh` — `CI OK` (44/44 сборок, `check-elf` 44/0, детерминизм,
   `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`, MCP, AI-документация);
   GitHub Actions run 51925280051 (`2f62b4f`) — success.
+
+## Этап 54, пункт E54-03 — области видимости и устранение каскада — 26.12.2026
+
+* **Что сделано**: sema ведёт стек видимых областей `Vec<BTreeMap<String,
+  (Ty, Span)>>` (`src/sema.rs`): одинаковое имя локальной переменной
+  допустимо в непересекающихся областях — ветках одного `if`
+  (`then`/`else`) и соседних блоках; затенение видимой переменной во
+  вложенном блоке, повтор в том же блоке и совпадение с параметром —
+  `E_SEMA_DUPLICATE_NAME` с `details.first_line/first_column/name`
+  (сообщение «переменная `x` уже объявлена в этой области видимости»).
+  Первая привязка при дубликате остаётся в таблице, поэтому использования
+  после ошибки типизируются по ней — каскада `E_SEMA_UNKNOWN_NAME` нет.
+  Новый проход `src/scope.rs` (после успешной sema) переименовывает повторные
+  привязки в непересекающихся областях в `имя#<id>` (символ `#` нелексируем;
+  детерминированно: первое объявление сохраняет имя, следующие получают
+  `#1`, `#2`, … в порядке исходника) и правит ссылки в пределах области;
+  подключён в `sandyc` (перед IR), `slref`, `sldiff`, `explain`, `optreport`,
+  `verify::front_end`. IR-lowering и IR-проходы не менялись; программы без
+  повторных имён AST не меняют.
+* **Документация/спецификация**: `SPEC.md` §4.1 (правило видимой области),
+  `semantics.rules.no_shadowing` в `src/spec.rs`, рекомендации
+  `src/diagnostic.rs`/`src/suggestions.rs`, `AGENTS.md`, `docs/ai/*`
+  (`language-overview.md`, `generation-guide.md`, `README.md`,
+  `diagnostics.md`), `docs/plans/stage-54.md` (пункт 3 закрыт),
+  `docs/plans/ROADMAP-AI.md`, `docs/plans/README.md`, `STATUS.md`.
+* **Тесты**: +4 в `tests/e2e_stage54.rs` (всего 18) и +3 unit в
+  `src/scope.rs`: `dup.sl` (ветки `then`/`else` с одинаковым `x`) — натив ==
+  `slref` (5 без аргумента, 7 с аргументом) в default и `--bounds-check`;
+  повтор имён в соседних блоках (`if`, `while`, вложенный `if`) — натив ==
+  `slref` (27/16); `dup3.sl` — ровно одна `E_SEMA_UNKNOWN_NAME` (`name=x`,
+  `did_you_mean=c`, без `DUPLICATE_NAME`); вложенное затенение, дубликат в
+  блоке и параметр — ровно одна `E_SEMA_DUPLICATE_NAME` с
+  `first_line/first_column/name`, без каскада (`--llm --check` JSON и
+  `--llm -S`). Итого **571 тест (513 интеграционных + 58 unit), 73 suites,
+  67 тест-файлов**; `src` — 47 файлов, 31 759 строк.
+* **Инварианты**: baseline `.asm` 29/29 побайтово совпал со сборкой `HEAD
+  c372fe2` (сводный sha256
+  `d47f103b4ef038f580e4c2547c9845797e1de7479a53b139487bb5a1c4803e1f`);
+  `--dump-spec` — **38 145 Б**, sha256
+  `2be7054eb9e1b756dafbf7c6cc1843b0c6ece3a36594ad1097eff50c6bc079a3`
+  (было 38 153 Б `059bf1a6…`; изменился только текст
+  `semantics.rules.no_shadowing`, `spec_version` 4, схема отчёта 3,
+  `operations` 176 и `types` 11 не менялись); `docs/ai/language-spec.json`
+  перегенерирован (`ai-docs.py --write`), константы `e2e_stage55/58`
+  обновлены; контекст по умолчанию (бюджет 4000 токенов) для
+  `projects/mlp_engine/mlp_engine.sl` остаётся без усечения `source`
+  (38/38 операций, `estimated_tokens` 3986).

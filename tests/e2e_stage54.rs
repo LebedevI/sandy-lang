@@ -524,3 +524,222 @@ fn too_deep_single_expression_reports_function_and_live() {
     let (code, _, stderr) = run(&ok_dir.join("prog"), &[]);
     assert_eq!(code, 16, "stderr: {stderr:?}");
 }
+
+// ---------- E54-03: области видимости и дубликаты имён ----------
+
+const DUP_BRANCHES: &str = r#"
+(fn _start () void
+  (if (i64.gt (sys.argc) 1)
+    (let (x i64) 7)
+    (sys.exit x)
+    (else
+      (let (x i64) 5)
+      (sys.exit x))))
+"#;
+
+/// Одинаковое имя в непесекающихся ветках `if`: привязки независимы, обе
+/// ветки исполняются и совпадают с эталонной моделью (5 без аргумента,
+/// 7 с аргументом).
+#[test]
+fn duplicate_names_in_disjoint_if_branches_run_both_paths() {
+    for extra in [Vec::<&str>::new(), vec!["--bounds-check"]] {
+        let (dir, file) = compile("e54_03_dup", DUP_BRANCHES, &extra);
+        let exe = dir.join("prog");
+        let plain = run(&exe, &[]);
+        assert_eq!(plain.0, 5, "{extra:?}: {plain:?}");
+        let with_arg = run(&exe, &["a"]);
+        assert_eq!(with_arg.0, 7, "{extra:?}: {with_arg:?}");
+        for (args, expect) in [(&[][..], 5), (&["--", "a"][..], 7)] {
+            let out = Command::new(SLREF)
+                .arg(&file)
+                .args(args)
+                .output()
+                .expect("slref не запустился");
+            assert_eq!(out.status.code(), Some(expect), "slref {args:?}");
+        }
+    }
+    // --check: валидная программа с повторным именем в ветках — ok, без
+    // диагностик.
+    let dir = workdir("e54_03_dup_check");
+    let file = dir.join("prog.sl");
+    std::fs::write(&file, DUP_BRANCHES).unwrap();
+    let check = Command::new(BIN)
+        .arg(&file)
+        .arg("--llm")
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert!(check.status.success());
+    let json = String::from_utf8_lossy(&check.stdout);
+    assert!(json.contains("\"status\":\"ok\""), "{json}");
+    assert!(!json.contains("\"code\":"), "{json}");
+}
+
+/// Повтор имени в соседних блоках (второй `if`, `while`) и внутри вложенных
+/// веток: натив == эталонная модель.
+#[test]
+fn reused_names_in_sibling_blocks_match_model() {
+    let src = r#"
+(fn work ((c i64)) i64
+  (let (r i64) 0)
+  (if c
+    (let (t i64) 10)
+    (set r (i64.add r t))
+    (else
+      (let (t i64) 20)
+      (set r (i64.add r t))))
+  (let (k i64) 0)
+  (while (i64.lt k 2)
+    (let (t i64) (i64.add k 1))
+    (set r (i64.add r t))
+    (if (i64.eq k 0)
+      (let (u i64) 100)
+      (else
+        (let (u i64) 100)))
+    (set k (i64.add k 1)))
+  (if (i64.eq c 1)
+    (let (t i64) 3)
+    (set r (i64.add r t))
+    (else
+      (let (t i64) 4)
+      (set r (i64.add r t))))
+  (ret r))
+(fn _start () void
+  (let (c i64) (i64.sub (sys.argc) 1))
+  (sys.exit (call work c)))
+"#;
+    let (dir, file) = compile("e54_03_sibling", src, &[]);
+    let exe = dir.join("prog");
+    for (args, expect, model_args) in [(&[][..], 27, vec!["--"]), (&["a"][..], 16, vec!["--", "a"])]
+    {
+        let got = run(&exe, args);
+        assert_eq!(got.0, expect, "{args:?}: {got:?}");
+        let model = Command::new(SLREF)
+            .arg(&file)
+            .args(&model_args)
+            .output()
+            .unwrap();
+        assert_eq!(model.status.code(), Some(expect), "slref {model_args:?}");
+    }
+}
+
+fn check_llm(file: &Path) -> (i32, String) {
+    let out = Command::new(BIN)
+        .arg(file)
+        .arg("--llm")
+        .arg("--check")
+        .output()
+        .expect("компилятор не запустился");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+    )
+}
+
+/// `dup3.sl` из stage-54: после `if` имя из веток не видно — ровно одна
+/// диагностика `E_SEMA_UNKNOWN_NAME`, без каскада `DUPLICATE_NAME`.
+#[test]
+fn use_after_if_branches_with_same_name_gives_one_unknown_name() {
+    let src = r#"
+(fn _start () void
+  (let (c i64) 1)
+  (if c
+    (let (x i64) 5)
+    (else (let (x i64) 7)))
+  (sys.exit x))
+"#;
+    let dir = workdir("e54_03_dup3");
+    let file = dir.join("prog.sl");
+    std::fs::write(&file, src).unwrap();
+    let (code, json) = check_llm(&file);
+    assert_eq!(code, 1, "{json}");
+    assert_eq!(json.matches("\"code\":").count(), 1, "{json}");
+    assert!(json.contains("\"code\":\"E_SEMA_UNKNOWN_NAME\""), "{json}");
+    assert!(!json.contains("E_SEMA_DUPLICATE_NAME"), "{json}");
+    assert!(json.contains("\"name\":\"x\""), "{json}");
+    assert!(json.contains("\"did_you_mean\":\"c\""), "{json}");
+}
+
+/// Вложенное затенение, дубликат в одном блоке и совпадение с параметром —
+/// одна диагностика `E_SEMA_DUPLICATE_NAME` с `first_line/first_column/name`
+/// и без каскада `E_SEMA_UNKNOWN_NAME` на последующих использованиях.
+#[test]
+fn shadowing_and_same_block_duplicate_report_once_without_cascade() {
+    let cases = [
+        (
+            "shadow",
+            r#"
+(fn _start () void
+  (let (x i64) 1)
+  (if 1
+    (let (x i64) 2))
+  (sys.exit x))
+"#,
+            "3",
+            "3",
+        ),
+        (
+            "same_block",
+            r#"
+(fn _start () void
+  (let (x i64) 1)
+  (let (x i64) 2)
+  (sys.exit x))
+"#,
+            "3",
+            "3",
+        ),
+        (
+            "param",
+            r#"
+(fn f ((p i64)) i64
+  (let (p i64) 2)
+  (ret p))
+(fn _start () void (sys.exit 0))
+"#,
+            "2",
+            "8",
+        ),
+    ];
+    for (name, src, first_line, first_col) in cases {
+        let dir = workdir(&format!("e54_03_{name}"));
+        let file = dir.join("prog.sl");
+        std::fs::write(&file, src).unwrap();
+        let (code, json) = check_llm(&file);
+        assert_eq!(code, 1, "{name}: {json}");
+        assert_eq!(json.matches("\"code\":").count(), 1, "{name}: {json}");
+        assert!(
+            json.contains("\"code\":\"E_SEMA_DUPLICATE_NAME\""),
+            "{name}: {json}"
+        );
+        assert!(!json.contains("E_SEMA_UNKNOWN_NAME"), "{name}: {json}");
+        let expect_name = if name == "param" { "p" } else { "x" };
+        assert_eq!(
+            json_string_field(&json, "name"),
+            expect_name,
+            "{name}: {json}"
+        );
+        assert_eq!(
+            json_string_field(&json, "first_line"),
+            first_line,
+            "{name}: {json}"
+        );
+        assert_eq!(
+            json_string_field(&json, "first_column"),
+            first_col,
+            "{name}: {json}"
+        );
+        // Текстовый режим: сообщение о дубликате, без «не объявлена».
+        let text = Command::new(BIN)
+            .arg(&file)
+            .arg("--llm")
+            .arg("-S")
+            .output()
+            .unwrap();
+        assert_eq!(text.status.code(), Some(1), "{name}");
+        let tjson = String::from_utf8_lossy(&text.stdout);
+        assert_eq!(tjson.matches("\"code\":").count(), 1, "{name}: {tjson}");
+        assert!(tjson.contains("уже объявлена"), "{name}: {tjson}");
+        assert!(!tjson.contains("не объявлена"), "{name}: {tjson}");
+    }
+}

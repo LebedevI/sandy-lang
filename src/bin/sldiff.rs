@@ -285,7 +285,7 @@ fn run_model(src: &str, max_steps: u64) -> Result<RunOutcome, String> {
                 .join("; ")
         )
     })?;
-    let prog = parser::parse(&tokens).map_err(|errs| {
+    let mut prog = parser::parse(&tokens).map_err(|errs| {
         format!(
             "парсер: {}",
             errs.iter()
@@ -303,6 +303,7 @@ fn run_model(src: &str, max_steps: u64) -> Result<RunOutcome, String> {
                 .join("; ")
         ));
     }
+    sandyc::scope::resolve(&mut prog);
     let result = run_model_limited(&prog, max_steps, 0, &[]);
     outcome_to_run(&result)
 }

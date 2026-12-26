@@ -52,7 +52,7 @@
 | `E_PARSE_UNKNOWN_TYPE` | `unknown_type` | `parse` | типы: `void`, `i64`, `u64`, `f32`, `f64`, `ptr`, `vec8f`, `vec4d`, `vec4i`, `vec4f` |
 | `E_PARSE_INVALID_FORM` | `syntax` | `parse` | верхний уровень — `(fn ...)`; при превышении вложенности 256 — `details.depth`/`max_depth` |
 | `E_SEMA_UNKNOWN_NAME` | `unknown_name` | `sema` | объявите переменную `let`/параметром до использования, функцию — на верхнем уровне |
-| `E_SEMA_DUPLICATE_NAME` | `duplicate_name` | `sema` | имена функций и переменных внутри функции уникальны (затенение запрещено) |
+| `E_SEMA_DUPLICATE_NAME` | `duplicate_name` | `sema` | функции уникальны; переменная уникальна в видимой области (повтор в блоке и затенение запрещены; в непересекающихся ветках `if` одинаковые имена допустимы) |
 | `E_SEMA_TYPE_MISMATCH` | `type_mismatch` | `sema` | неявных приведений нет — явная конверсия; смотрите `expected`/`actual`/`operation` |
 | `E_SEMA_ARITY_MISMATCH` | `arity_mismatch` | `sema` | число аргументов должно совпадать с сигнатурой (`operations`) |
 | `E_SEMA_UNKNOWN_OPERATION` | `unknown_operation` | `sema` | сверьте имя операции с `operations` (`details.did_you_mean`) |

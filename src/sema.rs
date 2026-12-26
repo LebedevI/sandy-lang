@@ -925,11 +925,13 @@ struct FnCtx<'a> {
     ret: Ty,
     fns: &'a BTreeMap<&'a str, &'a FnDef>,
     /// Стек областей видимости: параметры + каждый блок.
-    scopes: Vec<BTreeMap<String, Ty>>,
-    /// Все имена в функции: затенение запрещено, чтобы слоты в кадре
-    /// однозначно соответствовали именам. Значение — span объявления
-    /// (для `first_line`/`first_column` в диагностике дубликата).
-    names: BTreeMap<String, Span>,
+    ///
+    /// Значение — тип и span объявления (span нужен для
+    /// `first_line`/`first_column` в диагностике дубликата). Повторное имя
+    /// допустимо только в непересекающихся областях (ветки одного `if` и
+    /// другие соседние блоки): затенение видимой переменной и дубликат в
+    /// одном блоке — `E_SEMA_DUPLICATE_NAME` (E54-03).
+    scopes: Vec<BTreeMap<String, (Ty, Span)>>,
     errs: Vec<SemaError>,
 }
 
@@ -950,7 +952,7 @@ impl<'a> FnCtx<'a> {
 
     fn lookup(&mut self, name: &str, span: Span) -> Option<Ty> {
         for scope in self.scopes.iter().rev() {
-            if let Some(t) = scope.get(name) {
+            if let Some((t, _)) = scope.get(name) {
                 return Some(*t);
             }
         }
@@ -990,16 +992,22 @@ impl<'a> FnCtx<'a> {
                 ],
             );
             // Не даём имени порождать вторичные диагностики при использовании.
-            self.names.insert(name.to_string(), span);
             if let Some(scope) = self.scopes.last_mut() {
-                scope.insert(name.to_string(), Ty::Never);
+                scope.insert(name.to_string(), (Ty::Never, span));
             }
             return;
         }
-        if let Some(first) = self.names.get(name).copied() {
+        // Дубликат проверяется только по видимым областям: привязка из уже
+        // закрытой ветки (соседнего блока) не видна и конфликтом не является.
+        let first = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).map(|(_, sp)| *sp));
+        if let Some(first) = first {
             self.error_with_details(
                 DiagnosticCode::SemaDuplicateName,
-                format!("переменная `{name}` уже объявлена в этой функции"),
+                format!("переменная `{name}` уже объявлена в этой области видимости"),
                 span,
                 &[
                     ("name", name.to_string()),
@@ -1008,11 +1016,12 @@ impl<'a> FnCtx<'a> {
                     ("first_column", first.col.to_string()),
                 ],
             );
+            // Первая привязка остаётся в таблице: последующие использования
+            // типизируются по ней, каскада `E_SEMA_UNKNOWN_NAME` нет.
             return;
         }
-        self.names.insert(name.to_string(), span);
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), ty);
+            scope.insert(name.to_string(), (ty, span));
         }
     }
 
@@ -1866,7 +1875,6 @@ fn check_fn(f: &FnDef, table: &BTreeMap<&str, &FnDef>, all_errs: &mut Vec<SemaEr
         ret: f.ret,
         fns: table,
         scopes: vec![BTreeMap::new()],
-        names: BTreeMap::new(),
         errs: Vec::new(),
     };
 

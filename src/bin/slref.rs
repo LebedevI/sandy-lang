@@ -109,7 +109,7 @@ fn main() {
             exit(2);
         }
     };
-    let prog = match parser::parse(&tokens) {
+    let mut prog = match parser::parse(&tokens) {
         Ok(prog) => prog,
         Err(errors) => {
             report_compile_errors(&errors);
@@ -120,6 +120,7 @@ fn main() {
         report_compile_errors(&errors);
         exit(2);
     }
+    sandyc::scope::resolve(&mut prog);
 
     let mut model_opts = Options::new(max_steps);
     model_opts.args = prog_args;
