@@ -194,6 +194,9 @@ pub(crate) fn emit_module_ra(
             parity_points: std::collections::BTreeMap::new(),
             branch_fuse: std::collections::BTreeMap::new(),
             mask_cmp_points: std::collections::BTreeMap::new(),
+            fold_skips: std::collections::BTreeSet::new(),
+            mem_addrs: std::collections::BTreeMap::new(),
+            folded_loads: std::collections::BTreeMap::new(),
         };
         if let Err(e) = emit.run() {
             errs.push(e);
@@ -234,6 +237,520 @@ struct Emit<'a> {
     branch_fuse: std::collections::BTreeMap<ProgramPoint, BranchFuse>,
     /// Сравнение `(v & K) ==/!= 0` -> `test v, K; setcc`.
     mask_cmp_points: std::collections::BTreeMap<ProgramPoint, MaskCmp>,
+    /// Точки свёрнутых определений (адресные временные и загрузки),
+    /// которые не эмитятся отдельно.
+    fold_skips: std::collections::BTreeSet<ProgramPoint>,
+    /// Готовая адресация памяти для инструкций load/store, свёрнутых в
+    /// `[base + index*scale + disp]` без промежуточных временных.
+    mem_addrs: std::collections::BTreeMap<ProgramPoint, MemAddr>,
+    /// Загрузка, свёрнутая в memory-операнд арифметики в точке-потребителе:
+    /// ключ `(точка потребителя, слот загрузки)`.
+    folded_loads: std::collections::BTreeMap<(ProgramPoint, SlotId), MemAddr>,
+}
+
+/// Линейное дерево адресного выражения (результат `i64.mul`/`i64.shl`/
+/// `i64.add`/`ptr.add` и копий), раскладываемое в `[base+index*scale+disp]`.
+#[derive(Clone, Debug)]
+enum AExpr {
+    Slot(SlotId),
+    Const(i64),
+    Scale { inner: Box<AExpr>, shift: u32 },
+    AddConst { inner: Box<AExpr>, disp: i64 },
+}
+
+/// Адресация памяти: база — слот в GPR, индекс — слот с масштабом 1/2/4/8
+/// (опционально), смещение disp32.
+#[derive(Clone, Debug)]
+struct MemAddr {
+    base: SlotId,
+    index: Option<(SlotId, u8)>,
+    disp: i32,
+}
+
+#[derive(Clone)]
+struct FoldDefInfo {
+    block: usize,
+    index: usize,
+    point: ProgramPoint,
+    value: Rvalue,
+}
+
+#[derive(Clone, Copy)]
+struct FoldEnv<'a> {
+    func: &'a Func,
+    map: &'a RegAllocMap,
+    defs: &'a std::collections::BTreeMap<SlotId, Vec<FoldDefInfo>>,
+    uses: &'a std::collections::BTreeMap<SlotId, Vec<(usize, usize)>>,
+    transfer_slots: &'a std::collections::BTreeSet<SlotId>,
+    special: &'a std::collections::BTreeSet<ProgramPoint>,
+    read_point: ProgramPoint,
+}
+
+#[derive(Clone)]
+struct ResolvedExpr {
+    expr: AExpr,
+    defs: Vec<(SlotId, ProgramPoint)>,
+}
+
+fn push_rvalue_slots(value: &Rvalue, out: &mut Vec<SlotId>) {
+    match value {
+        Rvalue::Const(_) => {}
+        Rvalue::Copy(src) => out.push(*src),
+        Rvalue::Builtin { args, .. } | Rvalue::Call { args, .. } => {
+            for a in args {
+                if let Operand::Slot(s) = a {
+                    out.push(*s);
+                }
+            }
+        }
+        Rvalue::Spawn { stack_top, arg, .. } => {
+            if let Operand::Slot(s) = stack_top {
+                out.push(*s);
+            }
+            if let Operand::Slot(s) = arg {
+                out.push(*s);
+            }
+        }
+        Rvalue::Select {
+            cond,
+            then_value,
+            else_value,
+        } => {
+            for a in [cond, then_value, else_value] {
+                if let Operand::Slot(s) = a {
+                    out.push(*s);
+                }
+            }
+        }
+        Rvalue::MulAddConst { x, .. } => {
+            if let Operand::Slot(s) = x {
+                out.push(*s);
+            }
+        }
+    }
+}
+
+fn read_home_at(map: &RegAllocMap, slot: SlotId, point: ProgramPoint) -> Option<Location> {
+    let mut best: Option<((u32, u32), Location)> = None;
+    for p in &map.pieces {
+        if p.slot != slot || !p.segment.contains(point) {
+            continue;
+        }
+        let key = (p.segment.end.0, p.segment.start.0);
+        if best.map_or(true, |(k, _)| key < k) {
+            best = Some((key, p.location));
+        }
+    }
+    best.map(|(_, l)| l)
+}
+
+fn leaf_gpr_at(env: &FoldEnv<'_>, slot: SlotId) -> bool {
+    matches!(
+        read_home_at(env.map, slot, env.read_point),
+        Some(Location::Reg(RegId::Gpr(_)))
+    )
+}
+
+fn is_load_op(op: &str) -> bool {
+    matches!(
+        op,
+        "load.i64"
+            | "load.f64"
+            | "load.f32"
+            | "load.u8"
+            | "load.u16"
+            | "load.u32"
+            | "load.ptr"
+            | "avx.load_ps"
+            | "avx.load_pd"
+            | "sse.load_ps"
+            | "sse.load_epi32"
+            | "vec.load"
+    )
+}
+
+fn is_regular_mem_op(op: &str) -> bool {
+    is_load_op(op)
+        || matches!(
+            op,
+            "store.i64"
+                | "store.f64"
+                | "store.f32"
+                | "store.u8"
+                | "store.u16"
+                | "store.u32"
+                | "store.ptr"
+                | "avx.store_ps"
+                | "avx.store_pd"
+                | "sse.store_ps"
+                | "sse.store_epi32"
+                | "vec.store"
+        )
+}
+
+/// Допустима ли свёртка memory-операнда в бинарную операцию; `Some(true)` —
+/// операция коммутативна (можно переставить операнды, чтобы память была
+/// вторым источником).
+fn mem_fold_op_class(op: &str) -> Option<bool> {
+    match op {
+        "f64.add" | "f64.mul" | "f32.add" | "f32.mul" => Some(true),
+        "f64.sub" | "f64.div" | "f32.sub" | "f32.div" => Some(false),
+        "vec.add" | "vec.mul" => Some(true),
+        "avx.add_ps" | "avx.mul_ps" | "avx.add_pd" | "avx.mul_pd" => Some(true),
+        "avx.sub_ps" | "avx.div_ps" | "avx.sub_pd" | "avx.div_pd" => Some(false),
+        "avx.and_ps" | "avx.or_ps" | "avx.xor_ps" | "avx.and_pd" | "avx.or_pd" | "avx.xor_pd" => {
+            Some(true)
+        }
+        "sse.add_ps" | "sse.mul_ps" | "sse.xor_si128" | "sse.and_epi32" | "sse.add_epi32"
+        | "sse.mul_epi32" => Some(true),
+        "sse.sub_ps" | "sse.div_ps" | "sse.sub_epi32" => Some(false),
+        _ => None,
+    }
+}
+
+fn is_mem_barrier(inst: &Inst) -> bool {
+    match &inst.kind {
+        InstKind::Eval { .. } => true,
+        InstKind::Assign { value, .. } => match value {
+            Rvalue::Call { .. } | Rvalue::Spawn { .. } => true,
+            Rvalue::Builtin { op, .. } => {
+                op.starts_with("store.")
+                    || op.starts_with("atomic.")
+                    || op.starts_with("sys.")
+                    || op.starts_with("print.")
+                    || op.starts_with("thread.")
+                    || op == "alloc_aligned"
+            }
+            _ => false,
+        },
+    }
+}
+
+fn collect_leaves(expr: &AExpr, out: &mut std::collections::BTreeSet<SlotId>) {
+    match expr {
+        AExpr::Slot(s) => {
+            out.insert(*s);
+        }
+        AExpr::Const(_) => {}
+        AExpr::Scale { inner, .. } | AExpr::AddConst { inner, .. } => collect_leaves(inner, out),
+    }
+}
+
+fn flatten_ptr(expr: &AExpr) -> Option<(SlotId, i64)> {
+    match expr {
+        AExpr::Slot(s) => Some((*s, 0)),
+        AExpr::AddConst { inner, disp } => {
+            let (s, d) = flatten_ptr(inner)?;
+            Some((s, d.checked_add(*disp)?))
+        }
+        _ => None,
+    }
+}
+
+fn flatten_off(expr: &AExpr) -> Option<(Option<(SlotId, u8)>, i64)> {
+    match expr {
+        AExpr::Const(c) => Some((None, *c)),
+        AExpr::Slot(s) => Some((Some((*s, 1)), 0)),
+        AExpr::AddConst { inner, disp } => {
+            let (idx, d) = flatten_off(inner)?;
+            Some((idx, d.checked_add(*disp)?))
+        }
+        AExpr::Scale { inner, shift } => match inner.as_ref() {
+            AExpr::Slot(s) => {
+                let scale = 1i64.checked_shl(*shift)?;
+                if !matches!(scale, 1 | 2 | 4 | 8) {
+                    return None;
+                }
+                Some((Some((*s, scale as u8)), 0))
+            }
+            AExpr::Const(c) => Some((None, c.checked_shl(*shift)?)),
+            _ => None,
+        },
+    }
+}
+
+impl FoldEnv<'_> {
+    fn plan_simple(&self, point: ProgramPoint) -> bool {
+        self.map
+            .plan(point)
+            .map(|p| p.pre.is_empty() && p.post.is_empty())
+            .unwrap_or(false)
+    }
+
+    fn resolve_slot(&self, slot: SlotId, bi: usize, user_idx: usize) -> ResolvedExpr {
+        if let Some(res) = self.try_fold_slot(slot, bi, user_idx) {
+            return res;
+        }
+        ResolvedExpr {
+            expr: AExpr::Slot(slot),
+            defs: Vec::new(),
+        }
+    }
+
+    fn try_fold_slot(&self, slot: SlotId, bi: usize, user_idx: usize) -> Option<ResolvedExpr> {
+        let defs = self.defs.get(&slot)?;
+        if defs.len() != 1 {
+            return None;
+        }
+        let def = &defs[0];
+        if def.block != bi || def.index >= user_idx {
+            return None;
+        }
+        if self.transfer_slots.contains(&slot) {
+            return None;
+        }
+        let uses = self.uses.get(&slot)?;
+        if uses.as_slice() != [(bi, user_idx)] {
+            return None;
+        }
+        if self.special.contains(&def.point) || !self.plan_simple(def.point) {
+            return None;
+        }
+        let (expr, mut defs_list) = match &def.value {
+            Rvalue::Const(Const {
+                value: ConstValue::Int(v),
+                ..
+            }) => (AExpr::Const(*v), Vec::new()),
+            Rvalue::Copy(src) => {
+                let r = self.resolve_slot(*src, bi, def.index);
+                (r.expr, r.defs)
+            }
+            Rvalue::Builtin { op, args } => match op.as_str() {
+                "i64.mul" if args.len() == 2 => {
+                    let (slot_op, c) = match (&args[0], &args[1]) {
+                        (
+                            a,
+                            Operand::Const(Const {
+                                value: ConstValue::Int(c),
+                                ..
+                            }),
+                        ) => (a, *c),
+                        (
+                            Operand::Const(Const {
+                                value: ConstValue::Int(c),
+                                ..
+                            }),
+                            b,
+                        ) => (b, *c),
+                        _ => return None,
+                    };
+                    if let (
+                        Operand::Const(Const {
+                            value: ConstValue::Int(a),
+                            ..
+                        }),
+                        Operand::Const(Const {
+                            value: ConstValue::Int(b),
+                            ..
+                        }),
+                    ) = (&args[0], &args[1])
+                    {
+                        (AExpr::Const(a.wrapping_mul(*b)), Vec::new())
+                    } else {
+                        let scale = match c {
+                            1 => 0u32,
+                            2 => 1,
+                            4 => 2,
+                            8 => 3,
+                            _ => return None,
+                        };
+                        let inner = self.resolve_operand(slot_op, bi, def.index)?;
+                        let expr = if scale == 0 {
+                            inner.expr
+                        } else {
+                            AExpr::Scale {
+                                inner: Box::new(inner.expr),
+                                shift: scale,
+                            }
+                        };
+                        (expr, inner.defs)
+                    }
+                }
+                "i64.shl" if args.len() == 2 => {
+                    let Operand::Const(Const {
+                        value: ConstValue::Int(n),
+                        ..
+                    }) = &args[1]
+                    else {
+                        return None;
+                    };
+                    if !(0..=3).contains(n) {
+                        return None;
+                    }
+                    let inner = self.resolve_operand(&args[0], bi, def.index)?;
+                    let expr = if *n == 0 {
+                        inner.expr
+                    } else {
+                        AExpr::Scale {
+                            inner: Box::new(inner.expr),
+                            shift: *n as u32,
+                        }
+                    };
+                    (expr, inner.defs)
+                }
+                "i64.add" | "ptr.add" if args.len() == 2 => {
+                    let (slot_op, c) = match (&args[0], &args[1]) {
+                        (
+                            a,
+                            Operand::Const(Const {
+                                value: ConstValue::Int(c),
+                                ..
+                            }),
+                        ) => (a, *c),
+                        (
+                            Operand::Const(Const {
+                                value: ConstValue::Int(c),
+                                ..
+                            }),
+                            b,
+                        ) => (b, *c),
+                        _ => return None,
+                    };
+                    let inner = self.resolve_operand(slot_op, bi, def.index)?;
+                    let expr = AExpr::AddConst {
+                        inner: Box::new(inner.expr),
+                        disp: c,
+                    };
+                    (expr, inner.defs)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        defs_list.push((slot, def.point));
+        self.finish_expr(def, bi, user_idx, expr, defs_list, slot)
+    }
+
+    fn finish_expr(
+        &self,
+        def: &FoldDefInfo,
+        bi: usize,
+        user_idx: usize,
+        expr: AExpr,
+        defs: Vec<(SlotId, ProgramPoint)>,
+        _slot: SlotId,
+    ) -> Option<ResolvedExpr> {
+        let mut leaves = std::collections::BTreeSet::new();
+        collect_leaves(&expr, &mut leaves);
+        for leaf in &leaves {
+            for inst in &self.func.blocks[bi].insts[(def.index + 1)..user_idx] {
+                if let InstKind::Assign { dst, .. } = &inst.kind {
+                    if dst == leaf {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(ResolvedExpr { expr, defs })
+    }
+
+    fn resolve_operand(&self, op: &Operand, bi: usize, user_idx: usize) -> Option<ResolvedExpr> {
+        match op {
+            Operand::Const(Const {
+                value: ConstValue::Int(v),
+                ..
+            }) => Some(ResolvedExpr {
+                expr: AExpr::Const(*v),
+                defs: Vec::new(),
+            }),
+            Operand::Const(_) => None,
+            Operand::Slot(s) => Some(self.resolve_slot(*s, bi, user_idx)),
+        }
+    }
+
+    fn make_mem(
+        &self,
+        ptr: &Operand,
+        off: &Operand,
+        bi: usize,
+        inst_idx: usize,
+        read_point: ProgramPoint,
+    ) -> Option<(MemAddr, Vec<(SlotId, ProgramPoint)>, Vec<SlotId>)> {
+        let pr = self.resolve_operand(ptr, bi, inst_idx)?;
+        let or = self.resolve_operand(off, bi, inst_idx)?;
+        let (base, pd) = flatten_ptr(&pr.expr)?;
+        let (index, od) = flatten_off(&or.expr)?;
+        let disp64 = pd.checked_add(od)?;
+        let disp = i32::try_from(disp64).ok()?;
+        let mem = MemAddr { base, index, disp };
+        let mut leaves = std::collections::BTreeSet::new();
+        leaves.insert(base);
+        if let Some((idx, _)) = index {
+            leaves.insert(idx);
+        }
+        // Листья читаются в точке read_point: обязаны быть в GPR.
+        let sub = FoldEnv {
+            read_point,
+            ..*self
+        };
+        for leaf in &leaves {
+            if !leaf_gpr_at(&sub, *leaf) {
+                return None;
+            }
+        }
+        let mut defs = pr.defs;
+        defs.extend(or.defs);
+        Some((mem, defs, leaves.into_iter().collect()))
+    }
+
+    fn leaf_clobbered(&self, leaves: &[SlotId], bi: usize, from: usize, to: usize) -> bool {
+        leaves.iter().any(|leaf| {
+            self.func.blocks[bi].insts[from..to]
+                .iter()
+                .any(|inst| matches!(&inst.kind, InstKind::Assign { dst, .. } if dst == leaf))
+        })
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn load_candidate(
+        &self,
+        operand: &Operand,
+        bi: usize,
+        consumer_idx: usize,
+        consumer_point: ProgramPoint,
+    ) -> Option<(SlotId, ProgramPoint, MemAddr, Vec<(SlotId, ProgramPoint)>)> {
+        let Operand::Slot(s) = operand else {
+            return None;
+        };
+        let s = *s;
+        let defs = self.defs.get(&s)?;
+        if defs.len() != 1 {
+            return None;
+        }
+        let def = &defs[0];
+        if def.block != bi || def.index >= consumer_idx {
+            return None;
+        }
+        if self.transfer_slots.contains(&s) {
+            return None;
+        }
+        if self.uses.get(&s)?.as_slice() != [(bi, consumer_idx)] {
+            return None;
+        }
+        if self.special.contains(&def.point) || !self.plan_simple(def.point) {
+            return None;
+        }
+        let Rvalue::Builtin { op, args } = &def.value else {
+            return None;
+        };
+        if !is_load_op(op) || args.len() < 2 {
+            return None;
+        }
+        if self.func.blocks[bi].insts[(def.index + 1)..consumer_idx]
+            .iter()
+            .any(is_mem_barrier)
+        {
+            return None;
+        }
+        let (mem, addr_defs, leaves) =
+            self.make_mem(&args[0], &args[1], bi, def.index, consumer_point)?;
+        if self.leaf_clobbered(&leaves, bi, def.index + 1, consumer_idx) {
+            return None;
+        }
+        // Отложенная загрузка не должна переносить чтение из-под записи
+        // в ту же память: уже проверено отсутствием барьеров.
+        Some((s, def.point, mem, addr_defs))
+    }
 }
 
 #[derive(Clone)]
@@ -1063,6 +1580,186 @@ impl Emit<'_> {
         Ok(())
     }
 
+    fn prepare_fold(&mut self) {
+        self.fold_skips.clear();
+        self.mem_addrs.clear();
+        self.folded_loads.clear();
+        if self.cg.bounds_check {
+            return;
+        }
+        let mut defs: std::collections::BTreeMap<SlotId, Vec<FoldDefInfo>> =
+            std::collections::BTreeMap::new();
+        let mut uses: std::collections::BTreeMap<SlotId, Vec<(usize, usize)>> =
+            std::collections::BTreeMap::new();
+        for (bi, block) in self.func.blocks.iter().enumerate() {
+            let start = self
+                .live
+                .blocks
+                .get(&block.id)
+                .map(|b| b.start.0)
+                .unwrap_or(0);
+            for (ii, inst) in block.insts.iter().enumerate() {
+                let point = ProgramPoint(start + 2 * ii as u32);
+                match &inst.kind {
+                    InstKind::Assign { dst, value } => {
+                        let mut slots = Vec::new();
+                        push_rvalue_slots(value, &mut slots);
+                        for s in slots {
+                            uses.entry(s).or_default().push((bi, ii));
+                        }
+                        defs.entry(*dst).or_default().push(FoldDefInfo {
+                            block: bi,
+                            index: ii,
+                            point,
+                            value: value.clone(),
+                        });
+                    }
+                    InstKind::Eval { value } => {
+                        let mut slots = Vec::new();
+                        push_rvalue_slots(value, &mut slots);
+                        for s in slots {
+                            uses.entry(s).or_default().push((bi, ii));
+                        }
+                    }
+                }
+            }
+            let mut tslots = Vec::new();
+            match &block.term {
+                Term::Branch { cond, .. } => {
+                    if let Operand::Slot(s) = cond {
+                        tslots.push(*s);
+                    }
+                }
+                Term::Ret { value: Some(v), .. } => {
+                    if let Operand::Slot(s) = v {
+                        tslots.push(*s);
+                    }
+                }
+                _ => {}
+            }
+            for s in tslots {
+                uses.entry(s).or_default().push((bi, usize::MAX));
+            }
+        }
+
+        let mut transfer_slots = std::collections::BTreeSet::new();
+        for plan in self.map.insts.values() {
+            for t in plan.pre.iter().chain(plan.post.iter()) {
+                if let Some(s) = t.slot {
+                    transfer_slots.insert(s);
+                }
+            }
+        }
+        for t in &self.map.entry {
+            if let Some(s) = t.slot {
+                transfer_slots.insert(s);
+            }
+        }
+        let mut special: std::collections::BTreeSet<ProgramPoint> =
+            std::collections::BTreeSet::new();
+        special.extend(self.skip_points.iter().copied());
+        special.extend(self.zero_skip_points.iter().copied());
+        special.extend(self.zero_add_points.keys().copied());
+        special.extend(self.parity_points.keys().copied());
+        special.extend(self.mask_cmp_points.keys().copied());
+        special.extend(self.branch_fuse.keys().copied());
+
+        let map = self.map;
+        let func = self.func;
+        let live = self.live;
+        let env = FoldEnv {
+            func,
+            map,
+            defs: &defs,
+            uses: &uses,
+            transfer_slots: &transfer_slots,
+            special: &special,
+            read_point: ProgramPoint(0),
+        };
+
+        let mut skip_points: std::collections::BTreeSet<ProgramPoint> =
+            std::collections::BTreeSet::new();
+        let mut mem_addrs: std::collections::BTreeMap<ProgramPoint, MemAddr> =
+            std::collections::BTreeMap::new();
+        let mut folded_loads: std::collections::BTreeMap<(ProgramPoint, SlotId), MemAddr> =
+            std::collections::BTreeMap::new();
+
+        // Фаза 1: загрузка одним использованием в арифметике -> memory-операнд.
+        for (bi, block) in func.blocks.iter().enumerate() {
+            let start = live.blocks.get(&block.id).map(|b| b.start.0).unwrap_or(0);
+            for (idx, inst) in block.insts.iter().enumerate() {
+                let point = ProgramPoint(start + 2 * idx as u32);
+                if special.contains(&point) || skip_points.contains(&point) {
+                    continue;
+                }
+                if !env.plan_simple(point) {
+                    continue;
+                }
+                let value = match &inst.kind {
+                    InstKind::Assign { value, .. } | InstKind::Eval { value } => value,
+                };
+                let Rvalue::Builtin { op, args } = value else {
+                    continue;
+                };
+                let Some(comm) = mem_fold_op_class(op) else {
+                    continue;
+                };
+                if args.len() != 2 {
+                    continue;
+                }
+                let c1 = env.load_candidate(&args[1], bi, idx, point);
+                let chosen = if let Some(c1) = c1 {
+                    Some(c1)
+                } else if comm {
+                    env.load_candidate(&args[0], bi, idx, point)
+                } else {
+                    None
+                };
+                if let Some((slot, load_pt, mem, addr_defs)) = chosen {
+                    skip_points.insert(load_pt);
+                    for (_, dp) in addr_defs {
+                        skip_points.insert(dp);
+                    }
+                    folded_loads.insert((point, slot), mem);
+                }
+            }
+        }
+
+        // Фаза 2: адресация оставшихся load/store без временных.
+        for (bi, block) in func.blocks.iter().enumerate() {
+            let start = live.blocks.get(&block.id).map(|b| b.start.0).unwrap_or(0);
+            for (idx, inst) in block.insts.iter().enumerate() {
+                let point = ProgramPoint(start + 2 * idx as u32);
+                if special.contains(&point) || skip_points.contains(&point) {
+                    continue;
+                }
+                if !env.plan_simple(point) {
+                    continue;
+                }
+                let value = match &inst.kind {
+                    InstKind::Assign { value, .. } | InstKind::Eval { value } => value,
+                };
+                let Rvalue::Builtin { op, args } = value else {
+                    continue;
+                };
+                if !is_regular_mem_op(op) || args.len() < 2 {
+                    continue;
+                }
+                if let Some((mem, addr_defs, _)) = env.make_mem(&args[0], &args[1], bi, idx, point)
+                {
+                    for (_, dp) in addr_defs {
+                        skip_points.insert(dp);
+                    }
+                    mem_addrs.insert(point, mem);
+                }
+            }
+        }
+
+        self.fold_skips = skip_points;
+        self.mem_addrs = mem_addrs;
+        self.folded_loads = folded_loads;
+    }
+
     fn old_home(&self, slot: SlotId, point: ProgramPoint) -> Option<Location> {
         let mut best: Option<(u32, Location)> = None;
         for p in &self.map.pieces {
@@ -1140,18 +1837,21 @@ impl Emit<'_> {
             0 => {
                 self.ins(&format!("mov {ro}, {}", pe.add));
             }
+            m @ (3 | 5 | 9) => {
+                let scale = match m {
+                    3 => 2,
+                    5 => 4,
+                    _ => 8,
+                };
+                self.ins(&format!(
+                    "lea {ro}, [{work}+{work}*{scale}{}]",
+                    disp(pe.add)
+                ));
+            }
             m => {
-                self.ins(&format!("mov {ro}, {work}"));
-                match m {
-                    3 => self.ins(&format!("lea {ro}, [{ro}+{ro}*2{}]", disp(pe.add))),
-                    5 => self.ins(&format!("lea {ro}, [{ro}+{ro}*4{}]", disp(pe.add))),
-                    9 => self.ins(&format!("lea {ro}, [{ro}+{ro}*8{}]", disp(pe.add))),
-                    _ => {
-                        self.ins(&format!("imul {ro}, {ro}, {m}"));
-                        if pe.add != 0 {
-                            self.ins(&format!("add {ro}, {}", pe.add));
-                        }
-                    }
+                self.ins(&format!("imul {ro}, {work}, {m}"));
+                if pe.add != 0 {
+                    self.ins(&format!("add {ro}, {}", pe.add));
                 }
             }
         }
@@ -1188,7 +1888,7 @@ impl Emit<'_> {
         if !args.is_empty() {
             args[0] = zero_arg;
         }
-        self.emit_vec_bin(op, ty, &args, dst_loc, span)
+        self.emit_vec_bin(op, ty, &args, dst_loc, None, span)
     }
 
     fn bind_plan_args_raw(&self, plan: &InstPlan, point: ProgramPoint) -> Vec<Arg> {
@@ -1619,6 +2319,7 @@ impl Emit<'_> {
         self.cg.vec_next = 0;
         self.cg.depth = 0;
         self.prepare_analysis()?;
+        self.prepare_fold();
 
         let frame_size = self.map.frame_size;
         let callee: Vec<PhysReg> = self.map.callee_saved.clone();
@@ -1685,7 +2386,10 @@ impl Emit<'_> {
             self.label(&label);
             for (index, inst) in block.insts.iter().enumerate() {
                 let point = ProgramPoint(bl.start.0 + 2 * index as u32);
-                if self.skip_points.contains(&point) || self.zero_skip_points.contains(&point) {
+                if self.skip_points.contains(&point)
+                    || self.zero_skip_points.contains(&point)
+                    || self.fold_skips.contains(&point)
+                {
                     continue;
                 }
                 let plan = self
@@ -2784,6 +3488,7 @@ impl Emit<'_> {
         ty: Ty,
         args: &[Arg],
         dst: Option<Location>,
+        mem: Option<(usize, &str)>,
         span: Span,
     ) -> Result<(), CodegenError> {
         let sfx = if ty == Ty::F32 { "ss" } else { "sd" };
@@ -2803,19 +3508,32 @@ impl Emit<'_> {
         };
         self.comment(&format!("({op} ...)"));
         let out = self.xmm_out(dst);
-        let s1 = match &args[0] {
-            Arg::Loc(Location::Reg(RegId::Xmm(name))) => name.to_string(),
-            _ => {
-                self.load_xmm_arg(&args[0], ty, "xmm14", span)?;
-                "xmm14".to_string()
-            }
-        };
-        let s2 = match &args[1] {
-            Arg::Loc(Location::Reg(RegId::Xmm(name))) => name.to_string(),
-            _ => {
-                self.load_xmm_arg(&args[1], ty, "xmm15", span)?;
-                "xmm15".to_string()
-            }
+        let (s1, s2) = if let Some((pos, m)) = mem {
+            let other = 1 - pos;
+            let other_base = match &args[other] {
+                Arg::Loc(Location::Reg(RegId::Xmm(name))) => name.to_string(),
+                _ => {
+                    self.load_xmm_arg(&args[other], ty, "xmm15", span)?;
+                    "xmm15".to_string()
+                }
+            };
+            (other_base, m.to_string())
+        } else {
+            let s1 = match &args[0] {
+                Arg::Loc(Location::Reg(RegId::Xmm(name))) => name.to_string(),
+                _ => {
+                    self.load_xmm_arg(&args[0], ty, "xmm14", span)?;
+                    "xmm14".to_string()
+                }
+            };
+            let s2 = match &args[1] {
+                Arg::Loc(Location::Reg(RegId::Xmm(name))) => name.to_string(),
+                _ => {
+                    self.load_xmm_arg(&args[1], ty, "xmm15", span)?;
+                    "xmm15".to_string()
+                }
+            };
+            (s1, s2)
         };
         let out_w = self.xreg(&out, ty);
         let s1_w = self.xreg(&s1, ty);
@@ -2923,25 +3641,39 @@ impl Emit<'_> {
         ty: Ty,
         args: &[Arg],
         dst: Option<Location>,
+        mem: Option<(usize, &str)>,
         span: Span,
     ) -> Result<(), CodegenError> {
         let mnem = self.vec_mnem_for(op, ty, span)?;
         self.comment(&format!("({mnem} ...)"));
         let imm = vec_cmp_imm(op);
         let out = self.xmm_out(dst);
-        let s1 = match &args[0] {
-            Arg::Loc(Location::Reg(RegId::Xmm(name))) => name.to_string(),
-            _ => {
-                self.load_xmm_arg(&args[0], ty, "xmm14", span)?;
-                "xmm14".to_string()
-            }
-        };
-        let s2 = match &args[1] {
-            Arg::Loc(Location::Reg(RegId::Xmm(name))) => name.to_string(),
-            _ => {
-                self.load_xmm_arg(&args[1], ty, "xmm15", span)?;
-                "xmm15".to_string()
-            }
+        let (s1, s2) = if let Some((pos, m)) = mem {
+            let other = 1 - pos;
+            let other_base = match &args[other] {
+                Arg::Loc(Location::Reg(RegId::Xmm(name))) => name.to_string(),
+                _ => {
+                    self.load_xmm_arg(&args[other], ty, "xmm15", span)?;
+                    "xmm15".to_string()
+                }
+            };
+            (other_base, m.to_string())
+        } else {
+            let s1 = match &args[0] {
+                Arg::Loc(Location::Reg(RegId::Xmm(name))) => name.to_string(),
+                _ => {
+                    self.load_xmm_arg(&args[0], ty, "xmm14", span)?;
+                    "xmm14".to_string()
+                }
+            };
+            let s2 = match &args[1] {
+                Arg::Loc(Location::Reg(RegId::Xmm(name))) => name.to_string(),
+                _ => {
+                    self.load_xmm_arg(&args[1], ty, "xmm15", span)?;
+                    "xmm15".to_string()
+                }
+            };
+            (s1, s2)
         };
         let out_w = self.xreg(&out, ty);
         let s1_w = self.xreg(&s1, ty);
@@ -3288,15 +4020,7 @@ impl Emit<'_> {
             }
         };
         let ymm_src = self.xreg(&src_base, Ty::Vec8f);
-        let (emit_out, tmp_out) = if out == src_base {
-            ("xmm14".to_string(), true)
-        } else {
-            (out.clone(), false)
-        };
-        self.ins(&format!("vextractf128 {emit_out}, {ymm_src}, 1"));
-        if tmp_out {
-            self.ins(&format!("vmovaps {}, {emit_out}", out));
-        }
+        self.ins(&format!("vextractf128 {out}, {ymm_src}, 1"));
         self.commit_xmm(dst, dst_ty, &out);
         Ok(())
     }
@@ -3435,12 +4159,57 @@ impl Emit<'_> {
         Ok(())
     }
 
+    fn mem_addr_str(
+        &self,
+        mem: &MemAddr,
+        point: ProgramPoint,
+        span: Span,
+    ) -> Result<String, CodegenError> {
+        let base = match read_home_at(self.map, mem.base, point) {
+            Some(Location::Reg(RegId::Gpr(r))) => r.name64.to_string(),
+            _ => {
+                return Err(codegen_error_reason(
+                    "unsupported_operation",
+                    "база адреса не в GPR при свёрнутой адресации",
+                    span,
+                ));
+            }
+        };
+        let mut s = format!("[{base}");
+        if let Some((idx, scale)) = mem.index {
+            let idx_name = match read_home_at(self.map, idx, point) {
+                Some(Location::Reg(RegId::Gpr(r))) => r.name64.to_string(),
+                _ => {
+                    return Err(codegen_error_reason(
+                        "unsupported_operation",
+                        "индекс адреса не в GPR при свёрнутой адресации",
+                        span,
+                    ));
+                }
+            };
+            if scale == 1 {
+                s.push_str(&format!("+{idx_name}"));
+            } else {
+                s.push_str(&format!("+{idx_name}*{scale}"));
+            }
+        }
+        if mem.disp > 0 {
+            s.push_str(&format!("+{}", mem.disp));
+        } else if mem.disp < 0 {
+            s.push_str(&format!("{}", mem.disp));
+        }
+        s.push(']');
+        Ok(s)
+    }
+
     fn load_frame_operand(
         &mut self,
         op: &str,
         args: &[Arg],
         dst: Option<Location>,
         dst_ty: Ty,
+        mem: Option<&MemAddr>,
+        point: ProgramPoint,
         span: Span,
     ) -> Result<(), CodegenError> {
         self.comment(&format!(
@@ -3451,7 +4220,13 @@ impl Emit<'_> {
                 op
             }
         ));
-        self.compute_addr_r11(&args[0], &args[1], span)?;
+        let addr = match mem {
+            Some(m) => self.mem_addr_str(m, point, span)?,
+            None => {
+                self.compute_addr_r11(&args[0], &args[1], span)?;
+                "[r11]".to_string()
+            }
+        };
         if op == "atomic.load_i64" {
             self.align_guard_r11();
         }
@@ -3463,13 +4238,13 @@ impl Emit<'_> {
                 };
                 match op {
                     "load.i64" | "load.ptr" | "atomic.load_i64" => {
-                        self.ins(&format!("mov {out}, [r11]"));
+                        self.ins(&format!("mov {out}, {addr}"));
                     }
-                    "load.u8" => self.ins(&format!("movzx {out}, byte [r11]")),
-                    "load.u16" => self.ins(&format!("movzx {out}, word [r11]")),
+                    "load.u8" => self.ins(&format!("movzx {out}, byte {addr}")),
+                    "load.u16" => self.ins(&format!("movzx {out}, word {addr}")),
                     "load.u32" => {
                         let o32 = self.gpr32(&out).to_string();
-                        self.ins(&format!("mov {o32}, dword [r11]"));
+                        self.ins(&format!("mov {o32}, dword {addr}"));
                     }
                     other => {
                         return Err(codegen_error_reason(
@@ -3508,7 +4283,7 @@ impl Emit<'_> {
                         ));
                     }
                 };
-                self.ins(&format!("{m} {out_w}, [r11]"));
+                self.ins(&format!("{m} {out_w}, {addr}"));
                 self.commit_xmm(dst, dst_ty, &out);
             }
         }
@@ -3520,6 +4295,8 @@ impl Emit<'_> {
         op: &str,
         args: &[Arg],
         vty: Ty,
+        mem: Option<&MemAddr>,
+        point: ProgramPoint,
         span: Span,
     ) -> Result<(), CodegenError> {
         self.comment(&format!(
@@ -3530,7 +4307,13 @@ impl Emit<'_> {
                 op
             }
         ));
-        self.compute_addr_r11(&args[0], &args[1], span)?;
+        let addr = match mem {
+            Some(m) => self.mem_addr_str(m, point, span)?,
+            None => {
+                self.compute_addr_r11(&args[0], &args[1], span)?;
+                "[r11]".to_string()
+            }
+        };
         if op == "atomic.store_i64" {
             self.align_guard_r11();
         }
@@ -3547,17 +4330,17 @@ impl Emit<'_> {
                 match op {
                     "store.u8" => {
                         let r8 = self.gpr8(&val_reg).to_string();
-                        self.ins(&format!("mov byte [r11], {r8}"));
+                        self.ins(&format!("mov byte {addr}, {r8}"));
                     }
                     "store.u16" => {
                         let r16 = self.gpr16(&val_reg).to_string();
-                        self.ins(&format!("mov word [r11], {r16}"));
+                        self.ins(&format!("mov word {addr}, {r16}"));
                     }
                     "store.u32" => {
                         let r32 = self.gpr32(&val_reg).to_string();
-                        self.ins(&format!("mov dword [r11], {r32}"));
+                        self.ins(&format!("mov dword {addr}, {r32}"));
                     }
-                    _ => self.ins(&format!("mov [r11], {val_reg}")),
+                    _ => self.ins(&format!("mov {addr}, {val_reg}")),
                 }
             }
             "store.f32" | "store.f64" => {
@@ -3574,7 +4357,7 @@ impl Emit<'_> {
                 } else {
                     "vmovsd"
                 };
-                self.ins(&format!("{m} [r11], {src}"));
+                self.ins(&format!("{m} {addr}, {src}"));
             }
             "avx.store_ps" | "avx.store_pd" | "sse.store_ps" | "sse.store_epi32" | "vec.store" => {
                 let base = match &args[2] {
@@ -3596,7 +4379,7 @@ impl Emit<'_> {
                     }
                     _ => "vmovups",
                 };
-                self.ins(&format!("{m} [r11], {src}"));
+                self.ins(&format!("{m} {addr}, {src}"));
             }
             other => {
                 return Err(codegen_error_reason(
@@ -3644,6 +4427,18 @@ impl Emit<'_> {
     ) -> Result<(), CodegenError> {
         let args = self.bind_args(operands, plan, point, false);
         let dst_ty = dst_slot.map(|s| self.slot_ty(s)).unwrap_or(Ty::Void);
+        // Свёрнутая загрузка в memory-операнд арифметики (не более одной).
+        let mut mem_arg: Option<(usize, String)> = None;
+        for (i, opnd) in operands.iter().enumerate() {
+            if let Operand::Slot(s) = opnd {
+                if let Some(m) = self.folded_loads.get(&(point, *s)).cloned() {
+                    let text = self.mem_addr_str(&m, point, span)?;
+                    mem_arg = Some((i, text));
+                    break;
+                }
+            }
+        }
+        let mem_ref = mem_arg.as_ref().map(|(i, s)| (*i, s.as_str()));
         if matches!(
             op,
             "avx.broadcast_ss" | "avx.broadcast_sd" | "sse.broadcast_ss"
@@ -3715,10 +4510,10 @@ impl Emit<'_> {
             "f32.to_f64" => self.emit_fp_convert(dst, Ty::F32, Ty::F64, &args, span),
             "f64.to_f32" => self.emit_fp_convert(dst, Ty::F64, Ty::F32, &args, span),
             "f64.add" | "f64.sub" | "f64.mul" | "f64.div" => {
-                self.emit_fp_bin(op, Ty::F64, &args, dst, span)
+                self.emit_fp_bin(op, Ty::F64, &args, dst, mem_ref, span)
             }
             "f32.add" | "f32.sub" | "f32.mul" | "f32.div" => {
-                self.emit_fp_bin(op, Ty::F32, &args, dst, span)
+                self.emit_fp_bin(op, Ty::F32, &args, dst, mem_ref, span)
             }
             "f64.eq" | "f64.ne" | "f64.lt" | "f64.le" | "f64.gt" | "f64.ge" => {
                 self.emit_fp_cmp(op, Ty::F64, &args, dst, span)
@@ -3734,7 +4529,8 @@ impl Emit<'_> {
                 } else {
                     sema_ret_ty(op).unwrap_or(Ty::I64)
                 };
-                self.load_frame_operand(op, &args, dst, ty, span)
+                let mem = self.mem_addrs.get(&point).cloned();
+                self.load_frame_operand(op, &args, dst, ty, mem.as_ref(), point, span)
             }
             "store.i64" | "store.f64" | "store.f32" | "store.u8" | "store.u16" | "store.u32"
             | "store.ptr" | "atomic.store_i64" | "avx.store_ps" | "avx.store_pd"
@@ -3752,10 +4548,11 @@ impl Emit<'_> {
                     },
                     _ => Ty::I64,
                 };
-                self.store_frame_operand(op, &args, vty, span)
+                let mem = self.mem_addrs.get(&point).cloned();
+                self.store_frame_operand(op, &args, vty, mem.as_ref(), point, span)
             }
             "atomic.add_i64" => self.emit_atomic_add(&args, dst, span),
-            "vec.add" | "vec.mul" => self.emit_vec_bin(op, dst_ty, &args, dst, span),
+            "vec.add" | "vec.mul" => self.emit_vec_bin(op, dst_ty, &args, dst, mem_ref, span),
             "vec.splat" => self.emit_splat(&args[0], dst, dst_ty, span),
             "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
             | "avx.min_ps" | "avx.and_ps" | "avx.or_ps" | "avx.xor_ps" | "avx.cmp_lt_ps"
@@ -3766,7 +4563,9 @@ impl Emit<'_> {
             | "avx.cmp_ge_pd" | "avx.cmp_eq_pd" | "avx.cmp_ne_pd" | "avx.hadd_pd"
             | "sse.add_ps" | "sse.sub_ps" | "sse.mul_ps" | "sse.div_ps" | "sse.hadd_ps"
             | "sse.add_epi32" | "sse.sub_epi32" | "sse.mul_epi32" | "sse.xor_si128"
-            | "sse.cmpeq_epi8" | "sse.and_epi32" => self.emit_vec_bin(op, dst_ty, &args, dst, span),
+            | "sse.cmpeq_epi8" | "sse.and_epi32" => {
+                self.emit_vec_bin(op, dst_ty, &args, dst, mem_ref, span)
+            }
             "avx.sqrt_ps" | "avx.rsqrt_ps" | "avx.sqrt_pd" => {
                 let (mnem, vty) = match op {
                     "avx.sqrt_ps" => ("vsqrtps", Ty::Vec8f),

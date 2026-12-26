@@ -21,7 +21,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 const ASM_02_WHILE_SUM_SHA256: &str =
     "fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba";
 const ASM_03_VEC8F_SHA256: &str =
-    "e00e84580123e3724fa76ca9bc1173da73586e5d0cee1f8ab7ed331b4a2343af";
+    "00da08cdcc67610d5e56c2ca38e71dee9dbcb7c915e08845c99c21484f6bc799";
 const SPEC_BYTES: usize = 38_792;
 const SPEC_SHA256: &str = "c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec";
 
@@ -677,7 +677,7 @@ fn stage58_e58_01_closed_in_docs() {
 const ASM_IR_02_WHILE_SUM_SHA256: &str =
     "fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba";
 const ASM_IR_03_VEC8F_SHA256: &str =
-    "e00e84580123e3724fa76ca9bc1173da73586e5d0cee1f8ab7ed331b4a2343af";
+    "00da08cdcc67610d5e56c2ca38e71dee9dbcb7c915e08845c99c21484f6bc799";
 
 /// Скомпилировать и запустить программу; вернуть (stdout, stderr, код).
 fn compile_and_run(
@@ -804,7 +804,7 @@ fn ir_lowering_asm_golden_and_deterministic() {
     // docs/results.md (E58-07, IR-lowering) и повторяется при каждом прогоне.
     assert_eq!(
         sha256_hex(&combined),
-        "87c5f7ed75163475e299323be9a5871ad41a2bd79146542bcc4319fefce8cd38",
+        "0c9e1d40026425e29e577de473d4dc65d56bb7e133a571318285fdd5f4b11e48",
         "сводный sha256 `.asm` по умолчанию изменился"
     );
 

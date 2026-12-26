@@ -18,7 +18,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 const ASM_02_WHILE_SUM_SHA256: &str =
     "fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba";
 const ASM_03_VEC8F_SHA256: &str =
-    "e00e84580123e3724fa76ca9bc1173da73586e5d0cee1f8ab7ed331b4a2343af";
+    "00da08cdcc67610d5e56c2ca38e71dee9dbcb7c915e08845c99c21484f6bc799";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
