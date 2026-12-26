@@ -2546,3 +2546,9 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   константы `e2e_stage55/58` обновлены; контекст на бюджете 4000 для
   `projects/mlp_engine/mlp_engine.sl`: `source` цел (38/38 операций,
   `estimated_tokens` 3932), усечены только метаразделы.
+* **Проверки**: `cargo fmt --check`, `cargo build --release`, `env -u DISPLAY
+  cargo test` — 585 passed / 0 failed / 73 suites; `env -u DISPLAY
+  ./scripts/ci.sh` — `CI OK` (44/44 сборок, `check-elf` 44/0, детерминизм,
+  `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`, MCP, AI-документация);
+  ручная проверка `--llm --verify --allow-exec` на `main.sl` с импортом —
+  `status: verified`; GitHub Actions run 51936164584 (`9538dd7`) — success.
