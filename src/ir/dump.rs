@@ -77,6 +77,7 @@ fn dump_const(constant: &Const) -> String {
     match &constant.value {
         ConstValue::Int(value) => format!("{ty} {value}"),
         ConstValue::Float(value) => format!("{ty} {value:?}"),
+        ConstValue::Float32(value) => format!("{ty} {value:?}"),
         ConstValue::Str(value) => format!("{ty} {value:?}"),
     }
 }

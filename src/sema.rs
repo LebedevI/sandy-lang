@@ -1040,6 +1040,7 @@ impl<'a> FnCtx<'a> {
         match e {
             Expr::Int { .. } => Ty::I64,
             Expr::Float { .. } => Ty::F64,
+            Expr::Float32 { .. } => Ty::F32,
             Expr::Str { .. } => Ty::Ptr,
             Expr::Ident { name, span } => self.lookup(name, *span).unwrap_or(Ty::Never),
             Expr::Call { op, args, span } => self.call_ty_hint(op, args, *span, hint),

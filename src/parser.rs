@@ -27,7 +27,7 @@ fn tok_kind_name(tok: &Tok) -> &'static str {
         Tok::RParen => "rparen",
         Tok::Ident(_) => "ident",
         Tok::Int(_) => "int",
-        Tok::Float(_) => "float",
+        Tok::Float(_) | Tok::Float32(_) => "float",
         Tok::Str(_) => "str",
         Tok::Eof => "eof",
     }
@@ -40,6 +40,7 @@ fn tok_lexeme(tok: &Tok) -> String {
         Tok::Ident(text) => text.clone(),
         Tok::Int(value) => value.to_string(),
         Tok::Float(value) => value.to_string(),
+        Tok::Float32(value) => format!("{value}f32"),
         Tok::Str(value) => {
             let prefix: String = value.chars().take(24).collect();
             format!("\"{prefix}\"")
@@ -590,6 +591,13 @@ impl<'a> Parser<'a> {
             Tok::Float(value) => {
                 self.bump();
                 Ok(Expr::Float {
+                    value,
+                    span: t.span,
+                })
+            }
+            Tok::Float32(value) => {
+                self.bump();
+                Ok(Expr::Float32 {
                     value,
                     span: t.span,
                 })

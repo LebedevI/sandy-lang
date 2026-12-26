@@ -537,6 +537,7 @@ impl<'a> FnBuilder<'a> {
                 self.place_const(constant, *span, place)
             }
             Expr::Float { value, span } => self.place_const(Const::float(*value), *span, place),
+            Expr::Float32 { value, span } => self.place_const(Const::float32(*value), *span, place),
             Expr::Str { value, span } => self.place_const(Const::str(value.clone()), *span, place),
             Expr::Ident { name, span } => {
                 let Some(&id) = self.vars.get(name) else {
@@ -590,6 +591,7 @@ impl<'a> FnBuilder<'a> {
                 _ => Ty::I64,
             }),
             Expr::Float { .. } => Some(Ty::F64),
+            Expr::Float32 { .. } => Some(Ty::F32),
             Expr::Str { .. } => Some(Ty::Ptr),
             Expr::Ident { name, .. } => self.vars.get(name).map(|id| self.slots[id.0].ty),
             Expr::Call { op, args, .. } => {

@@ -89,6 +89,7 @@ fn is_const_zero(e: &Expr) -> bool {
     match e {
         Expr::Int { value, .. } => *value == 0,
         Expr::Float { value, .. } => value.to_bits() == 0,
+        Expr::Float32 { value, .. } => value.to_bits() == 0,
         Expr::Call { op, args, .. } => {
             matches!(op.as_str(), "i64.to_f32" | "i64.to_f64")
                 && matches!(args.as_slice(), [Expr::Int { value: 0, .. }])
@@ -491,10 +492,19 @@ impl Codegen {
         label
     }
 
+    fn f32_const(&mut self, v: f32) -> String {
+        self.ro_id += 1;
+        let label = format!("f32c_{}", self.ro_id);
+        self.consts
+            .push((label.clone(), format!("dd 0x{:08x}", v.to_bits())));
+        label
+    }
+
     fn ty_of(&self, e: &Expr) -> Ty {
         match e {
             Expr::Int { .. } => Ty::I64,
             Expr::Float { .. } => Ty::F64,
+            Expr::Float32 { .. } => Ty::F32,
             Expr::Str { .. } => Ty::Ptr,
             Expr::Ident { name, .. } => self.slots.get(name).map(|(_, t)| *t).unwrap_or(Ty::I64),
             Expr::Call { op, args, .. } => {
@@ -814,6 +824,12 @@ impl Codegen {
                 self.comment(&format!("f64 {value}"));
                 let r = self.rn(Ty::F64, dst);
                 self.ins(&format!("vmovsd {r}, [rel {label}]"));
+            }
+            Expr::Float32 { value, .. } => {
+                let label = self.f32_const(*value);
+                self.comment(&format!("f32 {value}"));
+                let r = self.rn(Ty::F32, dst);
+                self.ins(&format!("vmovss {r}, [rel {label}]"));
             }
             Expr::Ident { name, span } => {
                 if let Some((pidx, pty)) = self.promoted.get(name).copied() {

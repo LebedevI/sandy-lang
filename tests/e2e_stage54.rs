@@ -1399,3 +1399,195 @@ fn std_library_helpers_work_in_all_modes() {
         std::fs::remove_file(dir.join("std_use.tmp")).unwrap();
     }
 }
+
+// ---------- E54-07: f32-литералы ----------
+
+const F32_BITS_SRC: &str = r#"
+(fn _start () void
+  (let (b ptr) (alloc_aligned 64 64))
+  (store.f32 b 0 0.1f32)
+  (print.hex64 (load.u32 b 0))
+  (store.f32 b 0 1.0f32)
+  (print.hex64 (load.u32 b 0))
+  (store.f32 b 0 3.14159265f32)
+  (print.hex64 (load.u32 b 0))
+  (store.f32 b 0 -0.25f32)
+  (print.hex64 (load.u32 b 0))
+  (store.f32 b 0 1e-3f32)
+  (print.hex64 (load.u32 b 0))
+  (let (x f32) 0.5f32)
+  (let (y f32) (f32.add x 0.25f32))
+  (print.i64 (f32.lt x y))
+  (let (z f32) (f32.mul y 2.0f32))
+  (store.f32 b 0 z)
+  (print.hex64 (load.u32 b 0))
+  (sys.exit 0))
+"#;
+
+const F32_BITS_OUT: &str = "\
+0x000000003dcccccd
+0x000000003f800000
+0x0000000040490fdb
+0x00000000be800000
+0x000000003a83126f
+1
+0x000000003fc00000
+";
+
+/// Точные биты f32-литералов (0.1f32, 1.0f32, 3.14159265f32, -0.25f32,
+/// 1e-3f32), арифметика f32 и slref-дифференциал; default и --bounds-check.
+#[test]
+fn f32_literals_store_exact_bits_and_match_model() {
+    let (dir, file) = compile("e54_07_bits", F32_BITS_SRC, &[]);
+    let (code, stdout, stderr) = run(&dir.join("prog"), &[]);
+    assert_eq!(code, 0, "stderr={stderr:?}");
+    assert_eq!(stdout, F32_BITS_OUT);
+    assert!(stderr.is_empty(), "stderr={stderr:?}");
+    let (mcode, mout) = run_model(&file);
+    assert_eq!((mcode, mout.as_str()), (0, F32_BITS_OUT), "slref");
+    let (bdir, _) = compile("e54_07_bits_bc", F32_BITS_SRC, &["--bounds-check"]);
+    let (bcode, bout, berr) = run(&bdir.join("prog"), &[]);
+    assert_eq!(bcode, 0, "stderr={berr:?}");
+    assert_eq!(bout, F32_BITS_OUT);
+    assert!(berr.is_empty(), "stderr={berr:?}");
+    // Модель и натив совпали побитово.
+    let out = Command::new(BIN)
+        .arg(&file)
+        .args(["--llm", "--verify", "--allow-exec"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let json = String::from_utf8_lossy(&out.stdout);
+    assert!(json.contains("\"status\":\"verified\""), "{json}");
+}
+
+/// f32-литералы в параметрах/возвратах/вызовах/inline-функции, сравнениях
+/// и как аргумент, ожидающий f32 (vec.splat с контекстом vec4f).
+#[test]
+fn f32_literals_work_in_functions_inline_and_vectors() {
+    let src = r#"
+(inline fn twice ((x f32)) f32
+  (ret (f32.add x x)))
+
+(fn half ((x f32)) f32
+  (ret (f32.mul x 0.5f32)))
+
+(fn _start () void
+  (let (r f32) (call half 3.0f32))
+  (print.i64 (f32.eq r 1.5f32))
+  (print.i64 (f32.eq (call twice 1.25f32) 2.5f32))
+  (let (n f32) -0.25f32)
+  (if (f32.lt n 0.0f32) (print.str "neg\n"))
+  (let (b ptr) (alloc_aligned 64 64))
+  (let (v vec4f) (vec.splat 0.5f32))
+  (vec.store b 0 v)
+  (print.hex64 (load.u32 b 0))
+  (sys.exit 0))
+"#;
+    let (dir, file) = compile("e54_07_ctx", src, &[]);
+    let (code, stdout, stderr) = run(&dir.join("prog"), &[]);
+    assert_eq!(code, 0, "stderr={stderr:?}");
+    assert_eq!(stdout, "1\n1\nneg\n0x000000003f000000\n");
+    let (mcode, mout) = run_model(&file);
+    assert_eq!(
+        (mcode, mout.as_str()),
+        (0, "1\n1\nneg\n0x000000003f000000\n"),
+        "slref"
+    );
+    let (bdir, _) = compile("e54_07_ctx_bc", src, &["--bounds-check"]);
+    let (bcode, bout, berr) = run(&bdir.join("prog"), &[]);
+    assert_eq!(bcode, 0, "stderr={berr:?}");
+    assert_eq!(bout, "1\n1\nneg\n0x000000003f000000\n");
+}
+
+/// Диагностика: смешение f32/f64 (включая суффикс f32) — E_SEMA_TYPE_MISMATCH
+/// с actual/expected; `0.5f16` — E_LEX_INVALID_CHAR; `0.5 f32` — парсер.
+#[test]
+fn f32_literal_errors_are_reported_precisely() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "(fn _start () void (let (x f64) 0.5f32) (sys.exit 0))",
+            "E_SEMA_TYPE_MISMATCH",
+            "инициализатор имеет тип `f32`",
+        ),
+        (
+            "(fn _start () void (let (x f32) 0.5) (sys.exit 0))",
+            "E_SEMA_TYPE_MISMATCH",
+            "инициализатор имеет тип `f64`",
+        ),
+        (
+            "(fn _start () void (let (x f32) (f32.add 0.5f32 0.5)) (sys.exit 0))",
+            "E_SEMA_TYPE_MISMATCH",
+            "ожидался тип `f32`, получен `f64`",
+        ),
+        (
+            "(fn _start () void (let (x f64) (f64.add 0.5f32 1.0)) (sys.exit 0))",
+            "E_SEMA_TYPE_MISMATCH",
+            "ожидался тип `f64`, получен `f32`",
+        ),
+        (
+            "(fn _start () void (let (x f32) 0.5f16) (sys.exit 0))",
+            "E_LEX_INVALID_CHAR",
+            "недопустимый символ `f`",
+        ),
+        (
+            "(fn _start () void (let (x f32) 0.5 f32) (sys.exit 0))",
+            "E_PARSE_UNEXPECTED_TOKEN",
+            "ожидалась `)`",
+        ),
+    ];
+    for (index, (src, code_expected, message_part)) in cases.iter().enumerate() {
+        let dir = workdir(&format!("e54_07_err_{index}"));
+        let file = dir.join("prog.sl");
+        std::fs::write(&file, src).unwrap();
+        let (code, json) = run_bin(&[file.to_str().unwrap(), "--llm", "--check"]);
+        assert_eq!(code, 1, "{src}: {json}");
+        assert!(
+            json.contains(&format!("\"code\":\"{code_expected}\"")),
+            "{src}: {json}"
+        );
+        assert!(json.contains(message_part), "{src}: {json}");
+        if *code_expected == "E_SEMA_TYPE_MISMATCH" {
+            assert!(
+                json.contains("\"actual\":\"f32\"") || json.contains("\"actual\":\"f64\""),
+                "{src}: {json}"
+            );
+        }
+        if *code_expected == "E_LEX_INVALID_CHAR" {
+            assert!(json.contains("\"character\":\"f\""), "{src}: {json}");
+        }
+    }
+}
+
+/// --dump-spec: float_literals описывает суффикс f32, expressions не
+/// расширены; --context/--opt-report/--explain принимают f32-литерал.
+#[test]
+fn f32_literals_in_dump_spec_and_tools() {
+    let out = Command::new(BIN).arg("--dump-spec").output().unwrap();
+    assert!(out.status.success());
+    let spec = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        spec.contains("суффикс `f32` даёт литерал f32"),
+        "grammar.float_literals: {spec}"
+    );
+    assert!(
+        spec.contains("\"expressions\":[\"int\",\"float\",\"str\",\"ident\",\"call\",\"op_call\"]"),
+        "grammar.expressions изменён"
+    );
+    let dir = workdir("e54_07_tools");
+    let file = dir.join("prog.sl");
+    std::fs::write(
+        &file,
+        "(fn _start () void\n  (let (x f32) 0.5f32)\n  (print.i64 (f32.lt x 1.0f32))\n  (sys.exit 0))\n",
+    )
+    .unwrap();
+    let (code, json) = run_bin(&["--llm", "--context", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{json}");
+    assert!(json.contains("\"status\":\"ok\""), "{json}");
+    let (code, json) = run_bin(&[file.to_str().unwrap(), "--llm", "--opt-report"]);
+    assert_eq!(code, 0, "{json}");
+    assert!(json.contains("\"status\":\"ok\""), "{json}");
+    let (code, json) = run_bin(&[file.to_str().unwrap(), "--llm", "--explain"]);
+    assert_eq!(code, 0, "{json}");
+    assert!(json.contains("\"status\":\"ok\""), "{json}");
+}

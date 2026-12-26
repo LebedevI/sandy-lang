@@ -222,6 +222,7 @@ pub fn same_expr(a: &Val, b: &Val) -> bool {
         (Val::Const { value: x, .. }, Val::Const { value: y, .. }) => match (&x.value, &y.value) {
             (ConstValue::Int(u), ConstValue::Int(v)) => u == v,
             (ConstValue::Float(u), ConstValue::Float(v)) => u.to_bits() == v.to_bits(),
+            (ConstValue::Float32(u), ConstValue::Float32(v)) => u.to_bits() == v.to_bits(),
             (ConstValue::Str(u), ConstValue::Str(v)) => u == v,
             _ => false,
         },
@@ -287,7 +288,11 @@ fn conv_arg_ok(op: &str, arg: &Val, scope: &BTreeMap<SlotId, Ty>, ind: SlotId) -
 
 fn is_scalar_expr(e: &Val, ty: Ty, scope: &BTreeMap<SlotId, Ty>, ind: SlotId) -> bool {
     match e {
-        Val::Const { value, .. } => ty == Ty::F64 && matches!(value.value, ConstValue::Float(_)),
+        Val::Const { value, .. } => match ty {
+            Ty::F64 => matches!(value.value, ConstValue::Float(_)),
+            Ty::F32 => matches!(value.value, ConstValue::Float32(_)),
+            _ => false,
+        },
         Val::Slot { id, .. } => *id != ind && scope.get(id) == Some(&ty),
         Val::Op { op, args, .. } => {
             let prefix = match ty {
@@ -1194,7 +1199,12 @@ impl<'a> LoopParser<'a> {
         let scalar = self.elem.scalar;
         match e {
             Val::Const { value, span } => {
-                if matches!(value.value, ConstValue::Float(_)) && scalar == Ty::F64 {
+                let scalar_ok = match scalar {
+                    Ty::F64 => matches!(value.value, ConstValue::Float(_)),
+                    Ty::F32 => matches!(value.value, ConstValue::Float32(_)),
+                    _ => false,
+                };
+                if scalar_ok {
                     Ok(())
                 } else {
                     Err(expr_fail(

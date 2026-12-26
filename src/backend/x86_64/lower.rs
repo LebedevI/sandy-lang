@@ -128,6 +128,10 @@ fn const_expr(c: &Const, span: Span) -> Expr {
             value: *value,
             span,
         },
+        ConstValue::Float32(value) => Expr::Float32 {
+            value: *value,
+            span,
+        },
         ConstValue::Str(value) => Expr::Str {
             value: value.clone(),
             span,
@@ -277,6 +281,7 @@ fn const_is_zero(c: &Const) -> bool {
     match &c.value {
         ConstValue::Int(v) => *v == 0,
         ConstValue::Float(v) => v.to_bits() == 0,
+        ConstValue::Float32(v) => v.to_bits() == 0,
         ConstValue::Str(_) => false,
     }
 }

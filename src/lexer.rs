@@ -15,6 +15,8 @@ pub enum Tok {
     Ident(String),
     Int(i64),
     Float(f64),
+    /// Вещественный литерал с суффиксом `f32` (значение уже округлено до f32).
+    Float32(f32),
     /// Строковый литерал: уже раскодированные байты (UTF-8 источника).
     Str(String),
     Eof,
@@ -28,6 +30,7 @@ impl Tok {
             Tok::Ident(s) => format!("идентификатор `{s}`"),
             Tok::Int(v) => format!("число `{v}`"),
             Tok::Float(v) => format!("число `{v}`"),
+            Tok::Float32(v) => format!("число `{v}f32`"),
             Tok::Str(_) => "строка".into(),
             Tok::Eof => "конец файла".into(),
         }
@@ -194,15 +197,32 @@ pub fn tokenize_file(src: &str, file_id: u32) -> Result<Vec<Token>, Vec<LexError
                     }
                     let text: String = chars[i..end].iter().collect();
                     match parse_number(&text) {
-                        Some(Tok::Int(v)) => out.push(Token {
+                        NumberResult::Int(v) => out.push(Token {
                             kind: Tok::Int(v),
                             span: start,
                         }),
-                        Some(Tok::Float(v)) => out.push(Token {
+                        NumberResult::Float(v) => out.push(Token {
                             kind: Tok::Float(v),
                             span: start,
                         }),
-                        _ => errs.push(
+                        NumberResult::Float32(v) => out.push(Token {
+                            kind: Tok::Float32(v),
+                            span: start,
+                        }),
+                        NumberResult::BadChar(c, offset) => {
+                            let mut bad_span = start;
+                            bad_span.col = start.col + offset as u32;
+                            errs.push(
+                                Diagnostic::source(
+                                    DiagnosticCode::LexInvalidChar,
+                                    Stage::Lex,
+                                    bad_span,
+                                    format!("недопустимый символ `{c}`"),
+                                )
+                                .with_detail("character", c.to_string()),
+                            );
+                        }
+                        NumberResult::Invalid => errs.push(
                             Diagnostic::source(
                                 DiagnosticCode::LexInvalidNumber,
                                 Stage::Lex,
@@ -251,24 +271,65 @@ pub fn tokenize_file(src: &str, file_id: u32) -> Result<Vec<Token>, Vec<LexError
     if errs.is_empty() { Ok(out) } else { Err(errs) }
 }
 
-fn parse_number(text: &str) -> Option<Tok> {
+enum NumberResult {
+    Int(i64),
+    Float(f64),
+    Float32(f32),
+    /// Буква вне числа (например, `f16` в `0.5f16`): позиция от начала токена.
+    BadChar(char, usize),
+    Invalid,
+}
+
+fn parse_number(text: &str) -> NumberResult {
     let (neg, body) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text.strip_prefix('+').unwrap_or(text)),
     };
 
     if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        let v = i64::from_str_radix(hex, 16).ok()?;
-        return Some(Tok::Int(if neg { -v } else { v }));
+        return match i64::from_str_radix(hex, 16) {
+            Ok(v) => NumberResult::Int(if neg { -v } else { v }),
+            Err(_) => NumberResult::Invalid,
+        };
     }
     if let Some(bin) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
-        let v = i64::from_str_radix(bin, 2).ok()?;
-        return Some(Tok::Int(if neg { -v } else { v }));
+        return match i64::from_str_radix(bin, 2) {
+            Ok(v) => NumberResult::Int(if neg { -v } else { v }),
+            Err(_) => NumberResult::Invalid,
+        };
+    }
+    if let Some(base) = body.strip_suffix("f32") {
+        if !(base.contains('.') || base.contains('e') || base.contains('E')) {
+            return NumberResult::Invalid;
+        }
+        let sign = if neg { "-" } else { "" };
+        return match format!("{sign}{base}").parse::<f32>() {
+            Ok(v) => NumberResult::Float32(v),
+            Err(_) => NumberResult::Invalid,
+        };
+    }
+    // Суффикс/буквы, отличные от f32, — недопустимый символ (0.5f16 и т.п.).
+    let chars: Vec<char> = body.chars().collect();
+    for (index, c) in chars.iter().enumerate() {
+        let ok = c.is_ascii_digit()
+            || *c == '.'
+            || *c == 'e'
+            || *c == 'E'
+            || ((*c == '+' || *c == '-') && index > 0)
+            || ((*c == '+' || *c == '-') && index == 0 && text.starts_with('+'));
+        if !ok {
+            let offset = index + if text.len() == body.len() { 0 } else { 1 };
+            return NumberResult::BadChar(*c, offset);
+        }
     }
     if body.contains('.') || body.contains('e') || body.contains('E') {
-        let v: f64 = text.parse().ok()?;
-        return Some(Tok::Float(v));
+        return match text.parse::<f64>() {
+            Ok(v) => NumberResult::Float(v),
+            Err(_) => NumberResult::Invalid,
+        };
     }
-    let v: i64 = body.parse().ok()?;
-    Some(Tok::Int(if neg { -v } else { v }))
+    match body.parse::<i64>() {
+        Ok(v) => NumberResult::Int(if neg { -v } else { v }),
+        Err(_) => NumberResult::Invalid,
+    }
 }

@@ -514,7 +514,7 @@ impl<'a> CoverageWalk<'a> {
 
     fn expr(&mut self, expr: &Expr) {
         match expr {
-            Expr::Int { .. } | Expr::Float { .. } | Expr::Ident { .. } => {}
+            Expr::Int { .. } | Expr::Float { .. } | Expr::Float32 { .. } | Expr::Ident { .. } => {}
             Expr::Str { .. } => self.note_level("L3"),
             Expr::Call { op, args, span } => {
                 self.record_op(op, span.line, span.col);

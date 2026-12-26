@@ -619,6 +619,7 @@ impl<'a> Interp<'a> {
         match e {
             Expr::Int { value, .. } => Ok(SlotValue::Scalar(Value::I64(*value))),
             Expr::Float { value, .. } => Ok(SlotValue::Scalar(Value::F64(*value))),
+            Expr::Float32 { value, .. } => Ok(SlotValue::Scalar(Value::F32(*value))),
             Expr::Str { value, .. } => {
                 let addr = self.memory.intern_string(value).map_err(mem_err)?;
                 Ok(SlotValue::Scalar(Value::Ptr(addr)))

@@ -50,8 +50,10 @@ pub struct Slot {
 pub enum ConstValue {
     /// Целочисленный литерал (тип в [`Const::ty`]: `i64`, `u64` или `ptr`).
     Int(i64),
-    /// Вещественный литерал (всегда `f64`).
+    /// Вещественный литерал без суффикса (`f64`).
     Float(f64),
+    /// Вещественный литерал с суффиксом `f32` (точные биты f32).
+    Float32(f32),
     /// Строковый литерал (тип `ptr`, текст хранится для lowering).
     Str(String),
 }
@@ -72,11 +74,19 @@ impl Const {
         }
     }
 
-    /// Вещественная константа (`f64` — других литералов в языке нет).
+    /// Вещественная константа `f64`.
     pub fn float(value: f64) -> Const {
         Const {
             ty: Ty::F64,
             value: ConstValue::Float(value),
+        }
+    }
+
+    /// Вещественная константа `f32` (суффикс `f32`).
+    pub fn float32(value: f32) -> Const {
+        Const {
+            ty: Ty::F32,
+            value: ConstValue::Float32(value),
         }
     }
 
@@ -97,6 +107,7 @@ impl Const {
             (ConstValue::Int(_), Ty::I64) => true,
             (ConstValue::Int(value), Ty::U64 | Ty::Ptr) => *value >= 0,
             (ConstValue::Float(_), Ty::F64) => true,
+            (ConstValue::Float32(_), Ty::F32) => true,
             (ConstValue::Str(_), Ty::Ptr) => true,
             _ => false,
         }

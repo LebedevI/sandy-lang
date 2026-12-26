@@ -215,6 +215,11 @@ pub enum Expr {
         value: f64,
         span: Span,
     },
+    /// Вещественный литерал `...f32`; значение уже f32, биты точные.
+    Float32 {
+        value: f32,
+        span: Span,
+    },
     Ident {
         name: String,
         span: Span,
@@ -236,6 +241,7 @@ impl Expr {
         match self {
             Expr::Int { span, .. } => *span,
             Expr::Float { span, .. } => *span,
+            Expr::Float32 { span, .. } => *span,
             Expr::Ident { span, .. } => *span,
             Expr::Str { span, .. } => *span,
             Expr::Call { span, .. } => *span,

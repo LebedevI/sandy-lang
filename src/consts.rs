@@ -187,7 +187,7 @@ fn subst_expr(expr: &mut Expr, map: &BTreeMap<String, i64>) {
                 subst_expr(arg, map);
             }
         }
-        Expr::Int { .. } | Expr::Float { .. } | Expr::Str { .. } => {}
+        Expr::Int { .. } | Expr::Float { .. } | Expr::Float32 { .. } | Expr::Str { .. } => {}
     }
 }
 

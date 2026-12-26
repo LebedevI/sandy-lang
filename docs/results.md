@@ -2590,3 +2590,42 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   ./scripts/ci.sh` — `CI OK` (44/44 сборок, `check-elf` 44/0, детерминизм,
   `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`, MCP, AI-документация);
   GitHub Actions run 51938036952 (`b99e4ab`) — success.
+
+## Этап 54, пункт E54-07 — f32-литералы — 26.12.2026
+
+* **Что сделано**: `Tok::Float32(f32)` и `Expr::Float32 { value: f32, span }`;
+  лексер выделяет суффикс `f32` у вещественного токена (с `.`/`e`/`E`, включая
+  отрицательные и экспоненту: `0.5f32`, `-0.25f32`, `1e-3f32`) и парсит
+  прямо в `f32` (без двойного округления через f64); неизвестный суффикс
+  (`0.5f16`) — `E_LEX_INVALID_CHAR` (`details.character`), `0.5 f32` —
+  `E_PARSE_UNEXPECTED_TOKEN`. Обновлены все матчи AST: `sema` (`Ty::F32`,
+  смешение f64/f32 — `E_SEMA_TYPE_MISMATCH` с `actual/expected`), `interp`
+  (`Value::F32`), `consts`/`scope`/`verify`; IR — `ConstValue::Float32(f32)`,
+  `Const::float32`, проверка `Float32`↔`F32` в `is_well_typed`, фильтр
+  скалярных выражений/векторизации `plan`; backend — `f32_const` (`dd`
+  точных битов, `vmovss`), `lower::const_expr`/`const_is_zero`. `slref`
+  возвращает те же биты, что натив; `--verify --allow-exec` — `verified`.
+* **Спецификация/документация**: `grammar.float_literals` = «токен с
+  `.`/`e`/`E`; по умолчанию f64, суффикс `f32` даёт литерал f32»;
+  `grammar.expressions` не расширен; `type_rules` обновлены; `SPEC.md` (§2,
+  §3, §12 п.8), `docs/ai/{language-overview,generation-guide}.md`, `AGENTS.md`,
+  планы, `STATUS.md`.
+* **Тесты**: +4 e2e в `tests/e2e_stage54.rs` (всего 34): точные биты
+  `0.1f32` (`0x3dcccccd`), `1.0f32` (`0x3f800000`), `3.14159265f32`
+  (`0x40490fdb`), `-0.25f32` (`0xbe800000`), `1e-3f32` (`0x3a83126f`),
+  `f32.lt/add/mul`, `slref`-дифференциал и `--verify` в default/`--bounds-check`;
+  параметры/возвраты/`inline fn`/`vec.splat` (`vec4f`) с контекстом;
+  матрица диагностик (f64←f32, f32←f64, смешение в `f32.add`/`f64.add`,
+  `0.5f16`, `0.5 f32`); `--dump-spec`, `--context`, `--opt-report`, `--explain`.
+  Итого **590 тестов (529 интеграционных + 61 unit), 73 suites, 67
+  тест-файлов**; `src_loc` 32 647.
+* **Инварианты**: baseline `.asm` 29/29 побайтово совпал со сборкой `HEAD
+  4c82c41` (сводный sha256
+  `d47f103b4ef038f580e4c2547c9845797e1de7479a53b139487bb5a1c4803e1f`);
+  `--dump-spec` — **39 043 Б**, sha256
+  `65a9e3aa00c32795f8f83368c88abb501d554d626d4dc69f0b4fcbf346c2569e`
+  (было 38 939 Б `826b3389…`); константы `e2e_stage55/58` и
+  `docs/ai/language-spec.json` обновлены; `spec_version` 4, схема 3,
+  `operations` 176, `types` 11 не менялись; контекст на 4000 токенов для
+  `projects/mlp_engine/mlp_engine.sl` сохраняет `source` (38/38,
+  `estimated_tokens` 3945).

@@ -145,7 +145,7 @@ impl Resolver {
                     self.expr(arg);
                 }
             }
-            Expr::Int { .. } | Expr::Float { .. } | Expr::Str { .. } => {}
+            Expr::Int { .. } | Expr::Float { .. } | Expr::Float32 { .. } | Expr::Str { .. } => {}
         }
     }
 }
