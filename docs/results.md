@@ -2660,3 +2660,8 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
 * **Этап 54 завершён**: E54-01…E54-08 закрыты 23–26.12.2026; все критерии
   приёмки проверены (`cargo test`, `scripts/ci.sh` — `CI OK`, baseline
   `.asm`, GitHub Actions), следующий этап не назначен.
+* **Проверки**: `cargo fmt --check`, `env -u DISPLAY cargo test` — 591 passed
+  / 0 failed / 73 suites; `env -u DISPLAY ./scripts/ci.sh` — `CI OK` (44/44
+  сборок, `check-elf` 44/0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`,
+  `status.py --check`, MCP, AI-документация); GitHub Actions run 51942848007
+  (`78cbab6`) — success.
