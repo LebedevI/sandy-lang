@@ -341,7 +341,7 @@ Options{…})`, один JSON-объект в stdout, код 0/1, артефак
 stderr пуст; ошибки IO/лексер/sema — `status:"error"`, пустые `candidates`/
 `passes`, код 1; `.asm` 29/29 и `--opt-report`/отчёт сборки схемы 3
 побайтово совпали с HEAD `fb0c2b0`; `cargo test` — 529 тестов, 70 suites;
-`scripts/ci.sh` — `CI OK`; GitHub Actions run дополняется после push.
+`scripts/ci.sh` — `CI OK`; GitHub Actions run 51902864215 — success (`26ede89`).
 
 ### E51-04. Тесты `tests/e2e_stage51.rs` + смоук CI
 

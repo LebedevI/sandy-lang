@@ -2061,7 +2061,7 @@ GitHub Actions: run 51901192520 — success (`750b06d`); локально `CI OK
 
 ## Этап 51, подэтап E51-03 — CLI `--llm --explain`, capabilities и справка — 26.12.2026
 
-GitHub Actions: run дополняется после push; локально `CI OK`.
+GitHub Actions: run 51902864215 — success (`26ede89`); локально `CI OK`.
 
 * **Код**: `src/main.rs` — `Options::explain`, `--explain` в `parse_args`
   (проверка после `--opt-report` и до `--dump-spec`; в блоки `--verify`,
