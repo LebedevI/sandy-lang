@@ -2274,4 +2274,5 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   (docs/ai/* и итоговая приёмка)`). `AGENTS.md` и `docs/audit-stage-46.md` не
   изменялись.
 * **Проверки**: `cargo fmt --check`, `cargo build --release`, `cargo test`,
-  `env -u DISPLAY ./scripts/ci.sh` — `CI OK`; GitHub Actions — см. ниже.
+  `env -u DISPLAY ./scripts/ci.sh` — `CI OK`; GitHub Actions run 51912082341 —
+  success (`6f49a3f`).

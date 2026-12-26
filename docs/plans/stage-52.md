@@ -396,5 +396,5 @@ $WORK/mcp-src --allow-exec` с `TMPDIR=$WORK/mcp-tmp`, копией
   `AGENTS.md` и `docs/audit-stage-46.md` не изменялись.
 * **Проверки**: `cargo fmt --check`, `cargo build --release`, `cargo test` —
   зелёные; `env -u DISPLAY ./scripts/ci.sh` — `CI OK`; `.asm` 29/29 побайтово
-  равны сборке HEAD `85db02e`; GitHub Actions — success (см.
-  [`docs/results.md`](../results.md)).
+  равны сборке HEAD `85db02e`; GitHub Actions run 51912082341 — success
+  (`6f49a3f`; см. [`docs/results.md`](../results.md)).
