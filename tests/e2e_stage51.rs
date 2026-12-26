@@ -2032,3 +2032,97 @@ fn explain_docs_and_spec() {
         "docs/ci.md: нет строки шага"
     );
 }
+
+// ---------- 10. закрытие этапа в документации ----------
+
+#[test]
+fn stage_closed_in_docs() {
+    let plan = read("docs/plans/stage-51.md");
+    assert!(plan.contains("Статус: **завершён"), "stage-51.md: статус");
+    assert!(plan.contains("E51-05"), "stage-51.md: нет E51-05");
+    assert!(plan.contains("Результат этапа"), "stage-51.md: нет итога");
+    assert!(plan.contains("A46-06"), "stage-51.md: нет A46-06");
+    assert!(
+        !plan.contains("Не начат."),
+        "stage-51.md: осталась заглушка"
+    );
+
+    let plans = read("docs/plans/README.md");
+    let line = plans
+        .lines()
+        .find(|line| line.contains("[51](stage-51.md)"))
+        .expect("docs/plans/README.md: нет строки 51");
+    assert!(line.contains("Завершён 26.12.2026"), "{line}");
+    assert!(line.contains("539 тестов"), "{line}");
+
+    let roadmap = read("docs/plans/ROADMAP-AI.md");
+    assert!(
+        roadmap.contains("Первый следующий этап: **52** (MCP-сервер"),
+        "ROADMAP-AI: следующий этап не 52"
+    );
+    assert!(
+        !roadmap.contains("Первый следующий этап: **51**"),
+        "ROADMAP-AI: остался следующий этап 51"
+    );
+    assert!(
+        roadmap.contains("этап 51 завершён"),
+        "ROADMAP-AI: статус этапа 51"
+    );
+    let stage51 = roadmap
+        .split("### Этап 51. Объяснимость оптимизаций")
+        .nth(1)
+        .expect("ROADMAP-AI: нет раздела этапа 51")
+        .split("### Этап 52.")
+        .next()
+        .unwrap();
+    assert!(
+        stage51.contains("(завершён 26.12.2026"),
+        "ROADMAP-AI: план этапа 51 не помечен завершённым"
+    );
+    assert!(
+        !stage51.contains("- [ ]"),
+        "ROADMAP-AI: в этапе 51 остались незакрытые пункты"
+    );
+    assert!(
+        stage51.contains("38 099") && stage51.contains("b235aa4b"),
+        "ROADMAP-AI: нет чисел --dump-spec"
+    );
+
+    let results = read("docs/results.md");
+    assert!(
+        results.contains("## Этап 51 — завершён 26.12.2026"),
+        "docs/results.md: нет итогового раздела этапа 51"
+    );
+    assert!(
+        results.contains("b235aa4b4fa15b106a5295cccc8a85434711cb8fcb456c8f7be0a065656049cc"),
+        "docs/results.md: нет sha --dump-spec"
+    );
+    assert!(results.contains("A46-06"), "docs/results.md: нет A46-06");
+
+    let ci = read("docs/ci.md");
+    assert!(
+        ci.contains("этап 51 завершён"),
+        "docs/ci.md: нет статуса завершения этапа 51"
+    );
+    assert!(ci.contains("539 тестов"), "docs/ci.md: счётчик тестов");
+
+    let status = read("STATUS.md");
+    assert!(status.contains("A46-06"), "STATUS.md: нет A46-06");
+    assert!(
+        status.contains("Этап 51 завершён"),
+        "STATUS.md: нет закрытия этапа 51"
+    );
+
+    let docs = read("docs/README.md");
+    assert!(
+        docs.contains("этапы 46–51 завершены"),
+        "docs/README.md: нет статуса этапов 46–51"
+    );
+
+    let readme = read("README.md");
+    assert!(
+        readme.contains("Этап 51 завершён"),
+        "README.md: нет закрытия"
+    );
+    assert!(readme.contains("539 тестами"), "README.md: счётчик");
+}

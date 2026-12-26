@@ -1635,9 +1635,10 @@ fn stage50_docs_and_registries_closed() {
     assert!(stage.contains("## Результат этапа"));
 
     let roadmap = read("docs/plans/ROADMAP-AI.md");
+    // После закрытия этапа 51 (26.12.2026) первым следующим стал этап 52.
     assert!(
-        roadmap.contains("Первый следующий этап: **51**"),
-        "ROADMAP-AI обязан указать следующий этап 51"
+        roadmap.contains("Первый следующий этап: **52**"),
+        "ROADMAP-AI обязан указать следующий этап 52"
     );
     assert!(roadmap.contains("### Этап 50."));
     assert!(roadmap.contains("- [x] Добавить CLI-интерфейс верификации"));

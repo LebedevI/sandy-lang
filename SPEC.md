@@ -1930,6 +1930,12 @@ front-end (`lexer`, `parser`, `ast`, `sema`) модель использоват
 Генератор `slgen` (этап 39, L6 — этап 43) реализует уровни L1–L6 (см. §13.6), модель
 исполняет их (`eval` + `run_program`).
 
+AI-команды (§10) не обращаются к эталонной модели и работают поверх
+стабильных JSON-контрактов: `--dump-spec`, `--context`, `--dump-capabilities`,
+`--verify` (сравнивает наблюдение модели L1–L5 с нативным ELF), `--opt-report`
+и `--explain` (этап 51) — решение об оптимизации, причина, `affected`,
+`target_forms`, `alias` и `constraints` (§10.6).
+
 Вне модели (генератор такие операции не порождает): `time.*`,
 `sys.clock_gettime`, `thread.spawn`, `sys.futex_*`, `cpu.pause`, сетевые
 syscall'ы (`sys.socket`/`bind`/`connect`/`accept`/`setsockopt`/`listen`),

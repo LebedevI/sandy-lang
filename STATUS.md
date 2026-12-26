@@ -22,7 +22,7 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 538 (integration: 483, unit: 55)
+- tests: 539 (integration: 484, unit: 55)
 - test_files: 65
 - examples: 6
 - projects: 16
@@ -246,6 +246,14 @@
   сверка `target_forms` с `.asm`, SPEC/README/STATUS/ci.md/ci.sh);
   `scripts/ci.sh` — шаг «Объяснение оптимизаций» (`explain-src`); SPEC §9.3/
   §10/§10.6; 538 тестов, 71 suites, 65 тест-файлов.
+* Этап 51 завершён (E51-05, 26.12.2026): `--llm --explain` (схема 1,
+  `kind: "explain"`) — каталог 8 видов/12 причин/6 ограничений и файловый
+  отчёт (13 полей кандидата, `passes[]` из 7 проходов со `sites`, `summary`);
+  `capabilities` — 19 полей с `explain: true`, `ai_commands` — MCP (52) и
+  `docs/ai/*` (53); `--dump-spec` 38 099 Б sha256 `b235aa4b…`; SPEC §9.3,
+  §10, §10.1, §10.3, §10.5, §10.6, §13.1; закрыт `A46-06`; 539 тестов (484
+  интеграционных + 55 unit), 71 suites, 65 тест-файлов; `.asm` 29/29, `--opt-report` и отчёт сборки
+  схемы 3 побайтово равны HEAD `d7ee9bf`; `scripts/ci.sh` — `CI OK`.
 * IR-путь по умолчанию (E58-07, 25.12.2026): удалены `src/inline.rs`,
   `src/vectorize.rs`, `src/backend/x86_64/peephole.rs` и AST-кодоген в
   `codegen.rs`; флаг `--ir` убран из CLI (неизвестная опция, код 2);
@@ -401,9 +409,9 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
    экспериментальный backend; предусловия — IR и семантика `vec.*`).
 2. Этапы 51–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
    (реестр пробелов `A46-01…A46-12` — в
-   [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): следующий — этап 51
-   (объяснимость оптимизаций), затем MCP (52), `docs/ai/*` и итоговая
-   приёмка (53).
+   [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): этап 51 завершён
+   26.12.2026 (`--llm --explain`, `A46-06` закрыт), следующий — этап 52
+   (MCP-сервер), затем `docs/ai/*` и итоговая приёмка (53).
 3. Этап 54 (E54-02…E54-08) по [`docs/plans/stage-54.md`](docs/plans/stage-54.md) —
    эргономика языка (спил/liveness, области видимости, `const`/`import`,
    stdlib, f32-литералы, документация ловушек; после E58-07 пункты про

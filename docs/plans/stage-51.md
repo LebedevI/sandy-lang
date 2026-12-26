@@ -1,6 +1,6 @@
 # Этап 51. Объяснимость оптимизаций
 
-Статус: **в работе (E51-01…E51-04 закрыты 26.12.2026; E51-05 запланирован)**.
+Статус: **завершён (E51-01…E51-05 закрыты 26.12.2026)**.
 Основание: [`docs/plans/ROADMAP-AI.md`](ROADMAP-AI.md) (этап 51),
 [`docs/audit-stage-46.md`](../audit-stage-46.md) (пробел `A46-06`),
 [`ARCH.md`](../../ARCH.md) §9; предшественники — этап 57 (`--llm --opt-report`,
@@ -432,7 +432,7 @@ alias/constraints/target_forms»), новый §10.6 (оба `scope`, поряд
 интеграционных + 55 unit), `test_files` 65; `scripts/ci.sh` — `CI OK`;
 GitHub Actions run 51904307498 — success (`5f94f5d`).
 
-### E51-05. Документация и закрытие
+### E51-05. Документация и закрытие — [x] закрыт 26.12.2026
 
 * `SPEC.md`: §9.3 — ссылка на `--explain` и таблица «причина → alias /
   constraints / target_forms»; новый §10.6 «Объяснение оптимизаций
@@ -455,6 +455,22 @@ GitHub Actions run 51904307498 — success (`5f94f5d`).
   `--opt-report`/отчёта сборки со сборкой HEAD `d7ee9bf`; `cargo test` без
   `--no-fail-fast`; коммит «Этап 51: …», push, GitHub Actions, отдельный
   docs-коммит с номером run.
+
+**Результат E51-05 (26.12.2026):** SPEC §13.1 (AI-команды включая
+`--explain`), README (CLI-примеры, опции, таблица модулей, абзац этапа,
+счётчики), STATUS (`status.py --write`; 19 полей capabilities с
+`explain: true`; пункт «Ближайшие приоритеты»: этап 51 завершён, следующий —
+52), `docs/README.md`, `docs/ci.md`, `docs/results.md` (итоговый раздел этапа
+51), `docs/plans/README.md` (строка 51 «Завершён 26.12.2026»),
+`docs/plans/ROADMAP-AI.md` (этап 51 закрыт, `Первый следующий этап: **52**`),
+10-й тест `e2e_stage51::stage_closed_in_docs`. `AGENTS.md` и
+`docs/audit-stage-46.md` не изменялись; `e2e_stage48`/`e2e_stage50` —
+указатель следующего этапа в ROADMAP-AI обновлён на 52 (закрытие `A46-06` зафиксировано в
+`docs/results.md` и `STATUS.md`). Финальный прогон: `cargo fmt --check`,
+`cargo build --release`, `.asm` 29/29 и `--opt-report`/отчёт сборки схемы 3
+побайтово равны HEAD `d7ee9bf`, `cargo test` — **539 тестов, 71 suites**
+(484 интеграционных + 55 unit), `env -u DISPLAY ./scripts/ci.sh` — `CI OK`;
+GitHub Actions run дополняется после push.
 
 ## Границы этапа (сознательно не делаем)
 
@@ -517,6 +533,51 @@ GitHub Actions run 51904307498 — success (`5f94f5d`).
 
 ## Результат этапа
 
-Не начат. Фактические числа, новые размер/sha `--dump-spec`, счётчики тестов и
-номер успешного прогона GitHub Actions записываются сюда и в
-[`docs/results.md`](../results.md) по завершении.
+**Завершён 26.12.2026** (E51-01…E51-05), закрыт пробел `A46-06`.
+
+* **Команда**: `sandyc [<файл.sl>] --llm --explain` (или
+  `--diagnostics=json --explain`) — один детерминированный JSON схемы 1
+  (`schema_version: 1`, `kind: "explain"`), `stderr` пуст, код 0/1/2,
+  артефактов нет. Без файла — `scope: "catalog"` (8 видов оптимизаций, 12
+  причин с категориями, 4 стратегии, 6 кодов ограничений, `target`); с файлом
+  — `scope: "file"` (`options`, `summary {candidates, applied, rejected,
+  passes_applied}`, `candidates[]` из 13 полей: `function`, `optimization`,
+  `status`, `reason`, `category`, `strategy`, `span`, `loop_span`,
+  `affected[]`, `target_forms[]` из реально созданных понижением `avx.*`/
+  `sse.*`-операций, `alias`, `constraints`, `estimated_speedup: null`;
+  `passes[]` — 7 записей `{id, stage, applied, sites}`, `applied ==
+  sites.len()`, `inline` с `callee`/`kind: explicit|auto`; `diagnostics[]`
+  схемы 3).
+* **Модули**: `src/explain.rs` (548 строк) + `pub mod explain` в `lib.rs`;
+  `src/main.rs` — `--explain` и правила конфликтов (`E_CLI_CONFLICT` с 12
+  флагами и с `--no-inline`/`--no-vec`/`--vec-reduce` без файла —
+  `conflicts_with: "input"`; без JSON-режима `E_CLI_USAGE`
+  `explain_requires_json_mode`); `src/ir/{loops,plan,inline,opt}.rs` —
+  additive-журналы E51-01 (`LoopExplanation`, `InlineSite`, `PassSite`);
+  `src/spec.rs` — `capabilities.explain: true` (19 полей), `ai_commands` без
+  `--explain`.
+* **Контракты**: `--opt-report` (схема 1) и отчёт сборки (схема 3)
+  побайтово не изменились (эталоны sha256 `f25dbe9c…`/`09503ae1…` на
+  фикстуре `prog.sl` относительно HEAD `d7ee9bf`); `.asm` 29 исходников
+  побайтово совпали с HEAD `d7ee9bf`; `spec_version` 4,
+  `report_schema_version` 3 сохранены; `--dump-spec` — **38 099 Б**, sha256
+  `b235aa4b4fa15b106a5295cccc8a85434711cb8fcb456c8f7be0a065656049cc`;
+  12 причин/4 категории/176 операций не менялись.
+* **Тесты**: `tests/e2e_stage51.rs` — 10 тестов (каталог/детерминизм;
+  применённые стратегии и формы; все 12 причин с точными `span`/`affected`/
+  `alias`/`constraints`; 7 IR-проходов и сайты инлайна; реальные программы,
+  `bench/vs_c/b*.sl` и `slgen` L6 seeds 1..3; ошибки IO/лексер/sema без
+  артефактов; 12 CLI-конфликтов, справка, capabilities/ai_commands и эталоны
+  `--opt-report`/схемы 3; сверка `target_forms` с `.asm`; SPEC/README/
+  STATUS/ci.md/ci.sh; `stage_closed_in_docs`); всего **539 тестов, 71
+  suites** (484 интеграционных + 55 unit), 65 тест-файлов, `src` — 46
+  файлов, 31 490 строк; `scripts/ci.sh` — шаг «Объяснение оптимизаций»
+  (`$WORK/explain-src`).
+* **Документация**: SPEC §9.3 (таблица «причина → alias/constraints/
+  target_forms»), §10/§10.1/§10.3/§10.5/§13.1, новый §10.6; README, STATUS,
+  `docs/README.md`, `docs/ci.md`, `docs/results.md`, `docs/plans/README.md`
+  (строка 51 «Завершён 26.12.2026»), `docs/plans/ROADMAP-AI.md` (этап 51
+  закрыт, `Первый следующий этап: **52**`).
+* **CI**: `cargo fmt --check`, `cargo build --release`, `cargo test` — 0
+  failed; `env -u DISPLAY ./scripts/ci.sh` — `CI OK`; GitHub Actions run
+  дополняется после push (итог — в [`docs/results.md`](../results.md)).

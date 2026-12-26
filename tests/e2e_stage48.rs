@@ -1104,10 +1104,10 @@ fn stage48_docs_and_registry_closed() {
     assert!(row.contains("Завершён"), "строка этапа 48: {row}");
 
     let roadmap = read("docs/plans/ROADMAP-AI.md");
-    // После закрытия этапа 50 первым следующим стал этап 51.
+    // После закрытия этапа 51 первым следующим стал этап 52.
     assert!(
-        roadmap.contains("Первый следующий этап: **51**"),
-        "ROADMAP-AI: не указан следующий этап 51"
+        roadmap.contains("Первый следующий этап: **52**"),
+        "ROADMAP-AI: не указан следующий этап 52"
     );
     let start = roadmap
         .find("### Этап 48.")
