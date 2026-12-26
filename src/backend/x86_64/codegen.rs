@@ -137,6 +137,10 @@ pub struct Codegen {
     /// Слоты/переменные, постоянно живущие в регистрах пула (IR-lowering:
     /// продвижение слотов; ключ — имя слота, как в `slots`).
     promoted: BTreeMap<String, (usize, Ty)>,
+    /// Число одновременно занятых регистров пула (продвинутые слоты +
+    /// временные) в точке последнего отказа `alloc_or` по исчерпанию пула.
+    /// Попадает в `details.live` диагностики `scratch_exhausted`.
+    exhausted_live: usize,
 }
 
 /// Настройки кодогенератора (флаг CLI `--bounds-check`).
@@ -549,13 +553,17 @@ impl Codegen {
     }
 
     fn alloc_or(&mut self, ty: Ty, span: Span) -> Result<usize, CodegenError> {
-        self.alloc(ty).ok_or_else(|| {
-            codegen_error_reason(
-                "scratch_exhausted",
-                "выражение слишком сложное: исчерпан пул скретч-регистров",
-                span,
-            )
-        })
+        match self.alloc(ty) {
+            Some(idx) => Ok(idx),
+            None => {
+                self.exhausted_live = self.int_next + self.vec_next;
+                Err(codegen_error_reason(
+                    "scratch_exhausted",
+                    "выражение слишком сложное: исчерпан пул скретч-регистров",
+                    span,
+                ))
+            }
+        }
     }
 
     fn free(&mut self, ty: Ty, idx: usize) {

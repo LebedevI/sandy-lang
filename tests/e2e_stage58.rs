@@ -22,8 +22,8 @@ const ASM_02_WHILE_SUM_SHA256: &str =
     "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
 const ASM_03_VEC8F_SHA256: &str =
     "304c14eda2c6dca3f85c5d55e2a3003827b18479a3e818d18b189a53edd7a95b";
-const SPEC_BYTES: usize = 38_039;
-const SPEC_SHA256: &str = "51f4744bf75b073f8fa20f4ba18a724476432ec1e471928aecd85f30508f355c";
+const SPEC_BYTES: usize = 38_153;
+const SPEC_SHA256: &str = "059bf1a6ebc99774ce66f33212e81e93cd5431805e4d9c398fcbd76b6a892e78";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

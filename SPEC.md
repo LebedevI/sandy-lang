@@ -1143,9 +1143,16 @@ vec8f, vec4d}`; допустимые подстановки, арность и `
 | `E_SEMA_INVALID_INLINE` | `invalid_inline` | нарушение правил `inline fn` | `function`, `reason` (`start_inline`/`reserved_function_name`/`worker_inline`/`while_condition`/`multiple_returns`/`uses_alloc_aligned`/`recursive`) |
 | `E_SEMA_INVALID_DECLARATION` | `invalid_declaration` | недопустимое объявление или ABI | `reason` (`start_params`/`void_variable`/`reserved_variable_name`/`param_void_type`/`too_many_params`/`empty_function_body`/`missing_return`/`empty_if`/`empty_while`/`call_without_name`/`spawn_without_name`/`spawn_bad_worker`), `function`/`name` (субъект), `expected`/`actual`/`limit` где применимо |
 | `E_SEMA_INVALID_ARGUMENT` | `invalid_argument` | недопустимая форма/константа аргумента | `operation`, `argument`, `expected`, при необходимости `value` |
-| `E_CODEGEN` | `codegen` | ошибка генерации ассемблера | `reason` (`scratch_exhausted`/`no_slot`/`string_literal_required`/`unsupported_operation`/`unknown_float_op`/`unknown_vector_op`/`unknown_aes_op`/`spawn_requires_function_name`/`alloc_requires_constants`/`alloc_invalid_constants`/`call_requires_function_name`/`function_not_found`/`too_many_int_args`/`too_many_vec_args`), `operation`/`name` при наличии |
+| `E_CODEGEN` | `codegen` | ошибка генерации ассемблера | `reason` (`scratch_exhausted`/`no_slot`/`string_literal_required`/`unsupported_operation`/`unknown_float_op`/`unknown_vector_op`/`unknown_aes_op`/`spawn_requires_function_name`/`alloc_requires_constants`/`alloc_invalid_constants`/`call_requires_function_name`/`function_not_found`/`too_many_int_args`/`too_many_vec_args`), `operation`/`name` при наличии; для `scratch_exhausted` — `function` (имя функции) и `live` (число одновременно занятых регистров пула, целых и векторных, в точке отказа, строкой) |
 | `E_TOOL_NOT_FOUND` | `tool_not_found` | не найден `nasm` или `ld` | `tool` (`nasm`/`ld`), `env` (`SANDY_NASM`/`SANDY_LD`) |
 | `E_TOOL_FAILED` | `tool_failed` | ошибка запуска или ненулевой код инструмента | `tool`, `env`, `reason` (`nonzero_exit`/`spawn_failed`), `exit_code` при ненулевом коде |
+
+`E_CODEGEN` с `reason=scratch_exhausted` — переполнение пула скретч-регистров
+одним выражением при нулевом продвижении слотов: при исчерпании пула
+lowering повторно эмитит функцию с меньшим расписанием продвижения (слоты
+спиливаются в кадр), поэтому ошибка остаётся только для слишком глубокого
+одиночного выражения; `details.function`/`details.live` называют функцию и
+число одновременно занятых регистров пула.
 
 Отображение `code → kind` зафиксировано: каждый из 23 кодов отображается ровно
 в один из 19 типов; категорий `applied`/`unsafe`/`unsupported`/

@@ -1383,12 +1383,18 @@ fn emit_module_with_caps(
         int_ty: [Ty::I64; 9],
         vec_ty: [Ty::Void; crate::target::VEC_POOL],
         promoted: BTreeMap::new(),
+        exhausted_live: 0,
     };
     let mut errs = Vec::new();
 
     cg.emit_header_for(module.fns.iter().any(|f| f.name == "_start"));
     for (index, f) in module.fns.iter().enumerate() {
-        if let Err(e) = cg.gen_fn_ir(f, index, int_cap, vec_cap) {
+        if let Err(mut e) = cg.gen_fn_ir(f, index, int_cap, vec_cap) {
+            if e.details.get("reason").map(String::as_str) == Some("scratch_exhausted") {
+                e = e
+                    .with_detail("function", f.name.clone())
+                    .with_detail("live", cg.exhausted_live.to_string());
+            }
             errs.push(e);
         }
     }
@@ -1421,6 +1427,7 @@ impl Codegen {
     ) -> Result<(), CodegenError> {
         self.slots.clear();
         self.promoted.clear();
+        self.exhausted_live = 0;
         self.int_next = 0;
         self.vec_next = 0;
         // _start получает управление от ядра: rsp выровнен по 16, после
