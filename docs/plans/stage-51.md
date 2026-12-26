@@ -279,7 +279,7 @@ explain` в `src/lib.rs`: `EXPLAIN_SCHEMA_VERSION` 1, `KIND = "explain"`,
 тесты `e2e_stage51` — в E51-03/E51-04. `.asm` 29/29 и `--dump-spec`
 (38 126 Б, `c4f54d7f…`) не изменились; `cargo test` — 529 тестов (474
 интеграционных + 55 unit), 70 suites; `scripts/ci.sh` — `CI OK`; GitHub
-Actions run дополняется в `docs/results.md` после push.
+Actions run 51901192520 — success (`750b06d`).
 
 ### E51-03. CLI, `--dump-spec`/`capabilities` и справка
 
