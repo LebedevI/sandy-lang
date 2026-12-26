@@ -23,6 +23,7 @@ pub mod builder;
 pub mod dump;
 pub mod inline;
 pub mod inst;
+pub mod liveness;
 pub mod loops;
 pub mod opt;
 pub mod plan;
@@ -33,6 +34,10 @@ pub use block::{Block, BlockId, Term};
 pub use builder::build;
 pub use dump::dump;
 pub use inst::{Const, ConstValue, Inst, InstKind, Operand, Rvalue, Slot, SlotId, SlotKind};
+pub use liveness::{
+    BlockLiveness, LiveInterval, Liveness, LivenessOptions, ProgramPoint, Segment,
+    analyze as analyze_liveness, dump as dump_liveness,
+};
 pub use opt::optimize;
 pub use verify::verify;
 

@@ -15,6 +15,42 @@ pub mod sandybridge;
 
 pub use sandybridge::{INT_POOL, INT_POOL8, INT_POOL16, INT_POOL32, SANDYBRIDGE, VEC_POOL};
 
+/// Физический класс регистров цели.
+///
+/// Понятие цели (этап 61, E61-01): анализ интервалов жизни на IR
+/// архитектурно-нейтрален и различает только два физических класса —
+/// целочисленный (`Gpr`: `i64`/`u64`/`ptr`) и векторный/вещественный (`Xmm`:
+/// `f32`/`f64` и все `vec*`, скаляры и векторы делят один пул xmm/ymm).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RegClass {
+    /// Регистр общего назначения (целое, указатель).
+    Gpr,
+    /// Векторный/вещественный регистр (скалярные float и векторы — общий пул).
+    Xmm,
+}
+
+impl RegClass {
+    /// Класс физического регистра для типа значения (`None` для `void`/`!`).
+    pub fn for_type(ty: crate::ast::Ty) -> Option<RegClass> {
+        use crate::ast::Ty;
+        match ty {
+            Ty::Void | Ty::Never => None,
+            Ty::I64 | Ty::U64 | Ty::Ptr => Some(RegClass::Gpr),
+            Ty::F32 | Ty::F64 | Ty::Vec4i | Ty::Vec4f | Ty::Vec8f | Ty::Vec4d => {
+                Some(RegClass::Xmm)
+            }
+        }
+    }
+
+    /// Стабильное имя класса для дампа.
+    pub fn name(self) -> &'static str {
+        match self {
+            RegClass::Gpr => "gpr",
+            RegClass::Xmm => "vector",
+        }
+    }
+}
+
 /// Регистровые пулы, доступные аллокатору.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Registers {

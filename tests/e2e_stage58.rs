@@ -579,7 +579,7 @@ fn ir_module_is_target_neutral_and_deterministic() {
     let mut files = Vec::new();
     collect_rs(&repo().join("src/ir"), &mut files);
     files.sort();
-    assert_eq!(files.len(), 11, "ожидались 11 файлов src/ir: {files:?}");
+    assert_eq!(files.len(), 12, "ожидались 12 файлов src/ir: {files:?}");
     let names: BTreeSet<String> = files
         .iter()
         .map(|file| file.file_name().unwrap().to_string_lossy().to_string())
@@ -596,6 +596,7 @@ fn ir_module_is_target_neutral_and_deterministic() {
         "inline.rs",
         "loops.rs",
         "plan.rs",
+        "liveness.rs",
     ] {
         assert!(names.contains(need), "нет src/ir/{need}");
     }
