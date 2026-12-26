@@ -8,7 +8,7 @@
 
 ```bash
 ./target/release/sandyc --dump-capabilities          # что умеет компилятор (схема 1)
-./target/release/sandyc --dump-spec                  # машинный манифест языка (схема 4)
+./target/release/sandyc --dump-spec                  # машинный манифест языка (схема 5)
 ./target/release/sandyc prog.sl --llm --context --token-budget 8000   # контекст под бюджет
 ./target/release/sandyc prog.sl --llm --check        # структурированные диагностики (схема 3)
 ./target/release/sandyc prog.sl --llm                # сборка ELF + отчёт схемы 3
@@ -29,7 +29,7 @@ MCP-путь (JSON-RPC 2.0 stdio, те же JSON без изменений):
 |---|---|
 | [`README.md`](README.md) | этот индекс, быстрый старт, компактный системный промпт |
 | [`language-overview.md`](language-overview.md) | цель Sandy Bridge и запреты ISA, типы, формы, sema, память, векторизация, диагностика, CLI/JSON-контракты |
-| [`language-spec.json`](language-spec.json) | побайтовая копия `sandyc --dump-spec` (схема 4); генерируется `scripts/ai-docs.py --write` |
+| [`language-spec.json`](language-spec.json) | побайтовая копия `sandyc --dump-spec` (схема 5); генерируется `scripts/ai-docs.py --write` |
 | [`capabilities.json`](capabilities.json) | побайтовая копия `sandyc --dump-capabilities` (схема 1); генерируется `scripts/ai-docs.py --write` |
 | [`generation-guide.md`](generation-guide.md) | рецепты генерации: корректные и некорректные примеры, типовые ошибки, конверсии, память, SIMD, syscall'ы |
 | [`diagnostics.md`](diagnostics.md) | отчёт схемы 3, все 23 кода диагностик, `details`, `recommendation`, `suggestions` |
@@ -53,7 +53,7 @@ MCP-путь (JSON-RPC 2.0 stdio, те же JSON без изменений):
 без libc.
 
 Источники истины (не выдумывай конструкции и флаги):
-- `docs/ai/language-spec.json` == `sandyc --dump-spec` (схема 4): типы, 176
+- `docs/ai/language-spec.json` == `sandyc --dump-spec` (схема 5): типы, 176
   операций с сигнатурами, грамматика, семантика, лимиты, коды диагностик,
   `capabilities`;
 - `docs/ai/capabilities.json` == `sandyc --dump-capabilities` (схема 1);

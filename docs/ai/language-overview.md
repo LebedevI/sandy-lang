@@ -2,7 +2,7 @@
 
 Сжатая карта языка и контрактов. Полные правила — [`SPEC.md`](../../SPEC.md)
 и машинный манифест [`language-spec.json`](language-spec.json)
-(`sandyc --dump-spec`, схема 4); контракты цели и платформы —
+(`sandyc --dump-spec`, схема 5); контракты цели и платформы —
 [`docs/spec/target-sandybridge.md`](../spec/target-sandybridge.md) и
 [`docs/spec/platform-linux-x86_64.md`](../spec/platform-linux-x86_64.md).
 

@@ -43,7 +43,7 @@ fn dump_spec_baseline_is_schema_3_and_complete() {
     assert!(out.stderr.is_empty(), "stderr должен быть пуст");
     let spec = String::from_utf8(out.stdout).expect("--dump-spec не UTF-8");
 
-    assert!(spec.starts_with("{\"spec_version\":4,\"report_schema_version\":3,"));
+    assert!(spec.starts_with("{\"spec_version\":5,\"report_schema_version\":3,"));
     assert!(spec.contains("\"language\":\"SandyLang\""));
     assert!(spec.contains("\"compiler_version\":\""));
     for key in [

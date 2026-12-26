@@ -379,7 +379,7 @@ fn ai_catalog_complete() {
     );
 
     let spec = parse_json(&String::from_utf8(spec_out.stdout).unwrap());
-    assert_eq!(spec.get("spec_version").number(), 4);
+    assert_eq!(spec.get("spec_version").number(), 5);
     assert_eq!(spec.get("report_schema_version").number(), 3);
     assert_eq!(
         spec.get("compiler_version").string(),
@@ -749,7 +749,7 @@ fn acceptance_scenario_arch18_cli() {
         assert!(c.get(key).bool(), "capabilities.{key}");
     }
     let spec = json_out(&run(&repo(), &["--dump-spec"]));
-    assert_eq!(spec.get("spec_version").number(), 4);
+    assert_eq!(spec.get("spec_version").number(), 5);
     assert!(!spec.get("operations").array().is_empty());
 
     // 2. context (без файла — глобальный срез под бюджет)

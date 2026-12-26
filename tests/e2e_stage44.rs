@@ -902,14 +902,14 @@ fn dump_spec_v2_catalog() {
     );
     let (json, text) = parse_single_json(&first);
 
-    assert_eq!(json.get("spec_version").number(), 4);
+    assert_eq!(json.get("spec_version").number(), 5);
     assert_eq!(json.get("report_schema_version").number(), 3);
     // Порядок полей манифеста зафиксирован (SPEC §10.1): 12 ключей схемы 2
     // без изменений + 7 разделов схемы 3 в фиксированном порядке (этап 47).
     assert_in_order(
         &text,
         &[
-            "\"spec_version\":4",
+            "\"spec_version\":5",
             "\"report_schema_version\":3",
             "\"language\":\"SandyLang\"",
             "\"compiler_version\":",

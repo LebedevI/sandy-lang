@@ -1778,7 +1778,7 @@ fn explain_cli_rules_and_capabilities() {
     // capabilities.explain == true в --dump-spec и --dump-capabilities.
     let spec_text = String::from_utf8(run(&["--dump-spec"], &repo()).stdout).unwrap();
     let spec = parse_json(&spec_text);
-    assert_eq!(spec.get("spec_version").number(), 4);
+    assert_eq!(spec.get("spec_version").number(), 5);
     let capabilities = spec.get("capabilities");
     assert_eq!(capabilities.keys().len(), 19, "число полей capabilities");
     assert!(capabilities.get("explain").bool());

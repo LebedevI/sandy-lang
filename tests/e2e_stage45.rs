@@ -137,7 +137,7 @@ fn status_facts_match_live_truth() {
     let facts = block(&status_text, FACTS_BEGIN, FACTS_END);
 
     assert_eq!(field(&facts, "version"), env!("CARGO_PKG_VERSION"));
-    assert_eq!(field(&facts, "spec_version"), "4");
+    assert_eq!(field(&facts, "spec_version"), "5");
     assert_eq!(field(&facts, "report_schema_version"), "3");
     for (key, expected) in [
         ("types", "11"),

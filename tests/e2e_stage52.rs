@@ -657,7 +657,7 @@ fn mcp_tools_match_cli() {
     // dump_spec
     let spec_text = assert_tool_matches_cli(&dir, "dump_spec", "{}", &["--dump-spec"]);
     let spec = parse_json(&spec_text);
-    assert_eq!(spec.get("spec_version").number(), 4);
+    assert_eq!(spec.get("spec_version").number(), 5);
     assert!(spec.get("capabilities").get("mcp").bool());
 
     // context: глобальный по умолчанию, явный бюджет, локальный по файлу.
@@ -1673,7 +1673,7 @@ fn mcp_spec_capabilities_and_docs() {
     assert_eq!(caps.keys().len(), 19);
     assert!(caps.get("mcp").bool(), "capabilities.mcp должен быть true");
     assert!(caps.get("docs_ai").bool());
-    assert_eq!(spec.get("spec_version").number(), 4);
+    assert_eq!(spec.get("spec_version").number(), 5);
     assert_eq!(spec.get("report_schema_version").number(), 3);
     let ai_commands: Vec<&str> = spec
         .get("unsupported")

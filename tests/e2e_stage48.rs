@@ -373,7 +373,7 @@ fn context_global_schema_and_determinism() {
         &[
             "\"schema_version\":1",
             "\"kind\":\"context\"",
-            "\"spec_version\":4",
+            "\"spec_version\":5",
             "\"compiler_version\":\"",
             "\"status\":\"ok\"",
             "\"scope\":\"global\"",
@@ -908,7 +908,7 @@ fn dump_capabilities_matches_spec() {
         &[
             "\"schema_version\":1",
             "\"kind\":\"capabilities\"",
-            "\"spec_version\":4",
+            "\"spec_version\":5",
             "\"compiler_version\":\"",
             "\"capabilities\":{",
         ],

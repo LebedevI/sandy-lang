@@ -21,7 +21,8 @@
 `target.microarchitecture = "sandybridge"`, `target.features =
 ["x86-64-v2","AVX","SSE4.2","AES-NI","PCLMULQDQ","POPCNT"]`,
 `target.forbidden = ["AVX2","FMA","BMI1","BMI2","AVX-512","VAES"]`,
-`registers.gpr_pool = 9`, `registers.vec_pool = 16`,
+`registers.gpr_pool = 14`, `registers.vec_pool = 16` (списки
+`caller_saved`/`callee_saved`/`scratch`/`vec_scratch` — в §3),
 `vector_width_bits = 256`, `cache_line_bytes = 64`.
 
 ## 2. Что ЗАПРЕЩЕНО (SIGILL на целевом CPU)
@@ -51,7 +52,7 @@
 |---|---|---|
 | Параметры функции | не больше 6 целочисленных (`i64`/`u64`/`ptr`) и не больше 8 векторных/плавающих (`f32`/`f64`/`vec4i`/`vec4f`/`vec8f`/`vec4d`) | [`platform-linux-x86_64.md`](platform-linux-x86_64.md) §3 (ABI) |
 | Вложенность форм/выражений | 256 (`parser::MAX_NESTING`) | [`SPEC.md`](../../SPEC.md) §4.1 |
-| Пул скретч-регистров | 9 целых (`rax`, `rcx`, `rdx`, `rsi`, `rdi`, `r8`–`r11`), 16 векторных (`xmm0`–`xmm15`/`ymm0`–`ymm15`) | [`platform-linux-x86_64.md`](platform-linux-x86_64.md) §3 |
+| Регистровые пулы цели | 14 GPR (`gpr_pool`: 9 caller-saved + 5 callee-saved, `rsp`/`rbp` не аллоцируются), скретч `rcx`/`r11` → 12 аллоцируемых; 16 XMM/YMM (все caller-saved), скретч `xmm14`/`xmm15` → 14 аллоцируемых | [`platform-linux-x86_64.md`](platform-linux-x86_64.md) §3 |
 | Таблица `sys.mmap` (рантайм) | 64 живых записи | [`platform-linux-x86_64.md`](platform-linux-x86_64.md) §4 |
 | Выравнивание стека перед `call` | 16 байт | [`platform-linux-x86_64.md`](platform-linux-x86_64.md) §3 |
 | Кэш-линия | 64 байта | этот файл, §1 |
@@ -79,8 +80,12 @@
 * **Отсутствие FMA/AVX2** означает раздельные умножение и сложение (FMA) и
   только 128-битные целочисленные векторы (AVX2); 256-битные YMM-операции
   допустимы только для `float`/`double`.
-* **Регистровые пулы и память.** Целочисленный пул — 9 регистров, векторный —
-  16; при исчерпании пула значения уходят в стек; см. лимиты выше и ABI
+* **Регистровые пулы и память.** Метаданные цели (E61-02, `--dump-spec` →
+  `registers`): целочисленный пул — 14 GPR (9 caller-saved + 5 callee-saved,
+  скретч `rcx`/`r11` → 12 аллоцируемых), векторный — 16 XMM/YMM (скретч
+  `xmm14`/`xmm15` → 14 аллоцируемых). Текущий кодоген до E61-03 по-прежнему
+  использует прежний пул — 9 целых (`INT_POOL`) и 16 векторных регистров,
+  поэтому `.asm` не меняется; исчерпание пула уводит значения в стек; см. ABI
   [`platform-linux-x86_64.md`](platform-linux-x86_64.md) §3.
 
 ## 5. Переносимые операции `vec.*` (E59-02, ADR-001)

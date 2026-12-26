@@ -969,6 +969,26 @@ stacks + (i + 1) * 65536` на поток (не менее 64 КБ на пото
 Поведение автовекторизации (языковая семантика и условия применимости)
 остаётся в §8.1 ниже.
 
+Регистровые пулы цели (E61-02, метаданные для будущего глобального аллокатора;
+`--dump-spec` → `registers`): целочисленный пул — 14 GPR (`gpr_pool`: все, кроме
+`rsp`/`rbp`), из них 9 caller-saved (`rax`, `rcx`, `rdx`, `rsi`, `rdi`,
+`r8`–`r11`) и 5 callee-saved (`rbx`, `r12`–`r15`); скретч-резерв — 2
+caller-saved (`rcx` для переменных сдвигов `cl` и клоббера syscall, `r11` для
+клоббера syscall и параллельных пересылок) → 12 аллоцируемых GPR. Векторный
+пул — 16 XMM/YMM (все caller-saved, общий для `f32`/`f64` и `vec*`); скретч —
+`xmm14`, `xmm15` → 14 аллоцируемых. Текущий кодоген до E61-03 продолжает
+выбирать регистры из прежнего пула 9 caller-saved GPR (`INT_POOL`), поэтому
+`.asm` не меняется. Фиксированные ограничения инструкций (аргументы `Call` —
+`rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` и `xmm0`–`xmm7`, возврат `rax`/`xmm0`;
+`idiv`/`div` — `rdx:rax`; переменный сдвиг — `cl`; атомики без фиксированных
+регистров; `syscall` — `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, возврат `rax`,
+клоббер `rcx`/`r11`; `thread.spawn`/`clone` — `rdi`, `rsi`, `rdx`, `r10`, `r8`,
+`rax`, клоббер `rcx`/`r11`) описаны в `src/backend/x86_64/abi.rs`. Для
+аллокатора принята консервативная модель клобберов: любой вызов (пользовательская
+функция, `__rt_*`, guard границ, `print.*`) затирает все caller-saved GPR и все
+XMM/YMM; callee-saved GPR сохраняет вызываемый (`__rt_*` в `runtime.rs` их не
+трогают).
+
 ### 8.1. Автовекторизация циклов (`f64`/`f32`)
 
 После явного и автоматического встраивания функций и до генерации кода компилятор распознаёт циклы
@@ -1364,7 +1384,7 @@ sandy-mcp [--sandyc PATH] [--root DIR] [--timeout-ms N] [--allow-exec]
 | `--check` | чтение → лексер → парсер → sema → выход; оптимизации, `.asm`, `.o`, ELF, `nasm` и `ld` не запускаются |
 | `--diagnostics=text\|json` | формат диагностики; по умолчанию `text` |
 | `--llm` | машинный режим для LLM: то же, что `--diagnostics=json` (схема отчёта 3); совместим с `--check`, `-S`, `-o`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--bounds-check`, `-v` (подавляется), `--dump-spec` (этап 47: печатает тот же манифест), `--context` (этап 48) и `--dump-capabilities` (этап 48); несовместим с `--diagnostics=text` |
-| `--dump-spec` | экспортировать машинный манифест (схема 4) без входного `.sl`; `--llm --dump-spec` — то же самое |
+| `--dump-spec` | экспортировать машинный манифест (схема 5) без входного `.sl`; `--llm --dump-spec` — то же самое |
 | `--context` | машинный контекст для LLM (схема 1, §10.2): глобальный без файла или глобальный + локальный по файлу; вывод всегда JSON, артефакты не создаются, `nasm`/`ld` не запускаются; конфликты — §10.2 |
 | `--token-budget N` | бюджет токенов контекста (только с `--context`): целое `256..=200000`, по умолчанию 4000; иначе `E_CLI_USAGE` |
 | `--dump-capabilities` | машинный ответ возможностей (схема 1, §10.3), совпадает с `capabilities` из `--dump-spec`; допустим с `--llm` и без него |
@@ -1439,16 +1459,17 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 `status: "error"`, `reason: "source_too_large"`), не-UTF-8 —
 `details.reason: "invalid_utf8"`, чтение останавливается на `лимит + 1` байте.
 
-### 10.1. Машинная спецификация, схема 4
+### 10.1. Машинная спецификация, схема 5
 
 `sandyc --dump-spec` (и `--llm --dump-spec`) ничего не создаёт, возвращает 0 и
 детерминированно печатает объект с полями в фиксированном порядке: 12 ключей
 схемы 2 без изменений — `spec_version`, `report_schema_version`, `language`,
 `compiler_version`, `target`, `types`, `operations`, `diagnostic_codes`,
 `diagnostic_catalog`, `optimization_categories`, `optimization_reasons`,
-`optimization_catalog`, — и затем 7 разделов схемы 3: `grammar`, `semantics`,
-`memory`, `limits`, `vectorization`, `unsupported`, `capabilities`.
-`spec_version` равен 4 (с E59-02, этап 59б), `report_schema_version` — 3 (формат
+`optimization_catalog`, — затем 7 разделов схемы 3: `grammar`, `semantics`,
+`memory`, `limits`, `vectorization`, `unsupported`, `capabilities`, — и
+добавленный в схеме 5 (E61-02) в конец ключ `registers`.
+`spec_version` равен 5 (с E61-02, этап 61), `report_schema_version` — 3 (формат
 отчёта сборки не менялся); версия компилятора совпадает с `CARGO_PKG_VERSION`.
 
 `target` описывает Linux x86-64 Sandy Bridge, разрешённые `x86-64-v2`, `AVX`,
@@ -1528,6 +1549,13 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
   (`true` с этапа 53),
   `report_schema_version` (3), `model_levels` (`L1`–`L5`) и
   `generator_levels` (`L1`–`L6`).
+* `registers` (схема 5, E61-02) — регистровые пулы цели из
+  `TargetDescription::Registers`: `gpr_pool` (14), `vec_pool` (16),
+  `allocatable_gpr` (12 = 14 − 2 скретча), `allocatable_vec` (14 = 16 − 2
+  скретча), `caller_saved` (`rax`, `rcx`, `rdx`, `rsi`, `rdi`, `r8`–`r11`),
+  `callee_saved` (`rbx`, `r12`–`r15`), `scratch` (`rcx`, `r11`), `vec_scratch`
+  (`xmm14`, `xmm15`). Согласован с `target` (оба строятся из профиля
+  `src/target/sandybridge.rs`).
 
 Старые 12 ключей, их порядок и поля существовавших объектов сохранены; новые
 поля добавлены только в конец объектов (`operations[].category`,
@@ -1561,7 +1589,11 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 размер и sha256 пересчитаны в `docs/results.md`. Этап 59б
 (E59-02) поднял `spec_version` до 4 аддитивно: добавлены пять переносимых
 операций `vec.*` (176 операций) с параметрическим видом `T`/`elem(T)`,
-`type_parameter` и `type_arguments`; `report_schema_version` остался 3.
+`type_parameter` и `type_arguments`; `report_schema_version` остался 3. Этап 61
+(E61-02) поднял `spec_version` до 5 аддитивно: добавлен ключ `registers`
+(пулы, скретч и списки caller/callee-saved GPR, `gpr_pool` 14, `vec_pool` 16)
+после `capabilities`; `report_schema_version` остался 3. Размер 39 299 Б,
+sha256 `3bf6c45d…`.
 
 ### 10.2. Контекстная помощь (`--context`, схема 1)
 
@@ -1571,7 +1603,7 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 (`scope: "file"`, `file` — путь как передан). Команда opt-in: артефакты
 (`.asm`/`.o`/ELF) не создаются, `nasm`/`ld` не запускаются, исходник не
 изменяется. Порядок полей верхнего уровня фиксирован: `schema_version` (1),
-`kind` (`"context"`), `spec_version` (4), `compiler_version`, `status`
+`kind` (`"context"`), `spec_version` (5), `compiler_version`, `status`
 (`"ok"`/`"error"`), `scope`, `file`, `token_budget`, `estimated_tokens`,
 `truncated`, `truncated_sections`, `context`, `diagnostics` (массив объектов
 диагностики текущей схемы отчёта — в v3 со `suggestions`, — пустой при
@@ -1655,7 +1687,7 @@ AST файла входа; ошибка чтения файла/импорта �
 не создаёт, код 0, stderr пуст:
 
 ```json
-{"schema_version":1,"kind":"capabilities","spec_version":4,"compiler_version":"3.1.0","capabilities":{...}}
+{"schema_version":1,"kind":"capabilities","spec_version":5,"compiler_version":"3.1.0","capabilities":{...}}
 ```
 
 `capabilities` — та же функция и порядок полей, что в
@@ -1676,7 +1708,7 @@ AST файла входа; ошибка чтения файла/импорта �
 (или `--diagnostics=json --verify`) — единый воспроизводимый интерфейс
 верификации. Вывод — ровно один JSON-объект схемы **1** одной строкой, stderr
 пуст; `VERIFY_SCHEMA_VERSION = 1`, `kind: "verification"`; это отдельная схема,
-не путать со схемой отчёта сборки 3 и `spec_version` 4. Код возврата: 0 —
+не путать со схемой отчёта сборки 3 и `spec_version` 5. Код возврата: 0 —
 только `status: "verified"`, 1 — любой другой статус, 2 — ошибка CLI/конфликт/
 некорректное значение (существующий JSON-отчёт схемы 3).
 
@@ -1895,7 +1927,7 @@ vectorize. Код 0 при `status: "ok"`, 1 при ошибке исходни�
   (`conflicts_with: "input"`). Совместим с `--llm`/`--diagnostics=json`, а с
   файлом — с `--no-inline`, `--no-vec`, `--vec-reduce`.
 * Новых операций, причин и категорий команда не вводит: `operations` — 176,
-  причины/категории — 12/4, `spec_version` — 4, `report_schema_version` — 3.
+  причины/категории — 12/4, `spec_version` — 5, `report_schema_version` — 3.
 
 ### 10.7. MCP-сервер (`mcp/sandy-mcp`, JSON-RPC 2.0 stdio, этап 52)
 
@@ -1979,7 +2011,7 @@ version}`, `instructions`; до `initialize` допустимы только `in
 `SANDY_LD`, `TMPDIR` (если заданы); лимит входа 2 МиБ и лимиты верификатора — как у CLI (§10, §10.4);
 `verify` исполняет ELF только если сервер запущен с `--allow-exec` (агент не
 может передать `allow_exec` аргументом), отчёт без флага — `policy.execute:
-false`, `status: "denied"`. MCP не меняет компилятор: `spec_version` 4,
+false`, `status: "denied"`. MCP не меняет компилятор: `spec_version` 5,
 `report_schema_version` 3; `capabilities.mcp: true`, с этапа 53
 `capabilities.docs_ai: true` и `unsupported.ai_commands: []`. Документация
 интеграции агента и пример конфигурации MCP-клиента —

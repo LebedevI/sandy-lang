@@ -354,7 +354,7 @@ fn dump_spec_schema4_lists_parametric_vec_ops() {
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout.clone()).unwrap();
     assert!(
-        text.starts_with("{\"spec_version\":4,\"report_schema_version\":3,"),
+        text.starts_with("{\"spec_version\":5,\"report_schema_version\":3,"),
         "{}",
         &text[..80]
     );
@@ -388,9 +388,9 @@ fn dump_spec_schema4_lists_parametric_vec_ops() {
     // --llm --dump-spec побайтово равен обычному.
     let llm = run(BIN, &["--llm", "--dump-spec"], &dir);
     assert_eq!(llm.stdout, out.stdout);
-    // Стабильный help говорит spec_version 4.
+    // Стабильный help говорит spec_version 5.
     let help = run(BIN, &["-h"], &dir);
-    assert!(String::from_utf8_lossy(&help.stdout).contains("spec_version 4"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("spec_version 5"));
 }
 
 #[test]
@@ -418,12 +418,12 @@ fn context_and_capabilities_reflect_vec_ops() {
         "пример должен использовать переносимые vec.*"
     );
     assert!(
-        text.contains("\"spec_version\":4"),
-        "context несёт spec_version 4"
+        text.contains("\"spec_version\":5"),
+        "context несёт spec_version 5"
     );
     let cap = run(BIN, &["--dump-capabilities"], &dir);
     let cap_text = String::from_utf8(cap.stdout).unwrap();
-    assert!(cap_text.contains("\"spec_version\":4"), "{cap_text}");
+    assert!(cap_text.contains("\"spec_version\":5"), "{cap_text}");
 }
 
 #[test]
@@ -573,7 +573,7 @@ fn adr_and_docs_record_e59_02() {
         "### 6.15.",
         "vec.add",
         "vec.splat",
-        "схема 4",
+        "схема 5",
         "type_parameter",
     ] {
         assert!(spec.contains(needle), "SPEC.md: нет {needle:?}");

@@ -12,14 +12,17 @@ use std::process::{Command, Output};
 
 use sandyc::spec;
 use sandyc::target;
-use sandyc::target::{INT_POOL, INT_POOL8, INT_POOL16, INT_POOL32, SANDYBRIDGE, VEC_POOL};
+use sandyc::target::{
+    GPR_ALL, GPR_CALLEE_SAVED, GPR_CALLER_SAVED, GPR_SCRATCH, INT_POOL, INT_POOL8, INT_POOL16,
+    INT_POOL32, SANDYBRIDGE, VEC_CALLER_SAVED, VEC_POOL, VEC_SCRATCH,
+};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 
 /// Baseline `--dump-spec` (схема 3) после этапа 57: к `HEAD 0fc8a02` (37 371 Б,
 /// `8a546eb9…`) добавлено ровно поле `capabilities.opt_report: true`.
-const SPEC_BYTES: usize = 39_043;
-const SPEC_SHA256: &str = "65a9e3aa00c32795f8f83368c88abb501d554d626d4dc69f0b4fcbf346c2569e";
+const SPEC_BYTES: usize = 39_299;
+const SPEC_SHA256: &str = "3bf6c45d573c47c49ba24864787bb2b3393c5abdc5c4e7af6dd5fcd0d7317b9a";
 /// Baseline `.asm` для `examples/02_while_sum.sl` (кодоген не менялся).
 const ASM_02_WHILE_SUM_SHA256: &str =
     "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
@@ -118,6 +121,40 @@ fn json_array(items: &[&str]) -> String {
     format!("[{}]", body.join(","))
 }
 
+/// Ожидаемый JSON `registers` (этап 61, E61-02).
+fn expected_registers_json() -> String {
+    let t = target::active();
+    format!(
+        "{{\"gpr_pool\":{},\"vec_pool\":{},\"allocatable_gpr\":{},\"allocatable_vec\":{},\"caller_saved\":{},\"callee_saved\":{},\"scratch\":{},\"vec_scratch\":{}}}",
+        t.registers.gpr_pool,
+        t.registers.vec_pool,
+        t.registers.allocatable_gpr(),
+        t.registers.allocatable_vec(),
+        json_array(
+            &t.registers
+                .caller_saved
+                .iter()
+                .map(|r| r.name64)
+                .collect::<Vec<_>>()
+        ),
+        json_array(
+            &t.registers
+                .callee_saved
+                .iter()
+                .map(|r| r.name64)
+                .collect::<Vec<_>>()
+        ),
+        json_array(
+            &t.registers
+                .scratch
+                .iter()
+                .map(|r| r.name64)
+                .collect::<Vec<_>>()
+        ),
+        json_array(t.registers.vec_scratch)
+    )
+}
+
 fn expected_target_json() -> String {
     let t = target::active();
     format!(
@@ -158,26 +195,57 @@ fn profile_matches_contract() {
     assert_eq!(t.cache_line_bytes, 64);
     assert_eq!(t.abi, "System V AMD64 ABI");
     assert_eq!(t.asm_syntax, "NASM");
-    assert_eq!(t.registers.gpr_pool, 9);
+    assert_eq!(t.registers.gpr_pool, 14);
     assert_eq!(t.registers.vec_pool, 16);
     assert_eq!(t.display(), "x86-64 / Sandy Bridge");
     assert_eq!(
         t.asm_target_comment,
         "; Цель: x86-64 (Sandy Bridge, AVX 1.0, без AVX2/FMA/BMI)"
     );
-    // Регистровые пулы профиля совпадают с полями `registers`.
-    assert_eq!(INT_POOL.len(), t.registers.gpr_pool);
-    assert_eq!(INT_POOL32.len(), t.registers.gpr_pool);
-    assert_eq!(INT_POOL16.len(), t.registers.gpr_pool);
-    assert_eq!(INT_POOL8.len(), t.registers.gpr_pool);
+    // Регистровые пулы профиля (E61-02): явные списки и общее число.
+    let registers = t.registers;
+    assert_eq!(GPR_ALL.len(), registers.gpr_pool);
+    assert_eq!(registers.caller_saved, GPR_CALLER_SAVED);
+    assert_eq!(registers.callee_saved, GPR_CALLEE_SAVED);
+    assert_eq!(registers.scratch, GPR_SCRATCH);
+    assert_eq!(registers.vec_scratch, VEC_SCRATCH);
+    assert_eq!(GPR_CALLER_SAVED.len(), 9);
+    assert_eq!(GPR_CALLEE_SAVED.len(), 5);
+    assert_eq!(GPR_SCRATCH.len(), 2);
+    assert_eq!(registers.allocatable_gpr(), 12);
+    assert_eq!(registers.allocatable_vec(), 14);
+    assert_eq!(VEC_CALLER_SAVED.len(), t.registers.vec_pool);
     assert_eq!(VEC_POOL, t.registers.vec_pool);
+    // Фактический пул текущего кодогена — прежние 9 caller-saved GPR
+    // (поведение `.asm` не меняется до E61-03); ширины синхронны с PhysReg.
     assert_eq!(
         INT_POOL,
         ["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"]
     );
+    assert_eq!(INT_POOL.len(), GPR_CALLER_SAVED.len());
     assert_eq!(INT_POOL32[0], "eax");
     assert_eq!(INT_POOL16[0], "ax");
     assert_eq!(INT_POOL8[0], "al");
+    assert_eq!(INT_POOL32.len(), INT_POOL.len());
+    assert_eq!(INT_POOL16.len(), INT_POOL.len());
+    assert_eq!(INT_POOL8.len(), INT_POOL.len());
+    // Новые callee-saved регистры с формами имён 64/32/16/8.
+    let new_regs: Vec<(&str, [&str; 4])> = GPR_CALLEE_SAVED
+        .iter()
+        .map(|reg| (reg.name64, reg.names()))
+        .collect();
+    assert_eq!(
+        new_regs,
+        vec![
+            ("rbx", ["rbx", "ebx", "bx", "bl"]),
+            ("r12", ["r12", "r12d", "r12w", "r12b"]),
+            ("r13", ["r13", "r13d", "r13w", "r13b"]),
+            ("r14", ["r14", "r14d", "r14w", "r14b"]),
+            ("r15", ["r15", "r15d", "r15w", "r15b"]),
+        ]
+    );
+    // `--dump-spec` экспортирует registers из профиля цели.
+    assert_eq!(spec::registers_json(), expected_registers_json());
     // Ни один запрещённый набор не входит в разрешённые.
     for forbidden in t.forbidden {
         assert!(!t.features.contains(forbidden), "{forbidden}");

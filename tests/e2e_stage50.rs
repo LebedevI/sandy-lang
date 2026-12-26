@@ -378,7 +378,7 @@ fn verify_examples_schema_order_and_determinism() {
 
         assert_eq!(json.get("schema_version").number(), 1);
         assert_eq!(json.get("kind").string(), "verification");
-        assert_eq!(json.get("spec_version").number(), 4);
+        assert_eq!(json.get("spec_version").number(), 5);
         assert_eq!(
             json.get("compiler_version").string(),
             env!("CARGO_PKG_VERSION")
@@ -503,7 +503,7 @@ fn verify_examples_schema_order_and_determinism() {
             &[
                 "\"schema_version\":1",
                 "\"kind\":\"verification\"",
-                "\"spec_version\":4",
+                "\"spec_version\":5",
                 &format!("\"compiler_version\":\"{}\"", env!("CARGO_PKG_VERSION")),
                 "\"status\":\"verified\"",
                 "\"reason\":null",
@@ -1528,7 +1528,7 @@ fn verify_spec_capabilities_and_context_updated() {
     let again = invoke(&dir, &["--dump-spec"]);
     assert_eq!(again.stdout, out.stdout, "--dump-spec недетерминирован");
 
-    assert_eq!(spec.get("spec_version").number(), 4);
+    assert_eq!(spec.get("spec_version").number(), 5);
     assert_eq!(spec.get("report_schema_version").number(), 3);
     assert_eq!(spec.get("operations").array().len(), 176);
     assert_eq!(spec.get("diagnostic_catalog").array().len(), 23);

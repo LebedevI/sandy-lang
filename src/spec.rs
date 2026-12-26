@@ -19,7 +19,7 @@ use crate::optnote::{OptimizationCategory, OptimizationReason};
 use crate::parser::MAX_NESTING;
 use crate::sema::{BUILTIN_OPS, BuiltinOp, MAX_INT_PARAMS, MAX_VEC_PARAMS};
 
-pub const SPEC_VERSION: u32 = 4;
+pub const SPEC_VERSION: u32 = 5;
 pub const REPORT_SCHEMA_VERSION: u32 = 3;
 
 /// Дефолты CLI-инструментов модели (используются `slref`/`sldiff` и экспортом).
@@ -345,6 +345,30 @@ pub fn target_json() -> String {
         jstr(target.microarch),
         json_str_array(target.features),
         json_str_array(target.forbidden)
+    )
+}
+
+/// `registers` из `--dump-spec` (этап 61, E61-02): пулы и ABI-классы профиля
+/// цели (`target::active().registers`); `caller_saved`/`callee_saved`/
+/// `scratch` — 64-битные имена GPR, `vec_scratch` — имена XMM/YMM.
+pub fn registers_json() -> String {
+    let registers = crate::target::active().registers;
+    let gpr_names = |regs: &[crate::target::PhysReg]| -> Vec<&'static str> {
+        regs.iter().map(|reg| reg.name64).collect()
+    };
+    let caller_saved = gpr_names(registers.caller_saved);
+    let callee_saved = gpr_names(registers.callee_saved);
+    let scratch = gpr_names(registers.scratch);
+    format!(
+        "{{\"gpr_pool\":{},\"vec_pool\":{},\"allocatable_gpr\":{},\"allocatable_vec\":{},\"caller_saved\":{},\"callee_saved\":{},\"scratch\":{},\"vec_scratch\":{}}}",
+        registers.gpr_pool,
+        registers.vec_pool,
+        registers.allocatable_gpr(),
+        registers.allocatable_vec(),
+        json_str_array(&caller_saved),
+        json_str_array(&callee_saved),
+        json_str_array(&scratch),
+        json_str_array(registers.vec_scratch)
     )
 }
 
@@ -900,14 +924,15 @@ pub fn dump() -> String {
     );
     let _ = write!(
         out,
-        "\"grammar\":{},\"semantics\":{},\"memory\":{},\"limits\":{},\"vectorization\":{},\"unsupported\":{},\"capabilities\":{}",
+        "\"grammar\":{},\"semantics\":{},\"memory\":{},\"limits\":{},\"vectorization\":{},\"unsupported\":{},\"capabilities\":{},\"registers\":{}",
         grammar_json(),
         semantics_json(),
         memory_json(),
         limits_json(),
         vectorization_json(),
         unsupported_json(),
-        capabilities_json()
+        capabilities_json(),
+        registers_json()
     );
     out.push('}');
     out

@@ -13,7 +13,7 @@
 <!-- status:facts:begin -->
 - version: 3.1.0
 - target: linux/x86_64 (sandybridge; features: x86-64-v2, AVX, SSE4.2, AES-NI, PCLMULQDQ, POPCNT; forbidden: AVX2, FMA, BMI1, BMI2, AVX-512, VAES)
-- spec_version: 4
+- spec_version: 5
 - report_schema_version: 3
 - types: 11
 - operations: 176
@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 601 (integration: 530, unit: 71)
-- test_files: 67
+- tests: 605 (integration: 533, unit: 72)
+- test_files: 68
 - examples: 6
 - projects: 16
 - benchmarks: 7
 - src_files: 50
-- src_loc: 33796
+- src_loc: 34134
 <!-- status:facts:end -->
 
 ## Реализованные возможности

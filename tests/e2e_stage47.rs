@@ -322,7 +322,7 @@ fn dump_spec_v3_schema_and_determinism() {
     );
 
     assert_eq!(json.get("spec_version").number(), u64::from(SPEC_VERSION));
-    assert_eq!(json.get("spec_version").number(), 4);
+    assert_eq!(json.get("spec_version").number(), 5);
     assert_eq!(
         json.get("report_schema_version").number(),
         u64::from(REPORT_SCHEMA_VERSION)
@@ -339,7 +339,7 @@ fn dump_spec_v3_schema_and_determinism() {
     assert_in_order(
         &first,
         &[
-            "\"spec_version\":4",
+            "\"spec_version\":5",
             "\"report_schema_version\":3",
             "\"language\":\"SandyLang\"",
             "\"compiler_version\":",
@@ -1037,7 +1037,7 @@ fn dump_spec_v3_consistent_with_spec_md() {
         );
     }
     // SPEC.md ссылается на схему 3 манифеста и разрешает --llm --dump-spec.
-    assert!(spec.contains("схема 4") || spec.contains("схема **4**"));
+    assert!(spec.contains("схема 5") || spec.contains("схема **5**"));
     assert!(spec.contains("`--llm --dump-spec`") || spec.contains("--llm` с `--dump-spec"));
 }
 
@@ -1065,7 +1065,7 @@ fn llm_dump_spec_and_help() {
     let help_out = invoke(&dir, &["-h"]);
     assert_eq!(help_out.status.code(), Some(0));
     let help = String::from_utf8(help_out.stdout).unwrap();
-    assert!(help.contains("spec_version 4"), "{help}");
+    assert!(help.contains("spec_version 5"), "{help}");
     assert!(help.contains("--dump-spec"));
     assert!(!help.contains("--diagnostics=text и --dump-spec"), "{help}");
     assert!(

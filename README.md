@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **601 тестами**: 530 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 71 — unit-теста.
+закреплена **605 тестами**: 533 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 72 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -79,7 +79,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/suggestions.rs` | 792 | структурированные исправления (этап 49): `SuggestionKind` (21 вид), `suggestions_for(code, details)`, `nearest`/`did_you_mean`, примеры конверсий из `BUILTIN_OPS` |
 | `src/sema.rs` | 2 185 | отсортированная `BUILTIN_OPS`: **176** операций (171 архитектурная + 5 переносимых `vec.*`), бинарный поиск в `builtin_sig()`; `expr_ty_hint`/вывод `T` для `vec.*` (E59-02); лимиты ABI `MAX_INT_PARAMS`/`MAX_VEC_PARAMS`; полные `details` и устранение каскадов |
 | `src/vec.rs` | 162 | переносимые операции `vec.*` (E59-02, ADR-001): имена, арность, `ELEM_TYPES`, `concrete_sig`, схема `params`/`result`, `elem(T)` |
-| `src/spec.rs` | 897 | versioned JSON-манифест схемы 4: типы, операции с категориями (у `vec.*` — параметрический вид `T`/`elem(T)`, `type_parameter`/`type_arguments`), каталоги, грамматика, семантика, память, лимиты (включая `verification`), автовекторизация, неподдерживаемое, `capabilities`; `pub(crate)`-построители секций |
+| `src/spec.rs` | 897 | versioned JSON-манифест схемы 5: типы, операции с категориями (у `vec.*` — параметрический вид `T`/`elem(T)`, `type_parameter`/`type_arguments`), каталоги, грамматика, семантика, память, лимиты (включая `verification`), автовекторизация, неподдерживаемое, `capabilities`, регистровые пулы цели (`registers`); `pub(crate)`-построители секций |
 | `src/context.rs` | 735 | контекстная помощь LLM (этап 48): глобальный и локальный контекст `--context` (схема 1), 5 проверяемых примеров (пример `vec8f_loop` — на переносимых `vec.*`), бюджет токенов `ceil(len/4)` и усечение, `--dump-capabilities` |
 | `src/ir/` | 8 892 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла, `defer_latch_increment`); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями; журналы объяснений (E51-01): `loops::analyze_explained`/`run_explained` (`LoopExplanation`: `affected`/`target_forms`/`alias`/`alias_checked`), `inline::run_logged` (`InlineSite`), `opt::optimize_logged` (`PassSite`, 6 стабильных id проходов) |
 | `src/backend/mod.rs` | 58 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`, `emit_ir`), `Artifact`, `EmitOptions`, `active()` |
@@ -107,7 +107,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
 | `mcp/sandy-mcp` | — | MCP-сервер (этап 52, вне ядра компилятора): исполняемый stdlib-скрипт Python 3, JSON-RPC 2.0 stdio (`initialize`/`ping`/`tools/list`/`tools/call`), инструменты `dump_spec`/`context`/`check`/`compile`/`verify`/`explain` поверх CLI `sandyc` без изменения JSON, корень путей `--root`, политика `--allow-exec` только на сервере, таймаут/лимиты/коды ошибок (SPEC §10.7, `docs/ai/agent-integration.md`) |
 | `docs/ai/` | — | каталог документации для AI-агента (этап 53, ARCH.md §11): `README.md` (индекс и компактный системный промпт), `language-overview.md`, генерируемые `language-spec.json`/`capabilities.json` (`scripts/ai-docs.py --write/--check`), `generation-guide.md`, `diagnostics.md`, `verification.md`, `optimization.md`, `agent-integration.md` и исполняемые `examples/` с `manifest.json` (7 корректных + 4 некорректных) |
-| `tests/` | — | e2e по этапам 2–53, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**530** интеграционных + 71 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–53, 54–61, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**533** интеграционных + 72 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -845,7 +845,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 601 теста: 530 интеграционных (ELF, differential, модель L1–L5, стенд) + 71 unit
+cargo test    # 605 теста: 533 интеграционных (ELF, differential, модель L1–L5, стенд) + 72 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -862,7 +862,7 @@ sandyc prog.sl --llm --verify --allow-exec --repro-dir /tmp/repro   # repro пр
 sandyc prog.sl --llm --opt-report      # отчёт об оптимизациях (схема 1): reason/strategy/span, без артефактов
 sandyc prog.sl --llm --explain         # объяснение оптимизаций (схема 1): кандидаты, target_forms, проходы
 sandyc --llm --explain                 # каталог: 8 видов оптимизаций, 12 причин, 6 ограничений цели
-sandyc --dump-spec                    # манифест схемы 4: грамматика, семантика, лимиты, capabilities
+sandyc --dump-spec                    # манифест схемы 5: грамматика, семантика, лимиты, capabilities, registers
 sandyc --llm --context                # глобальный контекст для LLM (схема 1, бюджет 4000 токенов)
 sandyc --llm --context prog.sl --token-budget 8000   # + локальный анализ файла
 sandyc --dump-capabilities            # машинный ответ возможностей (схема 1)
@@ -879,7 +879,7 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 | `--check` | остановиться после sema; не запускать оптимизации и не создавать артефакты |
 | `--diagnostics=text\|json` | человекочитаемая диагностика или один JSON-отчёт схемы 3 в stdout |
 | `--llm` | машинный режим для LLM: то же, что `--diagnostics=json`; совместим с `--check`, `-S`, `-o`, флагами оптимизаций, `--dump-spec`, `--context`, `--dump-capabilities`, `--verify`; несовместим с `--diagnostics=text` |
-| `--dump-spec` | вывести JSON-манифест возможностей схемы 4 (`spec_version` 4, `report_schema_version` 3, 176 операций с параметрическими `vec.*`, каталоги, `grammar`/`semantics`/`memory`/`limits`/`vectorization`/`unsupported`/`capabilities`) без входного `.sl`; `--llm --dump-spec` — то же |
+| `--dump-spec` | вывести JSON-манифест возможностей схемы 5 (`spec_version` 5, `report_schema_version` 3, 176 операций с параметрическими `vec.*`, каталоги, `grammar`/`semantics`/`memory`/`limits`/`vectorization`/`unsupported`/`capabilities`, `registers` — пулы цели: 14 GPR / 16 XMM/YMM, скретч `rcx`/`r11`, `xmm14`/`xmm15`) без входного `.sl`; `--llm --dump-spec` — то же |
 | `--context` | машинный контекст для LLM (схема 1): глобальный без файла или глобальный + локальный по файлу; вывод всегда JSON, артефакты не создаются; конфликты — `SPEC.md` §10.2 |
 | `--token-budget N` | бюджет токенов контекста (только с `--context`): целое `256..=200000`, по умолчанию 4000 |
 | `--dump-capabilities` | машинный ответ возможностей (схема 1), совпадает с `capabilities` из `--dump-spec`; допустим с `--llm` и без него |
@@ -903,7 +903,7 @@ JSON-отчёт схемы 3 (`--diagnostics=json`/`--llm`) описан в `SPE
 (`kind`/`description`/`safe`/`certainty`/`example`, 21 вид, только
 рекомендации — исходник не меняется, `--fix` нет); таблица `code → kind`,
 отображение `code → suggestions` и `details` — §9.2. Манифест `--dump-spec`
-схемы 4 — §10.1; контекст для LLM (`--context`, схема 1) — §10.2, машинный
+схемы 5 — §10.1; контекст для LLM (`--context`, схема 1) — §10.2, машинный
 ответ возможностей (`--dump-capabilities`, схема 1) — §10.3, отчёт
 верификации (`--llm --verify`, схема 1) — §10.4, отчёт об оптимизациях
 (`--llm --opt-report`, схема 1) — §10.5, объяснение оптимизаций
@@ -1032,7 +1032,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 платформа: System V AMD64 ABI, syscall, ELF, рантайм и `--bounds-check`.
 Нумерация разделов `SPEC.md` и ссылки `SPEC.md §N` сохранены. По ним любая
 языковая модель пишет валидный и быстрый код без доступа к исходникам
-компилятора. Машинные ответы для LLM: `--dump-spec` (схема 4,
+компилятора. Машинные ответы для LLM: `--dump-spec` (схема 5,
 §10.1), `--context` (схема 1, §10.2), `--dump-capabilities` (схема 1, §10.3),
 `--llm --verify` (схема 1, §10.4), `--llm --explain` (схема 1, §10.6),
 MCP-сервер `mcp/sandy-mcp` (§10.7, [`docs/ai/agent-integration.md`](docs/ai/agent-integration.md))
@@ -1053,14 +1053,14 @@ MCP-интеграция, генерируемые `language-spec.json`/`capabil
 53 этапа: от парсера S-выражений до автоинлайнинга, `cmov`, автовекторизации
 редукций и масок, трассировщика лучей, HTTP-сервера, ML-рантайма с CRC32C,
 аудиосинтезатора, стабильного машинного JSON-интерфейса для LLM
-(`--dump-spec` схемы 4, `--context` и `--dump-capabilities` схемы 1, отчёт
+(`--dump-spec` схемы 5, `--context` и `--dump-capabilities` схемы 1, отчёт
 схемы 3 со `suggestions` и полными `details`, верификация `--llm --verify`
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
 зависимостей, с детерминированной сборкой, обязательным CI, MCP-сервером
 `mcp/sandy-mcp`, каталогом `docs/ai/*` с компактным системным промптом и
-автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 601 тестами, включая 530 проверок
+автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 605 тестами, включая 533 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

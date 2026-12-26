@@ -953,7 +953,7 @@ fn dump_spec_lists_const_form_and_rule() {
     let out = Command::new(BIN).arg("--dump-spec").output().unwrap();
     assert!(out.status.success());
     let json = String::from_utf8_lossy(&out.stdout);
-    assert!(json.contains("\"spec_version\":4"), "{json}");
+    assert!(json.contains("\"spec_version\":5"), "{json}");
     assert!(json.contains("\"name\":\"const\""), "нет формы const");
     assert!(
         json.contains("(const <имя> <int-литерал>)"),
