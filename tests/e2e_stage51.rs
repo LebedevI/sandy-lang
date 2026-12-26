@@ -1783,7 +1783,7 @@ fn explain_cli_rules_and_capabilities() {
     assert_eq!(capabilities.keys().len(), 19, "число полей capabilities");
     assert!(capabilities.get("explain").bool());
     assert!(capabilities.get("mcp").bool());
-    assert!(!capabilities.get("docs_ai").bool());
+    assert!(capabilities.get("docs_ai").bool());
     let ai_commands = strings(spec.get("unsupported").get("ai_commands"));
     assert!(
         !ai_commands.iter().any(|cmd| cmd.starts_with("--explain")),
@@ -1793,10 +1793,7 @@ fn explain_cli_rules_and_capabilities() {
         !ai_commands.iter().any(|cmd| cmd.starts_with("MCP")),
         "этап 52 реализовал MCP-сервер: {ai_commands:?}"
     );
-    assert!(
-        ai_commands.iter().any(|cmd| cmd.starts_with("docs/ai/*")),
-        "{ai_commands:?}"
-    );
+    assert!(ai_commands.is_empty(), "{ai_commands:?}");
     let caps_out = run(&["--dump-capabilities"], &repo());
     assert_eq!(caps_out.status.code(), Some(0));
     let caps = parse_json(&String::from_utf8(caps_out.stdout).unwrap());
@@ -2057,8 +2054,8 @@ fn stage_closed_in_docs() {
 
     let roadmap = read("docs/plans/ROADMAP-AI.md");
     assert!(
-        roadmap.contains("Первый следующий этап: **53** (docs/ai/* и итоговая приёмка"),
-        "ROADMAP-AI: следующий этап не 53"
+        roadmap.contains("Первый следующий этап: **54** (эргономика разработки"),
+        "ROADMAP-AI: следующий этап не 54"
     );
     assert!(
         !roadmap.contains("Первый следующий этап: **52**"),
@@ -2101,10 +2098,10 @@ fn stage_closed_in_docs() {
 
     let ci = read("docs/ci.md");
     assert!(
-        ci.contains("этап 52 завершён"),
-        "docs/ci.md: нет статуса завершения этапа 52"
+        ci.contains("этап 53 завершён"),
+        "docs/ci.md: нет статуса завершения этапа 53"
     );
-    assert!(ci.contains("550 тестов"), "docs/ci.md: счётчик тестов");
+    assert!(ci.contains("559 тестов"), "docs/ci.md: счётчик тестов");
 
     let status = read("STATUS.md");
     assert!(status.contains("A46-06"), "STATUS.md: нет A46-06");
@@ -2115,8 +2112,8 @@ fn stage_closed_in_docs() {
 
     let docs = read("docs/README.md");
     assert!(
-        docs.contains("этапы 46–52 завершены"),
-        "docs/README.md: нет статуса этапов 46–52"
+        docs.contains("этапы 46–53 завершены"),
+        "docs/README.md: нет статуса этапов 46–53"
     );
 
     let readme = read("README.md");
@@ -2124,5 +2121,5 @@ fn stage_closed_in_docs() {
         readme.contains("Этап 51 завершён"),
         "README.md: нет закрытия"
     );
-    assert!(readme.contains("550 тестами"), "README.md: счётчик");
+    assert!(readme.contains("559 тестами"), "README.md: счётчик");
 }

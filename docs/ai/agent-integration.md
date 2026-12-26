@@ -7,6 +7,15 @@
 сборка компилятора, `.asm`/ELF, JSON-схемы 1/3/4 и `[dependencies]` пустой —
 MCP-сервер ничего в них не меняет.
 
+Остальная документация для агентов — в [`docs/ai/README.md`](README.md):
+[`language-overview.md`](language-overview.md),
+[`generation-guide.md`](generation-guide.md),
+[`diagnostics.md`](diagnostics.md), [`verification.md`](verification.md),
+[`optimization.md`](optimization.md), генерируемые
+[`language-spec.json`](language-spec.json)/[`capabilities.json`](capabilities.json)
+и исполняемые [`examples/`](examples/README.md); компактный системный промпт —
+раздел «Системный промпт для агента» в `docs/ai/README.md`.
+
 Кратко: **транспорт** — JSON-RPC 2.0 поверх stdio (по одному JSON-объекту на
 строку stdin/stdout, без встраиваемых переводов строк; stderr пуст в
 нормальной работе); **методы** — `initialize`, `notifications/initialized`,
@@ -26,7 +35,7 @@ mcp/sandy-mcp --sandyc ./target/release/sandyc --root /path/to/workspace
 | `--root DIR` | корень workspace; по умолчанию env `SANDY_MCP_ROOT`, затем текущий каталог; все пути инструментов обязаны лежать внутри корня |
 | `--timeout-ms N` | таймаут одного вызова `sandyc`, `1..=600000`, по умолчанию `60000` |
 | `--allow-exec` | разрешить инструменту `verify` передавать `--allow-exec` (компиляция и запуск нативного ELF под лимитами этапа 50); по умолчанию запрещено |
-| `-h`, `--help`, `--version` | справка/`sandy-mcp 3.0.0` в stdout, код 0 |
+| `-h`, `--help`, `--version` | справка/`sandy-mcp 3.1.0` в stdout, код 0 |
 
 Нужны только `python3` (stdlib) и `sandyc` (а для `compile` — `nasm`/`ld` в
 `PATH` или `SANDY_NASM`/`SANDY_LD`, как у обычной сборки). Сервер не читает
@@ -172,6 +181,7 @@ sandyc prog.sl --llm --explain
 ## Проверка
 
 Тесты протокола и сценария — `tests/e2e_stage52.rs` (mock-клиент по stdio,
-malformed-запросы, таймауты, безопасность путей, совпадение с CLI); смоук
+malformed-запросы, таймауты, безопасность путей, совпадение с CLI); сквозной
+сценарий ARCH.md §18 через CLI — `tests/e2e_stage53.rs`; смоук
 в `scripts/ci.sh` (шаг «MCP-сервер (`mcp/sandy-mcp`)»); контракт —
 [`SPEC.md`](../../SPEC.md) §10.7.

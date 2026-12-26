@@ -1,4 +1,4 @@
-# SandyLang (`sandyc`) v3.0.0
+# SandyLang (`sandyc`) v3.1.0
 
 **SandyLang** — строго типизированный язык программирования на S-выражениях,
 спроектированный для генерации кода нейросетями и компиляции в нативный
@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **550 тестами**: 495 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 55 — unit-теста.
+закреплена **559 тестами**: 504 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 55 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -86,7 +86,8 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
 | `mcp/sandy-mcp` | — | MCP-сервер (этап 52, вне ядра компилятора): исполняемый stdlib-скрипт Python 3, JSON-RPC 2.0 stdio (`initialize`/`ping`/`tools/list`/`tools/call`), инструменты `dump_spec`/`context`/`check`/`compile`/`verify`/`explain` поверх CLI `sandyc` без изменения JSON, корень путей `--root`, политика `--allow-exec` только на сервере, таймаут/лимиты/коды ошибок (SPEC §10.7, `docs/ai/agent-integration.md`) |
-| `tests/` | — | e2e по этапам 2–52, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**495** интеграционных + 55 unit-тестов) |
+| `docs/ai/` | — | каталог документации для AI-агента (этап 53, ARCH.md §11): `README.md` (индекс и компактный системный промпт), `language-overview.md`, генерируемые `language-spec.json`/`capabilities.json` (`scripts/ai-docs.py --write/--check`), `generation-guide.md`, `diagnostics.md`, `verification.md`, `optimization.md`, `agent-integration.md` и исполняемые `examples/` с `manifest.json` (7 корректных + 4 некорректных) |
+| `tests/` | — | e2e по этапам 2–53, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**504** интеграционных + 55 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -731,6 +732,22 @@ ci/планы/ROADMAP-AI (`Первый следующий этап: **52**`); 5
 `tests/e2e_stage52.rs` (11 тестов); 550 тестов (495 интеграционных + 55
 unit), 72 suites, 66 тест-файлов.
 
+Этап 53 завершён (26.12.2026): каталог `docs/ai/*` по ARCH.md §11 —
+`README.md` (индекс и компактный системный промпт), `language-overview.md`,
+`generation-guide.md` (рецепты, корректные и некорректные примеры, конверсии,
+память, SIMD, syscall'ы), `diagnostics.md` (все 23 кода), `verification.md`,
+`optimization.md`, `agent-integration.md` (MCP, этап 52); генерируемые
+`language-spec.json`/`capabilities.json` — побайтовые копии `--dump-spec`/
+`--dump-capabilities` (`scripts/ai-docs.py --write/--check`, шаг CI
+«AI-документация и примеры»); исполняемые `examples/` (7 корректных + 4
+некорректных, `manifest.json`); `capabilities.docs_ai: true` (19 полей),
+`unsupported.ai_commands: []` (пустой), `--dump-spec` 38 039 Б sha256
+`51f4744bf75b073f8fa20f4ba18a724476432ec1e471928aecd85f30508f355c`,
+версия `3.1.0`; сквозной сценарий ARCH.md §18 автоматизирован в
+`tests/e2e_stage53.rs` (9 тестов), AGENTS.md согласован с компактным
+промптом, релиз **v3.1.0** (аннотированный тег); 559 тестов (504
+интеграционных + 55 unit), 73 suites, 67 тест-файлов.
+
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
 "optimization_report"` (`src/optreport.rs`): `target` из профиля, `options`
@@ -808,7 +825,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 550 теста: 495 интеграционных (ELF, differential, модель L1–L5, стенд) + 55 unit
+cargo test    # 559 теста: 504 интеграционных (ELF, differential, модель L1–L5, стенд) + 55 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -999,7 +1016,11 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 §10.1), `--context` (схема 1, §10.2), `--dump-capabilities` (схема 1, §10.3),
 `--llm --verify` (схема 1, §10.4), `--llm --explain` (схема 1, §10.6),
 MCP-сервер `mcp/sandy-mcp` (§10.7, [`docs/ai/agent-integration.md`](docs/ai/agent-integration.md))
-и JSON-отчёт сборки (схема 3, §9.1).
+и JSON-отчёт сборки (схема 3, §9.1). Для AI-агентов собран отдельный каталог
+[`docs/ai/`](docs/ai/README.md) (этап 53): компактный системный промпт,
+обзор языка, руководство по генерации, диагностика, верификация, оптимизации,
+MCP-интеграция, генерируемые `language-spec.json`/`capabilities.json` и
+исполняемые примеры.
 
 Общая навигация находится в [`docs/README.md`](docs/README.md).
 Там собраны [`STATUS.md`](STATUS.md), [планы этапов](docs/plans/README.md),
@@ -1009,7 +1030,7 @@ MCP-сервер `mcp/sandy-mcp` (§10.7, [`docs/ai/agent-integration.md`](docs/
 
 ## Итог
 
-50 этапов: от парсера S-выражений до автоинлайнинга, `cmov`, автовекторизации
+53 этапа: от парсера S-выражений до автоинлайнинга, `cmov`, автовекторизации
 редукций и масок, трассировщика лучей, HTTP-сервера, ML-рантайма с CRC32C,
 аудиосинтезатора, стабильного машинного JSON-интерфейса для LLM
 (`--dump-spec` схемы 4, `--context` и `--dump-capabilities` схемы 1, отчёт
@@ -1018,7 +1039,8 @@ MCP-сервер `mcp/sandy-mcp` (§10.7, [`docs/ai/agent-integration.md`](docs/
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
 зависимостей, с детерминированной сборкой, обязательным CI, MCP-сервером
-`mcp/sandy-mcp` и 550 тестами, включая 495 проверок
+`mcp/sandy-mcp`, каталогом `docs/ai/*` с компактным системным промптом и
+автоприёмкой ARCH.md §18, релизом v3.1.0 и 559 тестами, включая 504 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

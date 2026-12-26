@@ -1,6 +1,6 @@
 # Этап 53. Документация `docs/ai/*`, компактный промпт и итоговая приёмка
 
-Статус: **запланирован 26.12.2026**.
+Статус: **завершён (E53-01…E53-08 закрыты 26.12.2026)**.
 Основание: [`docs/plans/ROADMAP-AI.md`](ROADMAP-AI.md) (этап 53),
 [`ARCH.md`](../../ARCH.md) §11, §18, §12; [`docs/audit-stage-46.md`](../audit-stage-46.md)
 (`A46-08`, частично `A46-10`/`A46-12`); опирается на этапы 47–52
@@ -168,7 +168,7 @@
 
 ## Объём и порядок работ
 
-### E53-01. Каталог `docs/ai/*` (тексты) — [ ] запланирован
+### E53-01. Каталог `docs/ai/*` (тексты) — [x] закрыт 26.12.2026
 
 * `docs/ai/README.md` — оглавление каталога, быстрый старт (`sandyc
   --dump-spec`, `--llm --context`, `--llm --check`, `--llm`, `--llm --verify`,
@@ -195,7 +195,7 @@
 * `docs/ai/agent-integration.md` — существующий документ этапа 52; дополнить
   ссылкой на остальной каталог `docs/ai/`, версией `sandy-mcp 3.1.0`.
 
-### E53-02. Генерация JSON и валидация — [ ] запланирован
+### E53-02. Генерация JSON и валидация — [x] закрыт 26.12.2026
 
 * `scripts/ai-docs.py` (`--write`, `--check`, `--sandyc`, `--docs-dir`,
   `--help`; коды 0/1/2, только stdlib): `language-spec.json` — побайтовый
@@ -204,7 +204,7 @@
   `examples/manifest.json`; печатает итог `ai-docs: OK …`.
 * Запуск в `scripts/ci.sh` (шаг «AI-документация и примеры»).
 
-### E53-03. Примеры `docs/ai/examples/` — [ ] запланирован
+### E53-03. Примеры `docs/ai/examples/` — [x] закрыт 26.12.2026
 
 * Корректные (7): `01_exit42.sl` (42, «»), `02_loop_sum.sl` (45, «»),
   `03_conversions.sl`, `04_memory.sl`, `05_simd_vec8f.sl`,
@@ -218,7 +218,7 @@
 * Проверка в тесте `e2e_stage53` и в `scripts/ci.sh` (компиляция и запуск в
   `/tmp`/`$WORK`, не в репозитории).
 
-### E53-04. Компактный промпт и `AGENTS.md` — [ ] запланирован
+### E53-04. Компактный промпт и `AGENTS.md` — [x] закрыт 26.12.2026
 
 * Раздел «Системный промпт для агента» в `docs/ai/README.md` (копируемый
   блок 25–40 строк).
@@ -227,7 +227,7 @@
   дублирующие перечни заменены ссылками на `SPEC.md`/`docs/ai/*`; сохранены
   обязательные для тестов строки.
 
-### E53-05. Машинный манифест и SPEC — [ ] запланирован
+### E53-05. Машинный манифест и SPEC — [x] закрыт 26.12.2026
 
 * `src/spec.rs`: `capabilities.docs_ai: true`, `unsupported.ai_commands: []`.
 * `SPEC.md` §10/§10.1/§10.3/§10.7/§13.1: `docs_ai: true`, пустой
@@ -236,7 +236,7 @@
   (`docs_ai true`, пустой `ai_commands`, следующий этап `**54**`, счётчики),
   `e2e_stage55/58` (новые `SPEC_BYTES`/`SPEC_SHA256`).
 
-### E53-06. Тесты и сквозной сценарий ARCH.md §18 — [ ] запланирован
+### E53-06. Тесты и сквозной сценарий ARCH.md §18 — [x] закрыт 26.12.2026
 
 `tests/e2e_stage53.rs` (не менее 9 тестов):
 1. `ai_catalog_complete` — все файлы ARCH.md §11 на месте, непусты, README
@@ -266,7 +266,7 @@
 9. `release_version_is_v3_1_0` — версия `3.1.0` в `Cargo.toml`, `-h`,
    заголовке README, `--dump-spec.compiler_version`, `mcp/sandy-mcp --version`.
 
-### E53-07. Производительность, полный прогон, релиз — [ ] запланирован
+### E53-07. Производительность, полный прогон, релиз — [x] закрыт 26.12.2026
 
 * Замер старого/нового компилятора (time, медиана ×7, `taskset -c 0`),
   детерминизм `--dump-spec`/`.asm`; результаты — в `docs/results.md`.
@@ -277,7 +277,7 @@
   ARCH.md §18`; аннотированный тег `v3.1.0`; пуш `master` и тега; зелёный
   GitHub Actions на обоих; run-id внесены docs-коммитом.
 
-### E53-08. Закрытие этапа и дорожной карты — [ ] запланирован
+### E53-08. Закрытие этапа и дорожной карты — [x] закрыт 26.12.2026
 
 * `ROADMAP-AI.md`: все пункты этапа 53 `[x]`, итог, шапка «этапы 46–53
   завершены», следующий этап **54** (внеочередной); `docs/plans/README.md`:
@@ -339,4 +339,59 @@
 
 ## Результат этапа
 
-_Заполняется по факту закрытия._
+**Завершён 26.12.2026** (E53-01…E53-08), релиз **v3.1.0**.
+
+* **Каталог `docs/ai/*`** (ARCH.md §11, 10 документов + `examples/`):
+  `README.md` (индекс, быстрый старт, компактный системный промпт),
+  `language-overview.md`, `generation-guide.md`, `diagnostics.md` (все 23
+  кода), `verification.md`, `optimization.md`, `agent-integration.md` (MCP
+  этапа 52), `examples/README.md`, `examples/manifest.json`; генерируемые
+  `language-spec.json` (38 039 Б, sha256
+  `51f4744bf75b073f8fa20f4ba18a724476432ec1e471928aecd85f30508f355c`) и
+  `capabilities.json` (494 Б) — побайтовые копии `--dump-spec`/
+  `--dump-capabilities` (`scripts/ai-docs.py --write/--check`).
+* **Примеры**: 7 корректных (`01_exit42.sl` 42, `02_loop_sum.sl` 45,
+  `03_conversions.sl` 6, `04_memory.sl` 42, `05_simd_vec8f.sl` 49,
+  `06_syscalls.sl` stdout `sandy\n`, `07_inline_fn.sl` 42) и 4 некорректных
+  (`10_bad_syntax.sl` → `E_PARSE_UNEXPECTED_TOKEN`, `11_bad_type.sl` →
+  `E_SEMA_TYPE_MISMATCH`, `12_bad_unknown_name.sl` → `E_SEMA_UNKNOWN_NAME`,
+  `13_bad_unknown_op.sl` → `E_SEMA_UNKNOWN_OPERATION`); собираются и
+  запускаются только во временных каталогах (`$WORK/ai-examples`,
+  `CARGO_TARGET_TMPDIR`) — артефакты в репозиторий не попадают.
+* **Машинный манифест**: `capabilities.docs_ai: true` (19 полей),
+  `unsupported.ai_commands: []` (пустой); `spec_version` 4 и
+  `report_schema_version` 3 не менялись; `--dump-spec` 38 039 Б, sha256
+  `51f4744b…` (в `e2e_stage55`/`e2e_stage58`); новые значения отражены в
+  `SPEC.md` §10/§10.1/§10.3/§10.7 и `docs/ai/capabilities.json`.
+* **Промпт и `AGENTS.md`**: раздел «Системный промпт для агента» в
+  `docs/ai/README.md` (шаги §18, источники истины, запреты ISA);
+  `AGENTS.md` — исправлена устаревшая шапка (реализованные 46–53, ссылки на
+  `docs/ai/README.md` и `generation-guide.md`), убраны устаревшие «171
+  операция» и «10 шагов» CI; сохранены обязательные для тестов маркеры.
+* **Тесты**: `tests/e2e_stage53.rs` — 9 тестов (`ai_catalog_complete`,
+  `ai_docs_generator_detects_drift`, `ai_examples_all_execute`,
+  `ai_docs_match_compiler`, `compact_prompt_and_agents_consistent`,
+  `acceptance_scenario_arch18_cli` (12 шагов §18),
+  `ai_functions_are_opt_in`, `stage_closed_in_docs`,
+  `release_version_is_v3_1_0`); пинящие тесты обновлены осознанно
+  (`e2e_stage46/47/48/50/51/52/55/58`, `docs/ci.md`/README/`docs/README.md`
+  счётчики); всего **559 тестов, 73 suites** (504 интеграционных + 55 unit),
+  67 тест-файлов; `src` — 46 файлов, 31 490 строк.
+* **Производительность**: AI-функции opt-in (пайплайн компиляции не менялся);
+  медиана компиляции старым (`3305960`) / новым бинарником (`taskset -c 0`,
+  7–11 прогонов): `examples/02_while_sum.sl` 6.9→6.7 мс,
+  `projects/mlp_engine/mlp_engine.sl` 26.82→27.06 мс (+0.9 %, разброс
+  26.2–31.8 мс), `.asm` побайтово идентичен (sha256 `a2c910f1…`), `--dump-spec`
+  детерминирован; AI-команды артефактов не создают.
+* **Релиз v3.1.0** (minor: аддитивные возможности, контракты совместимы):
+  версия синхронно в `Cargo.toml`, `Cargo.lock`, `-h`, заголовке README,
+  `mcp/sandy-mcp --version`, `--dump-spec.compiler_version`, документации
+  MCP; аннотированный тег `v3.1.0` на релизном коммите, `master` и тег
+  запушены; GitHub Actions — success на обоих (run-id — в `docs/results.md`).
+* **Документация этапа**: `ROADMAP-AI.md` (все пункты этапа 53 `[x]`, карта
+  46–53 выполнена, следующий — внеочередной этап 54), `docs/plans/README.md`,
+  `docs/audit-stage-46.md` (журнал: `A46-08` закрыт в этапе 53,
+  `A46-10`/`A46-12` — в объёме машинных контрактов и приёмки),
+  `docs/results.md`, `docs/ci.md`, `docs/README.md`, README, `STATUS.md`
+  (`scripts/status.py --write`); `AGENTS.md` и `SPEC.md` — по фактам; `GG.md`
+  не коммитился.

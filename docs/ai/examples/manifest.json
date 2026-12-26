@@ -1,0 +1,17 @@
+{
+  "correct": [
+    {"file": "01_exit42.sl", "exit_code": 42, "stdout": ""},
+    {"file": "02_loop_sum.sl", "exit_code": 45, "stdout": ""},
+    {"file": "03_conversions.sl", "exit_code": 6, "stdout": ""},
+    {"file": "04_memory.sl", "exit_code": 42, "stdout": ""},
+    {"file": "05_simd_vec8f.sl", "exit_code": 49, "stdout": ""},
+    {"file": "06_syscalls.sl", "exit_code": 0, "stdout": "sandy\n"},
+    {"file": "07_inline_fn.sl", "exit_code": 42, "stdout": ""}
+  ],
+  "invalid": [
+    {"file": "10_bad_syntax.sl", "code": "E_PARSE_UNEXPECTED_TOKEN"},
+    {"file": "11_bad_type.sl", "code": "E_SEMA_TYPE_MISMATCH"},
+    {"file": "12_bad_unknown_name.sl", "code": "E_SEMA_UNKNOWN_NAME"},
+    {"file": "13_bad_unknown_op.sl", "code": "E_SEMA_UNKNOWN_OPERATION"}
+  ]
+}

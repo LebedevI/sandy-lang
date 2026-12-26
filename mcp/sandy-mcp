@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 SERVER_NAME = "sandy-mcp"
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 LATEST_PROTOCOL = PROTOCOL_VERSIONS[0]

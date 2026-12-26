@@ -32,10 +32,12 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
 (`sandyc`) на Rust, цель — Intel Xeon E3-1270 (Sandy Bridge, x86-64-v2, AVX 1.0).
 
 Источник истины по языку — `SPEC.md`; машинные факты сборки — `STATUS.md`
-(сверяется `scripts/status.py --check`); `ARCH.md` — исходное техзадание
-(промпт), а не документация текущего состояния: его предложения (`--explain`,
-`docs/ai/*`, MCP) в компиляторе не реализованы (`--context`, `--dump-capabilities`
-и `--llm --verify` реализованы этапами 48/50).
+(сверяется `scripts/status.py --check`); каталог документации для агентов —
+[`docs/ai/README.md`](docs/ai/README.md): компактный системный промпт (раздел
+«Системный промпт для агента»), обзор языка, руководство по генерации,
+диагностика, верификация, оптимизации, MCP-интеграция и исполняемые примеры.
+`ARCH.md` — исходное техзадание (промпт), а не документация текущего
+состояния; его предложения реализованы этапами 46–53 (26.12.2026).
 Не выдумывай конструкции и флаги: проверяй по `SPEC.md`, `sandyc -h`,
 `sandyc --dump-spec`, `STATUS.md`.
 
@@ -61,7 +63,7 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
 
 Машинные источники истины (дешевле и надёжнее чтения прозы):
 - `./target/release/sandyc --dump-spec` — манифест схемы 3: версия, target и
-  запрещённые наборы инструкций, типы, 171 операция с категориями, 23 кода и
+  запрещённые наборы инструкций, типы, 176 операций с категориями, 23 кода и
   каталог диагностик (со `stages`), каталоги оптимизаций, `grammar`,
   `semantics`, `memory`, `limits`, `vectorization`, `unsupported`,
   `capabilities`;
@@ -159,6 +161,10 @@ cargo build --release
 
 ## 3. Как проверять программы
 
+- Рецепты по темам (корректные/некорректные примеры, конверсии, память, SIMD,
+  syscall'ы) — `docs/ai/generation-guide.md`, коды — `docs/ai/diagnostics.md`,
+  верификация — `docs/ai/verification.md`, оптимизации —
+  `docs/ai/optimization.md`, MCP — `docs/ai/agent-integration.md`.
 - Машинный цикл проверки для агента: `--dump-capabilities` / `--dump-spec` →
   `--llm --context [<файл.sl>]` → сгенерировать `.sl` → `--llm --check` →
   исправить по `diagnostics` → `--llm` (сборка) → запустить ELF и сверить
@@ -252,7 +258,7 @@ cargo build --release
 - **Формы:** программа — одна или несколько `fn`; обязательна точка входа
   `(fn _start () void ...)` без параметров; тело — `let`, `set`, `ret`, `if`/
   `else`, `while`, `(call имя ...)` и вызовы встроенных операций из §6
-  (171 сигнатура; канонический список и сигнатуры — `sandyc --dump-spec`).
+  (176 сигнатур; канонический список и сигнатуры — `sandyc --dump-spec`).
   Всё остальное в позиции оператора — только имя builtin-операции.
 - **Ограничения, проверяемые sema:** имена функций уникальны; затенение
   переменных запрещено; условия `if`/`while` строго `i64`; `let` только с
@@ -347,13 +353,15 @@ env -u DISPLAY ./scripts/ci.sh       # полный обязательный г�
 ./scripts/check-sandybridge.sh       # на целевом CPU: флаги Sandy Bridge + ci.sh
 ```
 
-`scripts/ci.sh` — 10 шагов: версии инструментов; `cargo fmt --check`;
-`cargo build --release`; `cargo test`; `scripts/status.py --check`; сборка всех
-`projects/*/*.sl` и `examples/*.sl` (40 сборок: default и `--bounds-check`);
-`scripts/check-elf.py` (40 файлов, 0 нарушений); `scripts/check-determinism.sh`;
-`sldiff` L1–L6 `--count 4 --seed 9000`; смоук верификации `--llm --verify
---allow-exec` на `examples/exit42.sl` (схема 1, `status: "verified"`, без
-временных каталогов). Печатаемый итог — `=== CI OK ===`.
+`scripts/ci.sh` — обязательные шаги (точный список и ограничения — `docs/ci.md`):
+версии инструментов; `cargo fmt --check`; `cargo build --release`; `cargo test`;
+`scripts/status.py --check`; сборка всех `projects/*/*.sl` и `examples/*.sl`
+(40 сборок: default и `--bounds-check`); `scripts/check-elf.py` (40 файлов,
+0 нарушений); `scripts/check-determinism.sh`; `sldiff` L1–L6 `--count 4 --seed
+9000`; смоуки `--llm --verify --allow-exec`, `--llm --opt-report`,
+`--llm --explain`, MCP-сервера (`mcp/sandy-mcp`), AI-документации и примеров
+(`scripts/ai-docs.py --check` + сборка/запуск `docs/ai/examples`).
+Печатаемый итог — `=== CI OK ===`.
 То же выполняет GitHub Actions (`.github/workflows/ci.yml`, `ubuntu-24.04`).
 
 Дополнительно — в зависимости от изменения:

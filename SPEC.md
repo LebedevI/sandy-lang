@@ -1417,13 +1417,13 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
   (замыкания, структуры, generics, массивы, GC, неявные приведения, warnings),
   `vector_types` (256-битные целочисленные векторы), `function_rules`
   (ограничения `inline fn`) и `ai_commands` — ещё не реализованные команды
-  (с этапа 52: только `docs/ai/*` этап 53; `--context`, `--dump-capabilities`,
-  `--verify`, `--explain` и MCP-сервер реализованы).
+  (с этапа 53 — пустой массив `[]`: `--context`, `--dump-capabilities`,
+  `--verify`, `--explain`, MCP-сервер и `docs/ai/*` реализованы).
 * `capabilities` — `compile`, `check`, `asm_only`, `dump_spec`, `llm_json`,
   `llm_dump_spec`, `bounds_check`, `auto_vectorization`, `inline` (все `true`),
   `context`, `dump_capabilities` (`true` с этапа 48), `verify` (`true` с этапа
   50), `explain` (`true` с этапа 51), `mcp` (`true` с этапа 52), `docs_ai`
-  (`false` до этапа 53),
+  (`true` с этапа 53),
   `report_schema_version` (3), `model_levels` (`L1`–`L5`) и
   `generator_levels` (`L1`–`L6`).
 
@@ -1453,7 +1453,10 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 пересчитаны в `docs/results.md`. Этап 52 (MCP-сервер) снова сохранил схему 4,
 изменив только значения: `capabilities.mcp` — `true`, из
 `unsupported.ai_commands` убрана строка `MCP-сервер (этап 52)` (остался
-`docs/ai/* (этап 53)`); размер и sha256 пересчитаны в `docs/results.md`. Этап 59б
+`docs/ai/* (этап 53)`); размер и sha256 пересчитаны в `docs/results.md`.
+Этап 53 (`docs/ai/*`) снова сохранил схему 4, изменив только значения:
+`capabilities.docs_ai` — `true`, `unsupported.ai_commands` — `[]` (пустой);
+размер и sha256 пересчитаны в `docs/results.md`. Этап 59б
 (E59-02) поднял `spec_version` до 4 аддитивно: добавлены пять переносимых
 операций `vec.*` (176 операций) с параметрическим видом `T`/`elem(T)`,
 `type_parameter` и `type_arguments`; `report_schema_version` остался 3.
@@ -1541,7 +1544,7 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 не создаёт, код 0, stderr пуст:
 
 ```json
-{"schema_version":1,"kind":"capabilities","spec_version":4,"compiler_version":"3.0.0","capabilities":{...}}
+{"schema_version":1,"kind":"capabilities","spec_version":4,"compiler_version":"3.1.0","capabilities":{...}}
 ```
 
 `capabilities` — та же функция и порядок полей, что в
@@ -1551,8 +1554,8 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 `bounds_check`, `auto_vectorization`, `inline`, `model_levels`,
 `generator_levels`; с этапа 48 `context` и `dump_capabilities` равны `true`,
 с этапа 50 `verify` — `true`, с этапа 57 `opt_report` — `true`,
-с этапа 51 `explain` — `true`, с этапа 52 `mcp` — `true`, `docs_ai` — `false`
-(до этапа 53). `--dump-capabilities` несовместим с
+с этапа 51 `explain` — `true`, с этапа 52 `mcp` — `true`, с этапа 53
+`docs_ai` — `true`. `--dump-capabilities` несовместим с
 входным файлом, `--dump-spec`, `--context`, `-o`, `-S`, `--check`,
 `--bounds-check` и флагами оптимизаций (`E_CLI_CONFLICT`).
 
@@ -1866,9 +1869,11 @@ version}`, `instructions`; до `initialize` допустимы только `in
 `verify` исполняет ELF только если сервер запущен с `--allow-exec` (агент не
 может передать `allow_exec` аргументом), отчёт без флага — `policy.execute:
 false`, `status: "denied"`. MCP не меняет компилятор: `spec_version` 4,
-`report_schema_version` 3; `capabilities.mcp: true`, `unsupported.ai_commands`
-= `["docs/ai/* (этап 53)"]`. Документация интеграции агента и пример
-конфигурации MCP-клиента — `docs/ai/agent-integration.md`.
+`report_schema_version` 3; `capabilities.mcp: true`, с этапа 53
+`capabilities.docs_ai: true` и `unsupported.ai_commands: []`. Документация
+интеграции агента и пример конфигурации MCP-клиента —
+`docs/ai/agent-integration.md`; каталог документации для агента —
+`docs/ai/README.md`.
 
 ---
 

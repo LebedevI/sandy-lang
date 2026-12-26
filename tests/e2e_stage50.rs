@@ -379,7 +379,10 @@ fn verify_examples_schema_order_and_determinism() {
         assert_eq!(json.get("schema_version").number(), 1);
         assert_eq!(json.get("kind").string(), "verification");
         assert_eq!(json.get("spec_version").number(), 4);
-        assert_eq!(json.get("compiler_version").string(), "3.0.0");
+        assert_eq!(
+            json.get("compiler_version").string(),
+            env!("CARGO_PKG_VERSION")
+        );
         assert_eq!(json.get("status").string(), "verified");
         assert!(json.get("reason").is_null());
         assert_eq!(json.get("file").string(), file);
@@ -501,7 +504,7 @@ fn verify_examples_schema_order_and_determinism() {
                 "\"schema_version\":1",
                 "\"kind\":\"verification\"",
                 "\"spec_version\":4",
-                "\"compiler_version\":\"3.0.0\"",
+                &format!("\"compiler_version\":\"{}\"", env!("CARGO_PKG_VERSION")),
                 "\"status\":\"verified\"",
                 "\"reason\":null",
                 &format!("\"file\":\"{file}\""),
@@ -1085,7 +1088,7 @@ fn verify_native_timeout_memory_limit_and_repro() {
         .expect("в отчёте нет строки source:");
     assert!(source_line.ends_with("slow.sl"), "source: {source_line}");
     for needle in [
-        "compiler: sandyc 3.0.0",
+        &format!("compiler: sandyc {}", env!("CARGO_PKG_VERSION")),
         "status: timeout",
         "reason: native_timeout",
         "differences:",
@@ -1568,7 +1571,10 @@ fn verify_spec_capabilities_and_context_updated() {
         !ai_commands.iter().any(|cmd| cmd.starts_with("MCP")),
         "этап 52 реализовал MCP-сервер: {ai_commands:?}"
     );
-    assert!(ai_commands.iter().any(|cmd| cmd.starts_with("docs/ai/*")));
+    assert!(
+        ai_commands.is_empty(),
+        "этап 53 закрыл последнюю AI-команду docs/ai/*: {ai_commands:?}"
+    );
 
     let out = invoke(&dir, &["--dump-capabilities"]);
     assert_eq!(out.status.code(), Some(0));
@@ -1638,10 +1644,11 @@ fn stage50_docs_and_registries_closed() {
     assert!(stage.contains("## Результат этапа"));
 
     let roadmap = read("docs/plans/ROADMAP-AI.md");
-    // После закрытия этапа 51 (26.12.2026) первым следующим стал этап 52.
+    // После закрытия этапа 53 (26.12.2026) карта 46–53 выполнена, следующим
+    // указан внеочередной этап 54.
     assert!(
-        roadmap.contains("Первый следующий этап: **53**"),
-        "ROADMAP-AI обязан указать следующий этап 53"
+        roadmap.contains("Первый следующий этап: **54**"),
+        "ROADMAP-AI обязан указать следующий этап 54"
     );
     assert!(roadmap.contains("### Этап 50."));
     assert!(roadmap.contains("- [x] Добавить CLI-интерфейс верификации"));

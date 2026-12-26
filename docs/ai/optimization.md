@@ -1,0 +1,78 @@
+# Оптимизации: объяснения и отчёты для агента
+
+Два машинных интерфейса схемы 1 (`schema_version: 1`): `--llm --explain`
+(`kind: "explain"`) и `--llm --opt-report` (`kind: "optimization_report"`).
+Оба детерминированы, артефактов не создают, `nasm`/`ld` не запускают.
+Контракт — `SPEC.md` §10.5–§10.6, каталог причин — §9.3 и
+[`language-spec.json`](language-spec.json) (`optimization_catalog`,
+`optimization_reasons`, `optimization_categories`, `vectorization`).
+
+## `sandyc <файл.sl> --llm --explain` (файл, `scope: "file"`)
+
+```bash
+sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
+```
+
+Поля: `schema_version`, `kind`, `status`, `scope`, `file`, `target`,
+`options` (`inline`, `vectorize`, `vec_reduce`), `summary` (`candidates`,
+`applied`, `rejected`, `passes_applied`), `candidates[]`, `passes[]`,
+`diagnostics[]`.
+
+* `candidates[]` — по записи на каждую заметку автовекторизации:
+  `function`, `optimization` (`"auto_vectorization"`), `status`
+  (`applied`/`rejected`), `reason` (12 кодов), `category`, `strategy`
+  (`avx_256`/`masked`/`reduction`/`scalar`), `span`, `loop_span`,
+  `affected[]`, `target_forms[]`, `alias`, `constraints`,
+  `estimated_speedup: null`.
+* `passes[]` — 7 записей в фиксированном порядке: `inline` (раскрытые вызовы,
+  `explicit`/`auto`), затем IR-проходы `commutative_canonicalization`,
+  `mul_add_fusion`, `left_spine_coalescing`, `select_diamond`,
+  `loop_invariant_hoisting`, `latch_increment_deferral`; у каждого
+  `{id, stage, applied, sites}`, `applied == sites.len()`.
+* Без файла — `scope: "catalog"`: `target`, `optimizations` (8 видов с
+  причинами и стратегиями), `constraints` (6 ограничений цели), `diagnostics`.
+
+## Причины автовекторизации (12)
+
+| `reason` | Категория | Смысл |
+|---|---|---|
+| `applied_elementwise` | `applied` | цикл векторизован поэлементно |
+| `applied_masked` | `applied` | векторизован с AVX-маской в хвосте |
+| `applied_reduction` | `applied` | сумма/редукция с `--vec-reduce` |
+| `unsupported_loop_form` | `unsupported` | не верхнеуровневый `while`/нестандартный каркас индукции |
+| `unsupported_expression` | `unsupported` | операция в теле вне поддерживаемого набора |
+| `possible_alias` | `unsafe` | независимость load/store не доказана |
+| `conditional_store` | `unsafe` | запись под условием |
+| `conditional_load` | `unsafe` | загрузка под условием |
+| `external_accumulator` | `unsafe` | запись во внешний аккумулятор без `--vec-reduce` |
+| `float_reassociation_disabled` | `unsafe` | редукция без `--vec-reduce` (порядок округления) |
+| `not_implemented_integer_elementwise` | `not_implemented` | целочисленный поэлементный цикл не векторизуется |
+| `not_implemented_float_to_int` | `not_implemented` | `f64.to_i64`/`f32.to_i64` в float-цикле |
+
+Категории — `applied`, `unsafe`, `unsupported`, `not_implemented`.
+Отключают автовекторизацию: `--no-vec`, `--bounds-check`, `--check`
+(оптимизации не запускаются). Требования формы цикла — `vectorization`
+в [`language-spec.json`](language-spec.json).
+
+## `sandyc <файл.sl> --llm --opt-report` (схема 1)
+
+Поля: `schema_version`, `kind` (`"optimization_report"`), `status`, `file`,
+`target`, `options`, `summary` (`total`, `applied`, `rejected`),
+`optimizations[]` (заметки `vectorize` с `status`/`reason`/`category`/
+`strategy`/`span`/`loop_span`/…), `diagnostics[]`. Используется циклом
+подбора оптимизаций `scripts/opt-loop.sh` и `scripts/opt_loop.py`
+(гейты `--llm --verify --allow-exec`, `sldiff` L1–L6, совпадение вывода,
+медиана `taskset`, порог 2 %; детали — [`docs/optimization-loop.md`](../optimization-loop.md)).
+
+## Практика
+
+* `status: "applied"` у кандидата означает, что план понижен в
+  `avx.*`/`sse.*` (`target_forms`); `estimated_speedup` всегда `null` —
+  ускорение не обещается, его надо мерить (`scripts/opt-loop.sh`,
+  `bench/vs_c/run_all.py`).
+* Смотрите `summary.rejected` и `reason`: чаще всего отказ — `possible_alias`
+  (разные имена указателей не доказывают независимость: `a = x; b = x` — один
+  адрес) или `float_reassociation_disabled` (нужен явный `--vec-reduce` с
+  потерей битовой точности).
+* `verify` и `explain` дополняют друг друга: сначала `--llm --verify`,
+  затем `--llm --explain` — чтобы понять, почему цикл остался скалярным.

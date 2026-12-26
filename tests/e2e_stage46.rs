@@ -135,17 +135,25 @@ fn ai_cli_gaps_probed_on_live_binary() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("\"artifact\":\""), "{stdout}");
 
-    // A46-08: полный каталог docs/ai/* создаётся этапом 53; этап 52 добавил
-    // только docs/ai/agent-integration.md.
-    assert!(
-        repo().join("docs/ai/agent-integration.md").is_file(),
-        "этап 52: docs/ai/agent-integration.md должен существовать"
-    );
-    assert!(
-        !repo().join("docs/ai/README.md").exists()
-            && !repo().join("docs/ai/language-spec.json").exists(),
-        "полный каталог docs/ai/* создаётся этапом 53"
-    );
+    // A46-08 закрыт этапом 53: каталог docs/ai/* создан по ARCH.md §11.
+    for name in [
+        "README.md",
+        "language-overview.md",
+        "language-spec.json",
+        "capabilities.json",
+        "generation-guide.md",
+        "diagnostics.md",
+        "verification.md",
+        "optimization.md",
+        "agent-integration.md",
+        "examples/README.md",
+        "examples/manifest.json",
+    ] {
+        assert!(
+            repo().join("docs/ai").join(name).is_file(),
+            "этап 53: docs/ai/{name} должен существовать"
+        );
+    }
 }
 
 #[test]

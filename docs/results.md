@@ -2276,3 +2276,60 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
 * **Проверки**: `cargo fmt --check`, `cargo build --release`, `cargo test`,
   `env -u DISPLAY ./scripts/ci.sh` — `CI OK`; GitHub Actions run 51912082341 —
   success (`6f49a3f`).
+
+## Этап 53 — завершён 26.12.2026 (итог: E53-01…E53-08, релиз v3.1.0)
+
+* **Документация `docs/ai/*`** (ARCH.md §11): `README.md` (индекс, быстрый
+  старт, компактный системный промпт), `language-overview.md`,
+  `generation-guide.md`, `diagnostics.md` (23 кода), `verification.md`,
+  `optimization.md`, `agent-integration.md` (MCP этапа 52),
+  `examples/README.md` + `examples/manifest.json`; генерируемые
+  `language-spec.json` (38 039 Б, sha256
+  `51f4744bf75b073f8fa20f4ba18a724476432ec1e471928aecd85f30508f355c`) и
+  `capabilities.json` (494 Б) — побайтовые копии `--dump-spec`/
+  `--dump-capabilities`; генератор/валидатор `scripts/ai-docs.py
+  --write/--check` (код 1 при дрейфе, печатает имя файла).
+* **Примеры** (`docs/ai/examples/`): 7 корректных (`01_exit42.sl` → 42,
+  `02_loop_sum.sl` → 45, `03_conversions.sl` → 6, `04_memory.sl` → 42,
+  `05_simd_vec8f.sl` → 49, `06_syscalls.sl` → stdout `sandy\n`, `07_inline_fn.sl`
+  → 42) и 4 некорректных (`10_bad_syntax.sl` → `E_PARSE_UNEXPECTED_TOKEN`,
+  `11_bad_type.sl` → `E_SEMA_TYPE_MISMATCH`, `12_bad_unknown_name.sl` →
+  `E_SEMA_UNKNOWN_NAME`, `13_bad_unknown_op.sl` → `E_SEMA_UNKNOWN_OPERATION`);
+  компилируются/запускаются только во временных каталогах; в CI — шаг
+  «AI-документация и примеры».
+* **Машинный манифест**: `capabilities.docs_ai: true` (19 полей),
+  `unsupported.ai_commands: []`; `spec_version` 4 и `report_schema_version` 3 не
+  менялись; `--dump-spec` **38 039 Б** sha256
+  `51f4744bf75b073f8fa20f4ba18a724476432ec1e471928aecd85f30508f355c` (было
+  38 065 Б `e38770df…`; в этапе 53 изменились также `compiler_version`
+  3.0.0→3.1.0); новые константы — в `e2e_stage55`/`e2e_stage58`, SPEC §10,
+  `docs/ai/language-spec.json`, `docs/ai/capabilities.json`.
+* **Тесты**: `tests/e2e_stage53.rs` — 9 тестов (каталог и побайтовые JSON;
+  дрейф-детектор `ai-docs.py --check/--write`; исполняемость 7+4 примеров;
+  согласованность документации с 23 кодами и манифестом; компактный промпт и
+  `AGENTS.md`; сквозной сценарий ARCH.md §18 в 12 шагов — capabilities →
+  context 8000 → битый `.sl` → `E_PARSE_UNEXPECTED_TOKEN` с `details`/
+  `recommendation`/`suggestions` → исправление → `check ok` → ELF с кодом 45
+  → `denied` без `--allow-exec` → `verified` (`full_equivalence: false`) →
+  `explain` 7 проходов; opt-in/детерминизм/отсутствие артефактов; закрытие
+  этапа; релиз v3.1.0); всего **559 тестов, 73 suites** (504 интеграционных +
+  55 unit), 67 тест-файлов; `src` — 46 файлов, 31 490 строк.
+* **Производительность** (AI-функции opt-in, пайплайн не менялся): медиана
+  компиляции старым (`3305960`) / новым бинарником, `taskset -c 0`:
+  `examples/02_while_sum.sl` — 6.9 → 6.7 мс (7 прогонов);
+  `projects/mlp_engine/mlp_engine.sl` — 26.82 → 27.06 мс (+0.9 %, 11
+  прогонов, разброс 26.2–31.8 мс); `.asm` `02_while_sum.sl` побайтово
+  идентичен (860 Б, sha256 `a2c910f102db71d9…`); `--dump-spec` два прогона
+  совпали; AI-команды (`--check`/`--context`/`--verify`/`--explain`/
+  `--opt-report`) артефактов в каталоге исходника не создают.
+* **Релиз v3.1.0**: версия синхронно в `Cargo.toml`, `Cargo.lock`, `-h`
+  (`sandyc — компилятор SandyLang v3.1.0`), заголовке README, `mcp/sandy-mcp
+  --version` (`sandy-mcp 3.1.0`), `--dump-spec.compiler_version`; в
+  `tests/e2e_stage50.rs` захардкоженное `3.0.0` заменено на
+  `CARGO_PKG_VERSION`; аннотированный тег `v3.1.0`; GitHub Actions — см. ниже.
+* **Документация этапа**: SPEC §10/§10.1/§10.3/§10.7/§11.1, `AGENTS.md`
+  (актуальная шапка, ссылки на `docs/ai/*`), README, STATUS, `docs/ci.md`,
+  `docs/README.md`, `docs/plans/README.md`, `docs/plans/ROADMAP-AI.md`
+  (дорожная карта 46–53 выполнена, следующий — внеочередной этап 54),
+  `docs/audit-stage-46.md` (журнал: `A46-08` закрыт в этапе 53,
+  `A46-10`/`A46-12` — в объёме машинных контрактов и приёмки).

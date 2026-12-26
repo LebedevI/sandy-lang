@@ -772,14 +772,14 @@ pub(crate) fn unsupported_json() -> String {
             "alloc_aligned в inline fn",
             "вызов inline fn в условии while"
         ]),
-        json_str_array(&["docs/ai/* (этап 53)"])
+        json_str_array(&[])
     );
     out.push('}');
     out
 }
 
 /// `capabilities` из `--dump-spec` (с этапа 48 `context` и `dump_capabilities`
-/// равны `true`).
+/// равны `true`; с этапа 53 `docs_ai` — `true`).
 pub(crate) fn capabilities_json() -> String {
     let mut out = String::new();
     out.push('{');
@@ -790,7 +790,7 @@ pub(crate) fn capabilities_json() -> String {
     );
     let _ = write!(
         out,
-        "\"context\":true,\"verify\":true,\"opt_report\":true,\"explain\":true,\"dump_capabilities\":true,\"mcp\":true,\"docs_ai\":false,"
+        "\"context\":true,\"verify\":true,\"opt_report\":true,\"explain\":true,\"dump_capabilities\":true,\"mcp\":true,\"docs_ai\":true,"
     );
     let _ = write!(
         out,

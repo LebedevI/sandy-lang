@@ -14,7 +14,9 @@
 #   kind=optimization_report, без артефактов); 12) смоук объяснения
 #   оптимизаций `--llm --explain` (схема 1, kind=explain, без артефактов);
 #   13) смоук MCP-сервера `mcp/sandy-mcp` (JSON-RPC 2.0 stdio, 6 инструментов,
-#   сценарий ARCH.md §18). Расширенный
+#   сценарий ARCH.md §18); 14) AI-документация и примеры: scripts/ai-docs.py
+#   --check (language-spec.json/capabilities.json == вывод компилятора) и
+#   сборка/запуск docs/ai/examples по manifest.json. Расширенный
 #   прогон — отдельно: scripts/diff-fuzz.sh.
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
@@ -307,5 +309,56 @@ if [ -n "$(ls -A "$MCP_TMP")" ]; then
   exit 1
 fi
 echo "MCP-сервер: 6 инструментов, dump_spec/check/compile/verify/explain, сценарий ARCH §18"
+
+say "AI-документация и примеры (docs/ai)"
+python3 "$ROOT/scripts/ai-docs.py" --check --sandyc "$SANDYC"
+AI_SRC="$WORK/ai-examples"
+rm -rf "$AI_SRC"
+mkdir -p "$AI_SRC"
+python3 - "$ROOT" "$SANDYC" "$AI_SRC" <<'PY'
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+root, sandyc, work = sys.argv[1:4]
+examples = os.path.join(root, "docs", "ai", "examples")
+with open(os.path.join(examples, "manifest.json"), encoding="utf-8") as fh:
+    manifest = json.load(fh)
+correct = manifest["correct"]
+invalid = manifest["invalid"]
+for item in correct:
+    name = item["file"]
+    d = os.path.join(work, "ok-" + name[:-3])
+    os.makedirs(d)
+    shutil.copyfile(os.path.join(examples, name), os.path.join(d, name))
+    comp = subprocess.run([sandyc, "--llm", name], cwd=d, capture_output=True, text=True)
+    assert comp.returncode == 0 and comp.stderr == "", (name, comp.returncode, comp.stderr[:200])
+    rep = json.loads(comp.stdout)
+    assert rep["status"] == "ok", (name, rep.get("status"))
+    binary = os.path.join(d, name[:-3])
+    run = subprocess.run([binary], capture_output=True, text=True)
+    assert run.returncode == item["exit_code"], (name, run.returncode, item["exit_code"])
+    assert run.stdout == item["stdout"], (name, run.stdout, item["stdout"])
+for item in invalid:
+    name = item["file"]
+    d = os.path.join(work, "bad-" + name[:-3])
+    os.makedirs(d)
+    shutil.copyfile(os.path.join(examples, name), os.path.join(d, name))
+    chk = subprocess.run(
+        [sandyc, "--llm", "--check", name], cwd=d, capture_output=True, text=True
+    )
+    assert chk.returncode != 0 and chk.stderr == "", (name, chk.returncode, chk.stderr[:200])
+    rep = json.loads(chk.stdout)
+    assert rep["status"] == "error", (name, rep.get("status"))
+    codes = [x["code"] for x in rep["diagnostics"]]
+    assert codes and codes[0] == item["code"], (name, codes, item["code"])
+print(
+    "AI-документация: %d корректных примеров собраны и запущены, "
+    "%d некорректных дали ожидаемые коды" % (len(correct), len(invalid))
+)
+PY
+echo "AI-документация: docs/ai синхронна, примеры по manifest.json исполнены"
 
 say "CI OK"

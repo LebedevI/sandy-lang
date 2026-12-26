@@ -11,7 +11,7 @@
 ## Факты сборки
 
 <!-- status:facts:begin -->
-- version: 3.0.0
+- version: 3.1.0
 - target: linux/x86_64 (sandybridge; features: x86-64-v2, AVX, SSE4.2, AES-NI, PCLMULQDQ, POPCNT; forbidden: AVX2, FMA, BMI1, BMI2, AVX-512, VAES)
 - spec_version: 4
 - report_schema_version: 3
@@ -22,8 +22,8 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 550 (integration: 495, unit: 55)
-- test_files: 66
+- tests: 559 (integration: 504, unit: 55)
+- test_files: 67
 - examples: 6
 - projects: 16
 - benchmarks: 7
@@ -273,6 +273,20 @@
   `docs/ai/agent-integration.md`, смоук CI «MCP-сервер (`mcp/sandy-mcp`)»;
   `tests/e2e_stage52.rs` (11 тестов); 550 тестов (495 интеграционных + 55
   unit), 72 suites, 66 тест-файлов; `.asm` 29/29 не изменились.
+* Этап 53 завершён (26.12.2026): каталог `docs/ai/*` по ARCH.md §11
+  (`README.md` с компактным системным промптом, `language-overview.md`,
+  `generation-guide.md`, `diagnostics.md`, `verification.md`,
+  `optimization.md`, `agent-integration.md`), генерируемые
+  `language-spec.json`/`capabilities.json` (`scripts/ai-docs.py --write/--check`,
+  шаг CI «AI-документация и примеры»), исполняемые `examples/` (7 корректных +
+  4 некорректных, `manifest.json`); `capabilities.docs_ai: true` (19 полей),
+  `unsupported.ai_commands: []` (пустой), `--dump-spec` 38 039 Б sha256
+  `51f4744b…`, версия `3.1.0` (релиз **v3.1.0**); сквозной сценарий ARCH.md §18
+  автоматизирован (`tests/e2e_stage53.rs`, 9 тестов); AGENTS.md и SPEC.md
+  согласованы с `docs/ai/*`; 559 тестов (504 интеграционных + 55 unit),
+  73 suites, 67 тест-файлов; замер компиляции: old/new медиана
+  6.9→6.7 мс (`examples/02_while_sum.sl`) и 26.82→27.06 мс (+0.9 %,
+  `projects/mlp_engine/mlp_engine.sl`), `.asm` побайтово прежний.
 * IR-путь по умолчанию (E58-07, 25.12.2026): удалены `src/inline.rs`,
   `src/vectorize.rs`, `src/backend/x86_64/peephole.rs` и AST-кодоген в
   `codegen.rs`; флаг `--ir` убран из CLI (неизвестная опция, код 2);
@@ -343,8 +357,13 @@
   полные `details` (этап 49), отчёт верификации — схемой 1
   `kind: "verification"` (этап 50); предложения исправлений носят
   рекомендательный характер (автоприменения нет, `safe` не гарантирует
-  корректность); JSON Schema-артефакты и их валидатор — этап 53 — пробелы
-  `A46-01…A46-12` в [`docs/audit-stage-46.md`](docs/audit-stage-46.md).
+  корректность); формальные JSON Schema-файлы не создавались — машинные
+  контракты закреплены `language-spec.json`/`capabilities.json` этапа 53 и
+  тестами `e2e_stage47/48/49/50/51/53`; каталог `docs/ai/*` создан (этап 53:
+  [`docs/ai/README.md`](docs/ai/README.md), компактный системный промпт,
+  генерируемые `language-spec.json`/`capabilities.json`, исполняемые
+  `examples/`); пробелы `A46-01…A46-12` — в
+  [`docs/audit-stage-46.md`](docs/audit-stage-46.md).
 * **Верификация (`--llm --verify`):** `--allow-exec` — осознанное согласие
   запускать сгенерированный ELF в ограниченной среде, а не OS-песочница
   (seccomp/namespaces/контейнеры не используются); модель покрывает L1–L5
@@ -369,6 +388,7 @@
 | `b3_collatz` (O5, peeling) | Отрицательный результат | Алгоритм-специфично (peeling Collatz), в кодоген не принято |
 | `--explain-vectorization` | Отложен | Отдельный флаг не добавлялся: причины отказа уже в `optimizations` JSON-отчёта схемы 3 |
 | MCP-сервер | Закрыт в этапе 52 | Отдельный stdlib-скрипт `mcp/sandy-mcp` (JSON-RPC 2.0 stdio): 6 инструментов поверх CLI (`dump_spec`/`context`/`check`/`compile`/`verify`/`explain`), корень путей `--root`, политика исполнения этапа 50 (`--allow-exec` только у сервера), таймаут/лимиты/коды ошибок; SPEC §10.7, `docs/ai/agent-integration.md` |
+| Документация `docs/ai/*` (A46-08) | Закрыт в этапе 53 | Каталог ARCH.md §11: компактный системный промпт, обзор языка, руководство генерации, диагностика, верификация, оптимизации, MCP; генерируемые `language-spec.json`/`capabilities.json` (`scripts/ai-docs.py --check`), исполняемые `examples/` по `manifest.json`; `tests/e2e_stage53.rs` |
 | `tests/e2e_stage25.rs::self_bench_speeds_up` | Порог >35 GFLOPS | На целевом Sandy Bridge 53–56 GFLOPS, на шумном раннере возможен впритык; порог не снижается без падения |
 | `bench/vs_c` и расширенный `sldiff` вне CI | Осознанно | Нет гарантированного `perf stat` на GitHub-раннере; запускаются локально |
 | `bench/vs_c/RESULTS.md` | Исторический отчёт 10.12.2026 | Актуальные медианы — `docs/results.md` и генерируемый `bench/vs_c/REPORT.md` |
@@ -431,12 +451,12 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
    `docs/spec/platform-linux-x86_64.md`), ADR-001 по `vec8f`/`vec4d` и
    переносимые `vec.*`; следующий по RFC — этап 60 (ARM64/NEON,
    экспериментальный backend; предусловия — IR и семантика `vec.*`).
-2. Этапы 51–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
-   (реестр пробелов `A46-01…A46-12` — в
-   [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): этап 51 завершён
-   26.12.2026 (`--llm --explain`, `A46-06` закрыт), этап 52 завершён
-   26.12.2026 (MCP-сервер `mcp/sandy-mcp`, `capabilities.mcp: true`);
-   следующий — этап 53 (`docs/ai/*` и итоговая приёмка).
+2. Дорожная карта AI-native 46–53 выполнена (этап 53 завершён 26.12.2026:
+   `docs/ai/*`, компактный промпт, автоприёмка ARCH.md §18, релиз **v3.1.0**;
+   реестр пробелов `A46-01…A46-12` — в
+   [`docs/audit-stage-46.md`](docs/audit-stage-46.md)); `A46-08` закрыт,
+   `A46-10`/`A46-12` закрыты в объёме машинных контрактов и приёмки
+   (формальных JSON Schema-файлов нет).
 3. Этап 54 (E54-02…E54-08) по [`docs/plans/stage-54.md`](docs/plans/stage-54.md) —
    эргономика языка (спил/liveness, области видимости, `const`/`import`,
    stdlib, f32-литералы, документация ловушек; после E58-07 пункты про

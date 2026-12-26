@@ -1672,7 +1672,7 @@ fn mcp_spec_capabilities_and_docs() {
     let caps = spec.get("capabilities");
     assert_eq!(caps.keys().len(), 19);
     assert!(caps.get("mcp").bool(), "capabilities.mcp должен быть true");
-    assert!(!caps.get("docs_ai").bool());
+    assert!(caps.get("docs_ai").bool());
     assert_eq!(spec.get("spec_version").number(), 4);
     assert_eq!(spec.get("report_schema_version").number(), 3);
     let ai_commands: Vec<&str> = spec
@@ -1682,7 +1682,7 @@ fn mcp_spec_capabilities_and_docs() {
         .iter()
         .map(Json::string)
         .collect();
-    assert_eq!(ai_commands, vec!["docs/ai/* (этап 53)"]);
+    assert!(ai_commands.is_empty(), "ai_commands: {ai_commands:?}");
     let dump_caps = run_cli(&repo(), &["--dump-capabilities"]);
     let dump_caps = parse_json(&String::from_utf8(dump_caps.stdout).unwrap());
     assert_eq!(dump_caps.get("capabilities"), caps);
@@ -1787,8 +1787,8 @@ fn stage_closed_in_docs() {
 
     let roadmap = read("docs/plans/ROADMAP-AI.md");
     assert!(
-        roadmap.contains("Первый следующий этап: **53** (docs/ai/* и итоговая приёмка)"),
-        "ROADMAP-AI: следующий этап не 53"
+        roadmap.contains("Первый следующий этап: **54** (эргономика разработки"),
+        "ROADMAP-AI: следующий этап не 54"
     );
     assert!(!roadmap.contains("Первый следующий этап: **52**"));
     let section = roadmap
@@ -1811,8 +1811,8 @@ fn stage_closed_in_docs() {
 
     let ci = read("docs/ci.md");
     assert!(
-        ci.contains("этап 52 завершён"),
-        "docs/ci.md: статус этапа 52"
+        ci.contains("этап 53 завершён"),
+        "docs/ci.md: статус этапа 53"
     );
     let status = read("STATUS.md");
     assert!(
@@ -1821,8 +1821,8 @@ fn stage_closed_in_docs() {
     );
     let docs = read("docs/README.md");
     assert!(
-        docs.contains("этапы 46–52 завершены"),
-        "docs/README.md: статус этапов 46–52"
+        docs.contains("этапы 46–53 завершены"),
+        "docs/README.md: статус этапов 46–53"
     );
     let readme = read("README.md");
     assert!(

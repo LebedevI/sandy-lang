@@ -764,8 +764,8 @@ fn dump_spec_v3_sections_complete() {
         "этап 52 реализовал MCP-сервер: {ai_commands:?}"
     );
     assert!(
-        ai_commands.iter().any(|cmd| cmd.starts_with("docs/ai/*")),
-        "docs/ai/* (этап 53) должен остаться в ai_commands: {ai_commands:?}"
+        ai_commands.is_empty(),
+        "этап 53 закрыл последнюю AI-команду docs/ai/*: {ai_commands:?}"
     );
 
     // capabilities
@@ -794,8 +794,8 @@ fn dump_spec_v3_sections_complete() {
         "этап 52: capabilities.mcp должен быть true"
     );
     assert!(
-        !capabilities.get("docs_ai").bool(),
-        "capabilities.docs_ai должен быть false"
+        capabilities.get("docs_ai").bool(),
+        "этап 53: capabilities.docs_ai должен быть true"
     );
     assert!(
         capabilities.get("verify").bool(),
