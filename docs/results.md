@@ -2215,3 +2215,63 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   (строка 51 «Завершён 26.12.2026»), `docs/plans/ROADMAP-AI.md` (этап 51
   закрыт, `Первый следующий этап: **52**`). `AGENTS.md` и
   `docs/audit-stage-46.md` не изменялись.
+
+## Этап 52 — завершён 26.12.2026 (итог: E52-01…E52-04)
+
+* **Цель и границы**: отдельный опциональный MCP-сервер `mcp/sandy-mcp`
+  (Python 3 stdlib, вне `src/`/`Cargo.toml`, `[dependencies]` пуст) поверх
+  стабильных CLI/JSON-контрактов; компилятор, кодоген, `.asm`/ELF и схемы
+  1/3/4 не менялись (в `src/spec.rs` — только `capabilities.mcp: true` и
+  `unsupported.ai_commands` = `["docs/ai/* (этап 53)"]`).
+* **Сервер**: JSON-RPC 2.0 stdio (newline-delimited, без batches), методы
+  `initialize` (версии `2025-06-18`/`2025-03-26`/`2024-11-05`,
+  `serverInfo` `sandy-mcp 3.0.0`, `instructions`),
+  `notifications/initialized`, `ping`, `tools/list`, `tools/call`; 6
+  инструментов в фиксированном порядке: `dump_spec`, `context`
+  (`path?`, `token_budget?` 256..=200000 default 4000), `check` (`path`),
+  `compile` (`path`, `output?`), `verify` (`path`), `explain` (`path?`,
+  `inline?`/`vectorize?`/`vec_reduce?`); каждый вызывает `sandyc`
+  фиксированным argv и возвращает его JSON без изменений
+  (`structuredContent` + `content[0].text`); ошибки инструментов —
+  `isError: true`, `{"error":{"code","message"}}` (`invalid_path`,
+  `path_outside_root`, `sandyc_not_found`, `spawn_failed`, `timeout`,
+  `output_too_large`, `invalid_output`); ошибки протокола — `-32700`
+  (невалидный JSON/UTF-8 и сообщение > 1 048 576 Б), `-32600`, `-32601`,
+  `-32602` (`data.reason` ∈ `unknown_tool`, `missing_argument`,
+  `unexpected_argument`, `invalid_type`, `out_of_range`,
+  `options_require_path`), `-32002` (до `initialize`), `-32603`.
+* **Безопасность**: пути (`path`/`output`) разрешаются внутри `--root` после
+  `resolve` (симлинки раскрываются), исходник только `.sl`, `output` не
+  `.sl`/`.asm`/`.o`/каталог/корень; лимиты — сообщение 1 048 576 Б, вывод
+  `sandyc` 8 388 608 Б, `--timeout-ms` 1..=600000 (60000), `stdin` ребёнка
+  `/dev/null`, окружение — `PATH`/`HOME`/`SANDY_NASM`/`SANDY_LD`/`TMPDIR`;
+  `verify` передаёт `--allow-exec` только если сервер запущен с ним (у
+  инструмента нет такого аргумента; без флага — `policy.execute: false`,
+  `status: "denied"`, как CLI этапа 50).
+* **Числа `--dump-spec`**: **38 065 Б**, sha256
+  `e38770df5158c4d53efe9f3c764c6730769db9675e0a58065694dd2bb66b39af`
+  (`spec_version` 4, `report_schema_version` 3; `capabilities` — 19 полей
+  `mcp: true`; `operations` 176; diff с HEAD `85db02e` — только два значения);
+  новые `SPEC_BYTES`/`SPEC_SHA256` в `e2e_stage55`/`e2e_stage58`. `.asm` 29/29
+  побайтово равны сборке HEAD `85db02e`.
+* **Тесты**: `tests/e2e_stage52.rs` — 11 тестов (initialize/tools/list;
+  совпадение всех 6 инструментов с CLI; сквозной сценарий ARCH.md §18 через
+  MCP и CLI; malformed/протокольные ошибки; безопасность путей; таймауты и
+  ошибки запуска `sandyc`; политика запрета исполнения; чистота stdout;
+  CLI/env сервера; `--dump-spec`/документация/CI; закрытие этапа); всего
+  **550 тестов, 72 suites** (495 интеграционных + 55 unit), 66 тест-файлов;
+  `src` — 46 файлов, 31 490 строк; `scripts/ci.sh` — шаг «MCP-сервер
+  (`mcp/sandy-mcp`)» (`$WORK/mcp-src`, `$WORK/mcp-tmp`, копия
+  `examples/exit42.sl`; initialize, tools/list, dump_spec, check, compile,
+  verify `verified`, explain; stderr пуст, лишних файлов нет) — итого `CI OK`.
+* **Документация**: SPEC §10.7 (новый: запуск, методы, таблица инструментов,
+  результат, коды ошибок, лимиты, безопасность, политика), §10, §10.1, §10.3,
+  §13.1; новый `docs/ai/agent-integration.md` (пример `mcpServers`,
+  инструменты, ошибки, лимиты, сценарий, CLI-эквиваленты); `README.md`,
+  `STATUS.md` (`status.py --write`; ограничения и техдолг «MCP-сервер — закрыт
+  в этапе 52»), `docs/README.md`, `docs/ci.md`, `docs/plans/README.md`,
+  `docs/plans/ROADMAP-AI.md` (этап 52 закрыт, `Первый следующий этап: **53**
+  (docs/ai/* и итоговая приёмка)`). `AGENTS.md` и `docs/audit-stage-46.md` не
+  изменялись.
+* **Проверки**: `cargo fmt --check`, `cargo build --release`, `cargo test`,
+  `env -u DISPLAY ./scripts/ci.sh` — `CI OK`; GitHub Actions — см. ниже.

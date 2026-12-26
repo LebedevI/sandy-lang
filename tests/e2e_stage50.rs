@@ -1564,7 +1564,10 @@ fn verify_spec_capabilities_and_context_updated() {
         !ai_commands.iter().any(|cmd| cmd.starts_with("--explain")),
         "этап 51 реализовал --explain: {ai_commands:?}"
     );
-    assert!(ai_commands.iter().any(|cmd| cmd.starts_with("MCP")));
+    assert!(
+        !ai_commands.iter().any(|cmd| cmd.starts_with("MCP")),
+        "этап 52 реализовал MCP-сервер: {ai_commands:?}"
+    );
     assert!(ai_commands.iter().any(|cmd| cmd.starts_with("docs/ai/*")));
 
     let out = invoke(&dir, &["--dump-capabilities"]);
@@ -1637,8 +1640,8 @@ fn stage50_docs_and_registries_closed() {
     let roadmap = read("docs/plans/ROADMAP-AI.md");
     // После закрытия этапа 51 (26.12.2026) первым следующим стал этап 52.
     assert!(
-        roadmap.contains("Первый следующий этап: **52**"),
-        "ROADMAP-AI обязан указать следующий этап 52"
+        roadmap.contains("Первый следующий этап: **53**"),
+        "ROADMAP-AI обязан указать следующий этап 53"
     );
     assert!(roadmap.contains("### Этап 50."));
     assert!(roadmap.contains("- [x] Добавить CLI-интерфейс верификации"));

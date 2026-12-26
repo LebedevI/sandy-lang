@@ -1,0 +1,680 @@
+#!/usr/bin/env python3
+"""MCP-сервер SandyLang: JSON-RPC 2.0 поверх stdio (этап 52).
+
+Отдельный опциональный компонент: не связан с ядром компилятора (пакет
+`sandyc` не знает о нём, внешних зависимостей нет — только стандартная
+библиотека Python 3). Каждый инструмент вызывает стабильный CLI `sandyc`
+фиксированным массивом аргументов и возвращает его JSON без изменений:
+`structuredContent` — разобранный объект, `content[0].text` — та же строка.
+
+Транспорт: по одному JSON-объекту на строку stdin/stdout, без встраиваемых
+переводов строк; stdout — только JSON-RPC (логи/ошибки запуска — в stderr).
+Контракт: SPEC.md §10.7, docs/ai/agent-integration.md.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SERVER_NAME = "sandy-mcp"
+VERSION = "3.0.0"
+
+PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+LATEST_PROTOCOL = PROTOCOL_VERSIONS[0]
+
+MAX_MESSAGE_BYTES = 1_048_576
+MAX_CHILD_OUTPUT_BYTES = 8_388_608
+DEFAULT_TIMEOUT_MS = 60_000
+TIMEOUT_MIN = 1
+TIMEOUT_MAX = 600_000
+DEFAULT_TOKEN_BUDGET = 4_000
+MIN_TOKEN_BUDGET = 256
+MAX_TOKEN_BUDGET = 200_000
+
+CHILD_ENV_KEYS = ("PATH", "HOME", "SANDY_NASM", "SANDY_LD", "TMPDIR")
+
+USAGE = """sandy-mcp — MCP-сервер SandyLang (JSON-RPC 2.0, stdio)
+
+Использование:
+  sandy-mcp [--sandyc PATH] [--root DIR] [--timeout-ms N] [--allow-exec]
+  sandy-mcp -h | --help
+  sandy-mcp --version
+
+Опции:
+  --sandyc PATH      путь к компилятору sandyc (по умолчанию: env SANDY_MCP_SANDYC,
+                     затем SANDYC, затем `sandyc` из PATH)
+  --root DIR         корень workspace: относительно него разрешаются пути
+                     инструментов (по умолчанию: env SANDY_MCP_ROOT, затем
+                     текущий каталог)
+  --timeout-ms N     таймаут одного вызова sandyc, 1..=600000 (по умолчанию 60000)
+  --allow-exec       передавать --allow-exec инструменту verify (компиляция и
+                     запуск нативного ELF под лимитами этапа 50); по умолчанию
+                     verify не компилирует и не запускает натив
+  -h, --help         эта справка (stdout, код 0)
+  --version          версия сервера (stdout, код 0)
+
+Протокол: JSON-RPC 2.0, по одному JSON-объекту на строку. Методы:
+initialize, notifications/initialized, ping, tools/list, tools/call.
+Инструменты: dump_spec, context, check, compile, verify, explain.
+"""
+
+INSTRUCTIONS = (
+    "SandyLang MCP: инструменты вызывают `sandyc` и возвращают его JSON без "
+    "изменений (structuredContent + content[0].text). Порядок работы: "
+    "dump_spec (спецификация и capabilities) -> context -> check -> compile -> "
+    "verify -> explain. Пути (`path`, `output`) разрешаются относительно корня "
+    "workspace (--root); выход за корень и расширение не .sl запрещены. "
+    "verify по умолчанию не компилирует и не запускает ELF "
+    "(policy.execute=false, status=denied), пока сервер не запущен с "
+    "--allow-exec. Произвольные флаги CLI не принимаются."
+)
+
+
+class ProtocolError(Exception):
+    """Ошибка уровня JSON-RPC (ответ `error`)."""
+
+    def __init__(self, code, message, data=None):
+        Exception.__init__(self, message)
+        self.code = code
+        self.message = message
+        self.data = data
+
+
+class ToolFailure(Exception):
+    """Ошибка уровня инструмента (результат с `isError: true`)."""
+
+    def __init__(self, code, message):
+        Exception.__init__(self, message)
+        self.code = code
+        self.message = message
+
+
+class InvalidParams(ProtocolError):
+    def __init__(self, reason, tool, argument):
+        data = {"reason": reason, "argument": argument}
+        if tool is not None:
+            data["tool"] = tool
+        ProtocolError.__init__(self, -32602, "invalid params", data)
+
+
+def _reject_constant(token):
+    raise ValueError("invalid JSON constant: " + token)
+
+
+def loads_strict(text):
+    return json.loads(text, parse_constant=_reject_constant)
+
+
+def dump_compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def tool_schema(name, description, properties, required):
+    schema = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": False,
+    }
+    if required:
+        schema["required"] = required
+    return {"name": name, "description": description, "inputSchema": schema}
+
+
+def build_tools():
+    path_prop = {
+        "type": "string",
+        "description": "файл .sl относительно корня workspace (или абсолютный путь внутри корня)",
+    }
+    return [
+        tool_schema(
+            "dump_spec",
+            "Машинный манифест языка и компилятора (`sandyc --dump-spec`, схема 4): "
+            "spec_version, target, types, operations, диагностики, оптимизации, "
+            "грамматика, семантика, память, лимиты, vectorization, unsupported, "
+            "capabilities. Входных параметров нет; артефакты не создаются.",
+            {},
+            [],
+        ),
+        tool_schema(
+            "context",
+            "Машинный контекст для LLM (`sandyc --llm --context`, схема 1): "
+            "глобальный без `path` или глобальный + локальный по файлу, с бюджетом "
+            "токенов и детерминированным усечением; артефакты не создаются.",
+            {
+                "path": {
+                    "type": "string",
+                    "description": "файл .sl относительно корня workspace (необязательно)",
+                },
+                "token_budget": {
+                    "type": "integer",
+                    "minimum": MIN_TOKEN_BUDGET,
+                    "maximum": MAX_TOKEN_BUDGET,
+                    "default": DEFAULT_TOKEN_BUDGET,
+                    "description": "бюджет токенов контекста (256..=200000)",
+                },
+            },
+            [],
+        ),
+        tool_schema(
+            "check",
+            "Проверка исходника без артефактов (`sandyc --llm --check`, отчёт схемы 3): "
+            "лексер, парсер, sema; диагностики с code/kind/details/recommendation/"
+            "suggestions; nasm и ld не запускаются.",
+            {"path": path_prop},
+            ["path"],
+        ),
+        tool_schema(
+            "compile",
+            "Полная сборка ELF (`sandyc --llm <path> [-o <output>]`, отчёт схемы 3): "
+            "`.asm` и `.o` создаются рядом с исходником, ELF — в `output` (по "
+            "умолчанию рядом с исходником, имя без .sl); `output` не может быть "
+            "файлом .sl/.asm/.o и обязан лежать внутри корня workspace.",
+            {
+                "path": path_prop,
+                "output": {
+                    "type": "string",
+                    "description": "путь ELF относительно корня workspace (необязательно)",
+                },
+            },
+            ["path"],
+        ),
+        tool_schema(
+            "verify",
+            "Верификация программы (`sandyc --llm --verify`, схема 1, kind: verification): "
+            "сравнение эталонной модели L1–L5 с нативным ELF по exit_status/stdout/stderr. "
+            "Нативный ELF компилируется и запускается только если сервер запущен с "
+            "--allow-exec; иначе отчёт имеет policy.execute=false и status=denied. "
+            "Лимиты — значения CLI по умолчанию (вход 2 МиБ, таймауты/память/шаги).",
+            {"path": path_prop},
+            ["path"],
+        ),
+        tool_schema(
+            "explain",
+            "Объяснение оптимизаций (`sandyc [path] --llm --explain`, схема 1, "
+            "kind: explain): без `path` — каталог (8 видов оптимизаций, 12 причин, "
+            "6 ограничений цели); с `path` — кандидаты автовекторизации "
+            "(status/reason/category/strategy/span/affected/target_forms/alias/"
+            "constraints) и применённые сайты проходов inline/IR. Опции не-дефолтные "
+            "допустимы только с `path`.",
+            {
+                "path": {
+                    "type": "string",
+                    "description": "файл .sl относительно корня workspace (необязательно)",
+                },
+                "inline": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "автоинлайнинг малых функций (false -> --no-inline)",
+                },
+                "vectorize": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "автовекторизация циклов (false -> --no-vec)",
+                },
+                "vec_reduce": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "реассоциация сумм (true -> --vec-reduce)",
+                },
+            },
+            [],
+        ),
+    ]
+
+
+TOOLS = build_tools()
+
+
+class Server:
+    def __init__(self, sandyc, root, timeout_ms, allow_exec):
+        self.sandyc = sandyc
+        self.root = root
+        self.timeout_ms = timeout_ms
+        self.allow_exec = allow_exec
+        self.initialized = False
+
+    # ---------- пути ----------
+
+    def resolve_in_root(self, raw):
+        if not isinstance(raw, str) or raw == "" or "\0" in raw:
+            raise ToolFailure("invalid_path", "invalid path")
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            candidate = self.root / candidate
+        try:
+            resolved = candidate.resolve(strict=False)
+        except (OSError, RuntimeError):
+            raise ToolFailure("invalid_path", "invalid path")
+        if resolved != self.root and self.root not in resolved.parents:
+            raise ToolFailure("path_outside_root", "path is outside the workspace root")
+        return resolved
+
+    def resolve_source(self, raw):
+        resolved = self.resolve_in_root(raw)
+        if resolved.suffix != ".sl":
+            raise ToolFailure("invalid_path", "source file must have .sl extension")
+        return resolved.relative_to(self.root).as_posix(), resolved
+
+    def resolve_output(self, raw, source_resolved):
+        resolved = self.resolve_in_root(raw)
+        if resolved.suffix in (".sl", ".asm", ".o"):
+            raise ToolFailure("invalid_path", "output must not overwrite source artifacts")
+        if resolved == self.root or resolved == source_resolved:
+            raise ToolFailure("invalid_path", "invalid path")
+        if resolved.is_dir():
+            raise ToolFailure("invalid_path", "output is a directory")
+        return resolved.relative_to(self.root).as_posix()
+
+    # ---------- запуск sandyc ----------
+
+    def run_sandyc(self, args):
+        env = {key: os.environ[key] for key in CHILD_ENV_KEYS if key in os.environ}
+        try:
+            proc = subprocess.Popen(
+                [self.sandyc] + list(args),
+                cwd=str(self.root),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        except FileNotFoundError:
+            raise ToolFailure("sandyc_not_found", "sandyc not found")
+        except OSError:
+            raise ToolFailure("spawn_failed", "failed to start sandyc")
+        try:
+            out, _err = proc.communicate(timeout=self.timeout_ms / 1000.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.communicate(timeout=1)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+            raise ToolFailure("timeout", "sandyc timed out")
+        except OSError:
+            raise ToolFailure("spawn_failed", "failed to run sandyc")
+        if len(out) > MAX_CHILD_OUTPUT_BYTES:
+            raise ToolFailure("output_too_large", "sandyc output too large")
+        try:
+            text = out.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ToolFailure("invalid_output", "sandyc output is not valid UTF-8")
+        text = text.rstrip("\n")
+        if not text.strip():
+            raise ToolFailure("invalid_output", "sandyc produced no output")
+        try:
+            value = loads_strict(text)
+        except ValueError:
+            raise ToolFailure("invalid_output", "sandyc output is not JSON")
+        if not isinstance(value, dict):
+            raise ToolFailure("invalid_output", "sandyc output is not a JSON object")
+        return text
+
+    # ---------- аргументы инструментов ----------
+
+    def validate(self, tool, arguments, properties, required):
+        if not isinstance(arguments, dict):
+            raise InvalidParams("invalid_type", tool, "arguments")
+        for key in arguments:
+            if key not in properties:
+                raise InvalidParams("unexpected_argument", tool, key)
+        for key in required:
+            if key not in arguments:
+                raise InvalidParams("missing_argument", tool, key)
+        out = {}
+        for key, value in arguments.items():
+            spec = properties[key]
+            kind = spec["type"]
+            if kind == "string":
+                if not isinstance(value, str):
+                    raise InvalidParams("invalid_type", tool, key)
+                out[key] = value
+            elif kind == "integer":
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise InvalidParams("invalid_type", tool, key)
+                if "minimum" in spec and value < spec["minimum"]:
+                    raise InvalidParams("out_of_range", tool, key)
+                if "maximum" in spec and value > spec["maximum"]:
+                    raise InvalidParams("out_of_range", tool, key)
+                out[key] = value
+            elif kind == "boolean":
+                if not isinstance(value, bool):
+                    raise InvalidParams("invalid_type", tool, key)
+                out[key] = value
+        return out
+
+    def tool_result(self, text):
+        payload = loads_strict(text)
+        return {
+            "content": [{"type": "text", "text": text}],
+            "structuredContent": payload,
+            "isError": False,
+        }
+
+    def tool_error(self, code, message):
+        payload = {"error": {"code": code, "message": message}}
+        return {
+            "content": [{"type": "text", "text": dump_compact(payload)}],
+            "structuredContent": payload,
+            "isError": True,
+        }
+
+    def call_tool(self, name, arguments):
+        if name == "dump_spec":
+            self.validate(name, arguments, {}, [])
+            return self.tool_result(self.run_sandyc(["--dump-spec"]))
+        if name == "context":
+            args = self.validate(
+                name,
+                arguments,
+                {"path": {"type": "string"}, "token_budget": {"type": "integer", "minimum": MIN_TOKEN_BUDGET, "maximum": MAX_TOKEN_BUDGET}},
+                [],
+            )
+            argv = ["--llm", "--context"]
+            if "path" in args:
+                rel, _ = self.resolve_source(args["path"])
+                argv.append(rel)
+            budget = args.get("token_budget", DEFAULT_TOKEN_BUDGET)
+            argv += ["--token-budget", str(budget)]
+            return self.tool_result(self.run_sandyc(argv))
+        if name == "check":
+            args = self.validate(name, arguments, {"path": {"type": "string"}}, ["path"])
+            rel, _ = self.resolve_source(args["path"])
+            return self.tool_result(self.run_sandyc(["--llm", "--check", rel]))
+        if name == "compile":
+            args = self.validate(
+                name,
+                arguments,
+                {"path": {"type": "string"}, "output": {"type": "string"}},
+                ["path"],
+            )
+            rel, source = self.resolve_source(args["path"])
+            argv = ["--llm", rel]
+            if "output" in args:
+                out_rel = self.resolve_output(args["output"], source)
+                argv += ["-o", out_rel]
+            return self.tool_result(self.run_sandyc(argv))
+        if name == "verify":
+            args = self.validate(name, arguments, {"path": {"type": "string"}}, ["path"])
+            rel, _ = self.resolve_source(args["path"])
+            argv = ["--llm", "--verify", rel]
+            if self.allow_exec:
+                argv.append("--allow-exec")
+            return self.tool_result(self.run_sandyc(argv))
+        if name == "explain":
+            args = self.validate(
+                name,
+                arguments,
+                {
+                    "path": {"type": "string"},
+                    "inline": {"type": "boolean"},
+                    "vectorize": {"type": "boolean"},
+                    "vec_reduce": {"type": "boolean"},
+                },
+                [],
+            )
+            inline = args.get("inline", True)
+            vectorize = args.get("vectorize", True)
+            vec_reduce = args.get("vec_reduce", False)
+            if "path" not in args and (not inline or not vectorize or vec_reduce):
+                raise InvalidParams("options_require_path", name, "path")
+            argv = []
+            if "path" in args:
+                rel, _ = self.resolve_source(args["path"])
+                argv.append(rel)
+            argv += ["--llm", "--explain"]
+            if not inline:
+                argv.append("--no-inline")
+            if not vectorize:
+                argv.append("--no-vec")
+            if vec_reduce:
+                argv.append("--vec-reduce")
+            return self.tool_result(self.run_sandyc(argv))
+        raise InvalidParams("unknown_tool", name, "name")
+
+
+def rpc_result(id_, result):
+    return {"jsonrpc": "2.0", "id": id_, "result": result}
+
+
+def rpc_error(id_, code, message, data=None):
+    error = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": id_, "error": error}
+
+
+def valid_id(msg):
+    if "id" not in msg:
+        return None
+    value = msg["id"]
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+            return None
+        return value
+    return None
+
+
+def handle_message(server, msg):
+    if not isinstance(msg, dict):
+        return rpc_error(None, -32600, "invalid request")
+    id_ = valid_id(msg)
+    has_id = "id" in msg
+    raw_id = msg.get("id")
+    if has_id and id_ is None and raw_id is not None:
+        return rpc_error(None, -32600, "invalid request")
+    if msg.get("jsonrpc") != "2.0":
+        return rpc_error(id_ if has_id else None, -32600, "invalid request")
+    method = msg.get("method")
+    if not isinstance(method, str):
+        return rpc_error(id_ if has_id else None, -32600, "invalid request")
+    params = msg.get("params")
+
+    if method.startswith("notifications/"):
+        return None
+    if not has_id:
+        return None
+    if method == "ping":
+        return rpc_result(id_, {})
+    if method == "initialize":
+        if params is not None and not isinstance(params, dict):
+            raise ProtocolError(-32602, "invalid params", {"reason": "invalid_type", "argument": "params"})
+        requested = None
+        if isinstance(params, dict) and "protocolVersion" in params:
+            requested = params["protocolVersion"]
+            if not isinstance(requested, str):
+                raise InvalidParams("invalid_type", "initialize", "protocolVersion")
+        version = requested if requested in PROTOCOL_VERSIONS else LATEST_PROTOCOL
+        server.initialized = True
+        result = {
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": SERVER_NAME, "version": VERSION},
+            "instructions": INSTRUCTIONS,
+        }
+        return rpc_result(id_, result)
+
+    if not server.initialized:
+        return rpc_error(id_, -32002, "server not initialized")
+
+    if method == "tools/list":
+        if params is not None and not isinstance(params, dict):
+            raise ProtocolError(-32602, "invalid params", {"reason": "invalid_type", "argument": "params"})
+        return rpc_result(id_, {"tools": TOOLS})
+    if method == "tools/call":
+        if params is None or not isinstance(params, dict):
+            raise ProtocolError(-32602, "invalid params", {"reason": "invalid_type", "argument": "params"})
+        for key in params:
+            if key not in ("name", "arguments", "_meta"):
+                raise InvalidParams("unexpected_argument", "tools/call", key)
+        if "name" not in params:
+            raise InvalidParams("missing_argument", "tools/call", "name")
+        name = params["name"]
+        if not isinstance(name, str):
+            raise InvalidParams("invalid_type", "tools/call", "name")
+        arguments = params.get("arguments", {})
+        if not isinstance(arguments, dict):
+            raise InvalidParams("invalid_type", "tools/call", "arguments")
+        names = [tool["name"] for tool in TOOLS]
+        if name not in names:
+            raise InvalidParams("unknown_tool", name, "name")
+        try:
+            result = server.call_tool(name, arguments)
+        except ToolFailure as failure:
+            result = server.tool_error(failure.code, failure.message)
+        return rpc_result(id_, result)
+    return rpc_error(id_, -32601, "method not found")
+
+
+def read_message(stream):
+    """Прочитать одну строку-сообщение с ограничением размера.
+
+    Возвращает (bytes, oversized): (None, False) на EOF, (None, True) для
+    строки длиннее MAX_MESSAGE_BYTES (хвост строки вычитывается и отбрасывается).
+    """
+    line = stream.readline(MAX_MESSAGE_BYTES + 2)
+    if line == b"":
+        return None, False
+    if line.endswith(b"\n"):
+        body = line[:-1]
+        if body.endswith(b"\r"):
+            body = body[:-1]
+        if len(body) > MAX_MESSAGE_BYTES:
+            return None, True
+        return body, False
+    if len(line) <= MAX_MESSAGE_BYTES:
+        # Последняя строка без завершающего перевода строки (EOF).
+        return line, False
+    # Строка длиннее лимита: дочитать до конца строки.
+    while True:
+        rest = stream.readline(MAX_MESSAGE_BYTES + 2)
+        if not rest or rest.endswith(b"\n"):
+            break
+    return None, True
+
+
+def write_message(stream, message):
+    data = dump_compact(message).encode("utf-8") + b"\n"
+    stream.write(data)
+    stream.flush()
+
+
+def serve(server):
+    stdin = sys.stdin.buffer
+    stdout = sys.stdout.buffer
+    while True:
+        body, oversized = read_message(stdin)
+        if body is None and not oversized:
+            return 0
+        if oversized:
+            write_message(stdout, rpc_error(None, -32700, "message too large"))
+            continue
+        if not body.strip():
+            continue
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            write_message(stdout, rpc_error(None, -32700, "parse error"))
+            continue
+        try:
+            msg = loads_strict(text)
+        except ValueError:
+            write_message(stdout, rpc_error(None, -32700, "parse error"))
+            continue
+        if isinstance(msg, list):
+            write_message(stdout, rpc_error(None, -32600, "invalid request"))
+            continue
+        try:
+            response = handle_message(server, msg)
+        except ProtocolError as error:
+            id_ = valid_id(msg) if isinstance(msg, dict) else None
+            response = rpc_error(id_, error.code, error.message, error.data)
+        except Exception:
+            id_ = valid_id(msg) if isinstance(msg, dict) else None
+            response = rpc_error(id_, -32603, "internal error")
+        if response is not None:
+            write_message(stdout, response)
+
+
+def normalize_binary(value):
+    if os.sep in value or (os.altsep and os.altsep in value) or value.startswith("."):
+        try:
+            return str(Path(value).resolve(strict=False))
+        except (OSError, RuntimeError):
+            return value
+    return value
+
+
+def fail_usage(message):
+    sys.stderr.write("sandy-mcp: " + message + "\n")
+    sys.stderr.flush()
+    return 2
+
+
+def main(argv):
+    sandyc = None
+    root = None
+    timeout_ms = DEFAULT_TIMEOUT_MS
+    allow_exec = False
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg in ("-h", "--help"):
+            sys.stdout.write(USAGE)
+            return 0
+        if arg == "--version":
+            sys.stdout.write(SERVER_NAME + " " + VERSION + "\n")
+            return 0
+        if arg == "--allow-exec":
+            allow_exec = True
+            index += 1
+            continue
+        if arg in ("--sandyc", "--root", "--timeout-ms"):
+            index += 1
+            if index >= len(argv):
+                return fail_usage("после `" + arg + "` требуется значение")
+            value = argv[index]
+            if arg == "--sandyc":
+                if value == "":
+                    return fail_usage("`--sandyc` требует непустой путь")
+                sandyc = value
+            elif arg == "--root":
+                root = value
+            else:
+                if not value.isdigit():
+                    return fail_usage("`--timeout-ms` ожидает целое число в диапазоне 1..=600000")
+                parsed = int(value)
+                if parsed < TIMEOUT_MIN or parsed > TIMEOUT_MAX:
+                    return fail_usage("`--timeout-ms` ожидает целое число в диапазоне 1..=600000")
+                timeout_ms = parsed
+            index += 1
+            continue
+        return fail_usage("неизвестная опция `" + arg + "`")
+
+    if sandyc is None:
+        sandyc = os.environ.get("SANDY_MCP_SANDYC") or os.environ.get("SANDYC") or "sandyc"
+    sandyc = normalize_binary(sandyc)
+    if root is None:
+        root = os.environ.get("SANDY_MCP_ROOT") or os.getcwd()
+    try:
+        root_path = Path(root).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return fail_usage("корень workspace не найден: " + root)
+    if not root_path.is_dir():
+        return fail_usage("корень workspace не является каталогом: " + root)
+
+    server = Server(sandyc, root_path, timeout_ms, allow_exec)
+    return serve(server)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)

@@ -936,12 +936,14 @@ fn dump_capabilities_matches_spec() {
             "capabilities.{key} должен быть true"
         );
     }
-    for key in ["mcp", "docs_ai"] {
-        assert!(
-            !capabilities.get(key).bool(),
-            "capabilities.{key} должен быть false"
-        );
-    }
+    assert!(
+        capabilities.get("mcp").bool(),
+        "этап 52: capabilities.mcp должен быть true"
+    );
+    assert!(
+        !capabilities.get("docs_ai").bool(),
+        "capabilities.docs_ai должен быть false"
+    );
     assert!(
         capabilities.get("verify").bool(),
         "этап 50: capabilities.verify должен быть true"
@@ -968,7 +970,7 @@ fn dump_capabilities_matches_spec() {
             "\"opt_report\":true",
             "\"explain\":true",
             "\"dump_capabilities\":true",
-            "\"mcp\":false",
+            "\"mcp\":true",
             "\"docs_ai\":false",
             "\"bounds_check\":true",
             "\"auto_vectorization\":true",
@@ -1106,8 +1108,8 @@ fn stage48_docs_and_registry_closed() {
     let roadmap = read("docs/plans/ROADMAP-AI.md");
     // После закрытия этапа 51 первым следующим стал этап 52.
     assert!(
-        roadmap.contains("Первый следующий этап: **52**"),
-        "ROADMAP-AI: не указан следующий этап 52"
+        roadmap.contains("Первый следующий этап: **53**"),
+        "ROADMAP-AI: не указан следующий этап 53"
     );
     let start = roadmap
         .find("### Этап 48.")

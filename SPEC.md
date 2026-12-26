@@ -1252,6 +1252,7 @@ sandyc --llm --context [<файл.sl>] [--token-budget N]
 sandyc <файл.sl> --llm --opt-report
 sandyc [<файл.sl>] --llm --explain
 sandyc [--llm] --dump-capabilities
+sandy-mcp [--sandyc PATH] [--root DIR] [--timeout-ms N] [--allow-exec]
 ```
 
 | Опция | Значение |
@@ -1416,13 +1417,13 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
   (замыкания, структуры, generics, массивы, GC, неявные приведения, warnings),
   `vector_types` (256-битные целочисленные векторы), `function_rules`
   (ограничения `inline fn`) и `ai_commands` — ещё не реализованные команды
-  (с этапа 51: MCP этап 52, `docs/ai/*` этап 53; `--context`,
-  `--dump-capabilities`, `--verify` и `--explain` реализованы).
+  (с этапа 52: только `docs/ai/*` этап 53; `--context`, `--dump-capabilities`,
+  `--verify`, `--explain` и MCP-сервер реализованы).
 * `capabilities` — `compile`, `check`, `asm_only`, `dump_spec`, `llm_json`,
   `llm_dump_spec`, `bounds_check`, `auto_vectorization`, `inline` (все `true`),
   `context`, `dump_capabilities` (`true` с этапа 48), `verify` (`true` с этапа
-  50), `explain` (`true` с этапа 51), `mcp`, `docs_ai` (`false` до этапов
-  52–53),
+  50), `explain` (`true` с этапа 51), `mcp` (`true` с этапа 52), `docs_ai`
+  (`false` до этапа 53),
   `report_schema_version` (3), `model_levels` (`L1`–`L5`) и
   `generator_levels` (`L1`–`L6`).
 
@@ -1449,7 +1450,10 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 (E51-03) снова сохранил схему 3/4, изменив только значения:
 `capabilities.explain` — `true`, из `unsupported.ai_commands` убрана строка
 `--explain (этап 51)` (остались MCP и `docs/ai/*`); размер и sha256 манифеста
-пересчитаны в `docs/results.md`. Этап 59б
+пересчитаны в `docs/results.md`. Этап 52 (MCP-сервер) снова сохранил схему 4,
+изменив только значения: `capabilities.mcp` — `true`, из
+`unsupported.ai_commands` убрана строка `MCP-сервер (этап 52)` (остался
+`docs/ai/* (этап 53)`); размер и sha256 пересчитаны в `docs/results.md`. Этап 59б
 (E59-02) поднял `spec_version` до 4 аддитивно: добавлены пять переносимых
 операций `vec.*` (176 операций) с параметрическим видом `T`/`elem(T)`,
 `type_parameter` и `type_arguments`; `report_schema_version` остался 3.
@@ -1547,7 +1551,8 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 `bounds_check`, `auto_vectorization`, `inline`, `model_levels`,
 `generator_levels`; с этапа 48 `context` и `dump_capabilities` равны `true`,
 с этапа 50 `verify` — `true`, с этапа 57 `opt_report` — `true`,
-с этапа 51 `explain` — `true`, `mcp`/`docs_ai` — `false` (до этапов 52–53). `--dump-capabilities` несовместим с
+с этапа 51 `explain` — `true`, с этапа 52 `mcp` — `true`, `docs_ai` — `false`
+(до этапа 53). `--dump-capabilities` несовместим с
 входным файлом, `--dump-spec`, `--context`, `-o`, `-S`, `--check`,
 `--bounds-check` и флагами оптимизаций (`E_CLI_CONFLICT`).
 
@@ -1778,6 +1783,93 @@ vectorize. Код 0 при `status: "ok"`, 1 при ошибке исходни�
 * Новых операций, причин и категорий команда не вводит: `operations` — 176,
   причины/категории — 12/4, `spec_version` — 4, `report_schema_version` — 3.
 
+### 10.7. MCP-сервер (`mcp/sandy-mcp`, JSON-RPC 2.0 stdio, этап 52)
+
+MCP-сервер — отдельный опциональный компонент вне ядра компилятора:
+исполняемый stdlib-скрипт `mcp/sandy-mcp` (Python 3, только стандартная
+библиотека; в `Cargo.toml`/`src/` не входит, `[dependencies]` пуст). Транспорт
+— stdio: один JSON-RPC 2.0 объект на строку stdin/stdout (без Content-Length
+и встраиваемых переводов строк), stderr пуст в нормальной работе. Batches
+(JSON-массив) не поддерживаются (`-32600`), уведомления (без `id`) ответа не
+порождают.
+
+Запуск:
+
+```
+sandy-mcp [--sandyc PATH] [--root DIR] [--timeout-ms N] [--allow-exec]
+sandy-mcp -h | --help
+sandy-mcp --version
+```
+
+| Опция | Значение |
+|---|---|
+| `--sandyc PATH` | компилятор (по умолчанию env `SANDY_MCP_SANDYC`, затем `SANDYC`, затем `sandyc` из `PATH`) |
+| `--root DIR` | корень workspace (env `SANDY_MCP_ROOT`, затем cwd); все пути инструментов разрешаются внутри него |
+| `--timeout-ms N` | таймаут одного вызова `sandyc`, `1..=600000`, по умолчанию 60000 |
+| `--allow-exec` | передавать `--allow-exec` инструменту `verify` (политика этапа 50); без флага натив не компилируется и не запускается |
+| `-h`, `--help`, `--version` | справка/версия `sandy-mcp <версия пакета>` в stdout, код 0 |
+
+Неизвестная опция или значение — сообщение в stderr, код 2. stdout вне
+`--help`/`--version` содержит только JSON-RPC-ответы.
+
+Методы: `initialize` (согласование `protocolVersion`: эхо версии клиента из
+`2025-06-18`/`2025-03-26`/`2024-11-05`, иначе последняя поддерживаемая;
+`capabilities.tools.listChanged: false`, `serverInfo {name: "sandy-mcp",
+version}`, `instructions`; до `initialize` допустимы только `initialize` и
+`ping`, остальное — `-32002`), `notifications/initialized` (без ответа),
+`ping` -> `{}`, `tools/list` -> `tools[6]`, `tools/call`.
+
+Инструменты (`name`, порядок фиксирован; аргументы — только перечисленные
+поля, `additionalProperties: false`; каждый инструмент вызывает `sandyc`
+фиксированным argv и возвращает его JSON без изменений):
+
+| Инструмент | Аргументы | CLI `sandyc` |
+|---|---|---|
+| `dump_spec` | нет | `--dump-spec` |
+| `context` | `path?`, `token_budget?` (`256..=200000`, default 4000) | `[path] --llm --context --token-budget N` |
+| `check` | `path` (обязателен) | `--llm --check <path>` |
+| `compile` | `path`, `output?` | `--llm <path> [-o <output>]` |
+| `verify` | `path` | `--llm --verify <path>` (+ `--allow-exec`, если сервер запущен с ним) |
+| `explain` | `path?`, `inline?` (true), `vectorize?` (true), `vec_reduce?` (false) | `[path] --llm --explain [--no-inline] [--no-vec] [--vec-reduce]` |
+
+`path`/`output` разрешаются относительно корня (или абсолютные внутри корня),
+симлинки раскрываются; выход за корень — `path_outside_root`. Исходник обязан
+иметь расширение `.sl` (`invalid_path`); `output` не может быть `.sl`/`.asm`/
+`.o`, каталогом, корнем или совпадать с исходником. `compile` пишет `.asm` и
+`.o` рядом с исходником, ELF — в `output` (по умолчанию рядом с исходником,
+имя без `.sl`). `explain` без `path` с не-дефолтными опциями — `-32602`
+(`reason: "options_require_path"`, `argument: "path"`).
+
+Результат `tools/call`: `{"content":[{"type":"text","text":"<json>"}],
+"structuredContent": {...}, "isError": false}`; `text` — stdout `sandyc` без
+завершающего перевода строки (один JSON-объект), `structuredContent` — тот же
+объект. Код возврата `sandyc` (0/1) ошибкой инструмента не является. Ошибки
+инструмента: `isError: true`, `structuredContent = {"error":{"code","message"}}`
+и тот же JSON в `text`. Стабильные коды: `invalid_path`, `path_outside_root`,
+`sandyc_not_found`, `spawn_failed`, `timeout`, `output_too_large`,
+`invalid_output`.
+
+Ошибки JSON-RPC: `-32700` (невалидный JSON/UTF-8 или сообщение длиннее
+1 048 576 байт, `id: null`; строка > лимита вычитывается до конца и
+отбрасывается), `-32600` (не объект, batch, `jsonrpc != "2.0"`, `method` не
+строка, недопустимый `id`), `-32601` (неизвестный метод), `-32602` (неизвестный
+инструмент, отсутствующий/лишний аргумент, неверный тип, значение вне
+диапазона; `data: {"reason","tool","argument"}`, `reason` ∈ `unknown_tool`,
+`missing_argument`, `unexpected_argument`, `invalid_type`, `out_of_range`,
+`options_require_path`), `-32002` (до `initialize`), `-32603` (внутренняя
+ошибка; без traceback).
+
+Безопасность и лимиты: сообщение ≤ 1 048 576 Б, stdout `sandyc` ≤ 8 388 608 Б
+(`output_too_large`), таймаут `--timeout-ms` (`timeout`), stdin ребёнка —
+`/dev/null`, cwd — корень, окружение — только `PATH`, `HOME`, `SANDY_NASM`,
+`SANDY_LD`, `TMPDIR` (если заданы); лимит входа 2 МиБ и лимиты верификатора — как у CLI (§10, §10.4);
+`verify` исполняет ELF только если сервер запущен с `--allow-exec` (агент не
+может передать `allow_exec` аргументом), отчёт без флага — `policy.execute:
+false`, `status: "denied"`. MCP не меняет компилятор: `spec_version` 4,
+`report_schema_version` 3; `capabilities.mcp: true`, `unsupported.ai_commands`
+= `["docs/ai/* (этап 53)"]`. Документация интеграции агента и пример
+конфигурации MCP-клиента — `docs/ai/agent-integration.md`.
+
 ---
 
 ## 11. Примеры
@@ -1934,7 +2026,9 @@ AI-команды (§10) не обращаются к эталонной мод�
 стабильных JSON-контрактов: `--dump-spec`, `--context`, `--dump-capabilities`,
 `--verify` (сравнивает наблюдение модели L1–L5 с нативным ELF), `--opt-report`
 и `--explain` (этап 51) — решение об оптимизации, причина, `affected`,
-`target_forms`, `alias` и `constraints` (§10.6).
+`target_forms`, `alias` и `constraints` (§10.6). MCP-сервер `mcp/sandy-mcp`
+(этап 52, §10.7) поверх тех же контрактов сам модель не вызывает, а инструмент
+`verify` переиспользует отчёт `--llm --verify`.
 
 Вне модели (генератор такие операции не порождает): `time.*`,
 `sys.clock_gettime`, `thread.spawn`, `sys.futex_*`, `cpu.pause`, сетевые

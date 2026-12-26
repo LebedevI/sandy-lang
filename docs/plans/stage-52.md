@@ -1,6 +1,6 @@
 # Этап 52. MCP-сервер и интеграция с агентами
 
-Статус: **запланирован 26.12.2026**.
+Статус: **завершён (E52-01…E52-04 закрыты 26.12.2026)**.
 Основание: [`docs/plans/ROADMAP-AI.md`](ROADMAP-AI.md) (этап 52),
 [`ARCH.md`](../../ARCH.md) §10 и §18, [`STATUS.md`](../../STATUS.md)
 (техдолг «MCP-сервер — отложен»); опирается на этапы 47–51 (стабильные
@@ -112,7 +112,7 @@ CLI/JSON-контракты: `--dump-spec`, `--context`, `--llm --check`/сбо�
 
 ## Объём и порядок работ
 
-### E52-01. `mcp/sandy-mcp` — ядро протокола и инструменты
+### E52-01. `mcp/sandy-mcp` — ядро протокола и инструменты — [x] закрыт 26.12.2026
 
 * CLI сервера (stdout только у `--help`/`--version`):
   ```
@@ -187,7 +187,7 @@ CLI/JSON-контракты: `--dump-spec`, `--context`, `--llm --check`/сбо�
   `#!/usr/bin/env python3`), совместим с Python 3.8+ (без внешних пакетов,
   без `match`, без аннотаций нового синтаксиса).
 
-### E52-02. `--dump-spec`/`capabilities` и обновление пинящих тестов
+### E52-02. `--dump-spec`/`capabilities` и обновление пинящих тестов — [x] закрыт 26.12.2026
 
 * `src/spec.rs`: `capabilities_json` — `"mcp":true` (19 полей и порядок
   сохраняются); `unsupported_json` — `ai_commands` = `["docs/ai/* (этап 53)"]`.
@@ -202,7 +202,7 @@ CLI/JSON-контракты: `--dump-spec`, `--context`, `--llm --check`/сбо�
   каталога `docs/ai/*` нет), `e2e_stage51` (счётчики тестов в `docs/ci.md`/
   README и строка `docs/README.md`).
 
-### E52-03. Тесты `tests/e2e_stage52.rs` + смоук CI
+### E52-03. Тесты `tests/e2e_stage52.rs` + смоук CI — [x] закрыт 26.12.2026
 
 Тесты (mock-клиент — `Command` с piped stdin/stdout; JSON-парсер — как в
 `e2e_stage51`):
@@ -268,7 +268,7 @@ $WORK/mcp-src --allow-exec` с `TMPDIR=$WORK/mcp-tmp`, копией
 `$WORK/mcp-src` нет лишних файлов, кроме исходника и артефактов сборки, stderr
 сервера пуст. Строка в `docs/ci.md`.
 
-### E52-04. Документация и закрытие этапа
+### E52-04. Документация и закрытие этапа — [x] закрыт 26.12.2026
 
 * `docs/ai/agent-integration.md` — как устроен сервер, запуск, таблица
   инструментов и их контрактов, ошибки, лимиты, политика исполнения,
@@ -341,4 +341,60 @@ $WORK/mcp-src --allow-exec` с `TMPDIR=$WORK/mcp-tmp`, копией
 
 ## Результат этапа
 
-_Заполняется по факту закрытия._
+**Завершён 26.12.2026** (E52-01…E52-04).
+
+* **MCP-сервер**: `mcp/sandy-mcp` — исполняемый stdlib-скрипт Python 3 (без
+  зависимостей, вне `src/`/`Cargo.toml`, `[dependencies]` пуст), JSON-RPC 2.0
+  stdio (newline-delimited): `initialize` (согласование `protocolVersion`
+  `2025-06-18`/`2025-03-26`/`2024-11-05`, `serverInfo` `sandy-mcp 3.0.0`,
+  `instructions`), `notifications/initialized`, `ping`, `tools/list`,
+  `tools/call`; batches — `-32600`, уведомления без ответа, до `initialize` —
+  `-32002`. Шесть инструментов в фиксированном порядке: `dump_spec`,
+  `context` (`path?`, `token_budget?` 256..=200000 default 4000), `check`
+  (`path`), `compile` (`path`, `output?`), `verify` (`path`), `explain`
+  (`path?`, `inline?`/`vectorize?`/`vec_reduce?`); каждый вызывает `sandyc`
+  фиксированным argv и возвращает его JSON без изменений
+  (`structuredContent` + `content[0].text`, `isError: false`); ошибки
+  инструментов — `isError: true` с `{"error":{"code","message"}}`
+  (`invalid_path`, `path_outside_root`, `sandyc_not_found`, `spawn_failed`,
+  `timeout`, `output_too_large`, `invalid_output`); ошибки протокола —
+  `-32700` (в т. ч. сообщение > 1 048 576 Б), `-32600`, `-32601`, `-32602`
+  (`data.reason` ∈ `unknown_tool`, `missing_argument`, `unexpected_argument`,
+  `invalid_type`, `out_of_range`, `options_require_path`), `-32002`, `-32603`.
+* **Безопасность**: пути (`path`/`output`) разрешаются внутри `--root` после
+  `resolve` (симлинки раскрываются), исходник только `.sl`, `output` не
+  `.sl`/`.asm`/`.o`/каталог/корень; лимиты — сообщение 1 048 576 Б, вывод
+  `sandyc` 8 388 608 Б, `--timeout-ms` 1..=600000 (60000), `stdin` ребёнка
+  `/dev/null`, окружение — `PATH`/`HOME`/`SANDY_NASM`/`SANDY_LD`/`TMPDIR`;
+  `verify` передаёт `--allow-exec` только если сервер запущен с ним (у
+  инструмента нет такого аргумента; без флага — `policy.execute: false`,
+  `status: "denied"`).
+* **Совместимость**: `src/spec.rs` — только `capabilities.mcp: true`
+  (19 полей) и `unsupported.ai_commands` = `["docs/ai/* (этап 53)"]`;
+  `--dump-spec` — **38 065 Б**, sha256
+  `e38770df5158c4d53efe9f3c764c6730769db9675e0a58065694dd2bb66b39af`
+  (в `e2e_stage55`/`e2e_stage58`); `spec_version` 4,
+  `report_schema_version` 3, схемы 1/3 не менялись; `.asm` 29/29 и ELF не
+  изменились.
+* **Тесты**: `tests/e2e_stage52.rs` — 11 тестов (`mcp_initialize_and_tools_list`,
+  `mcp_tools_match_cli`, `mcp_end_to_end_scenario`, `mcp_malformed_and_protocol_errors`,
+  `mcp_path_security`, `mcp_timeouts_and_child_failures`,
+  `mcp_exec_policy_default_deny`, `mcp_no_human_text_and_stdout_purity`,
+  `mcp_server_cli_help_version_and_config`, `mcp_spec_capabilities_and_docs`,
+  `stage_closed_in_docs`); `scripts/ci.sh` — шаг «MCP-сервер (`mcp/sandy-mcp`)»
+  (`$WORK/mcp-src`, `$WORK/mcp-tmp`, `examples/exit42.sl`: initialize,
+  tools/list, dump_spec, check, compile, verify `verified`, explain, пустой
+  stderr); всего **550 тестов, 72 suites** (495 интеграционных + 55 unit),
+  66 тест-файлов; `src` — 46 файлов, 31 490 строк.
+* **Документация**: SPEC §10.7 (новый), §10, §10.1, §10.3, §13.1;
+  `docs/ai/agent-integration.md` (создан); README (модуль `mcp/sandy-mcp`,
+  CLI-пример, §4, счётчики, абзац этапа 52), STATUS (`status.py --write`,
+  возможности, ограничения, техдолг «MCP-сервер — закрыт в этапе 52»,
+  приоритеты), `docs/README.md`, `docs/ci.md`, `docs/results.md`,
+  `docs/plans/README.md`, `docs/plans/ROADMAP-AI.md` (этап 52 закрыт,
+  `Первый следующий этап: **53** (docs/ai/* и итоговая приёмка)`).
+  `AGENTS.md` и `docs/audit-stage-46.md` не изменялись.
+* **Проверки**: `cargo fmt --check`, `cargo build --release`, `cargo test` —
+  зелёные; `env -u DISPLAY ./scripts/ci.sh` — `CI OK`; `.asm` 29/29 побайтово
+  равны сборке HEAD `85db02e`; GitHub Actions — success (см.
+  [`docs/results.md`](../results.md)).

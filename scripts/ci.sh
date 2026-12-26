@@ -11,7 +11,10 @@
 #   target/ci-repro; 10) быстрый смоук верификации `--llm --verify` на
 #   эталоне (схема 1, status=verified, без временных каталогов); 11) смоук
 #   отчёта об оптимизациях `--llm --opt-report` (схема 1,
-#   kind=optimization_report, без артефактов). Расширенный
+#   kind=optimization_report, без артефактов); 12) смоук объяснения
+#   оптимизаций `--llm --explain` (схема 1, kind=explain, без артефактов);
+#   13) смоук MCP-сервера `mcp/sandy-mcp` (JSON-RPC 2.0 stdio, 6 инструментов,
+#   сценарий ARCH.md §18). Расширенный
 #   прогон — отдельно: scripts/diff-fuzz.sh.
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
@@ -232,5 +235,77 @@ if [ "$(ls -A "$EXPLAIN_SRC")" != "03_vec8f.sl" ]; then
   exit 1
 fi
 echo "объяснение оптимизаций: схема 1, kind=explain, scope=file, без артефактов"
+
+say "MCP-сервер (mcp/sandy-mcp)"
+MCP_SRC="$WORK/mcp-src"
+MCP_TMP="$WORK/mcp-tmp"
+rm -rf "$MCP_SRC" "$MCP_TMP"
+mkdir -p "$MCP_SRC" "$MCP_TMP"
+cp examples/exit42.sl "$MCP_SRC/exit42.sl"
+TMPDIR="$MCP_TMP" python3 - "$ROOT" "$SANDYC" "$MCP_SRC" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+root, sandyc, src = sys.argv[1:4]
+script = os.path.join(root, "mcp", "sandy-mcp")
+proc = subprocess.Popen(
+    ["python3", script, "--sandyc", sandyc, "--root", src, "--allow-exec"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    cwd=root,
+)
+
+
+def send(obj):
+    proc.stdin.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+    proc.stdin.flush()
+
+
+def recv():
+    line = proc.stdout.readline()
+    assert line, "MCP-сервер закрыл stdout"
+    return json.loads(line)
+
+
+send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+init = recv()["result"]
+assert init["serverInfo"]["name"] == "sandy-mcp", init
+send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+tools = [t["name"] for t in recv()["result"]["tools"]]
+assert tools == ["dump_spec", "context", "check", "compile", "verify", "explain"], tools
+send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "dump_spec", "arguments": {}}})
+spec = recv()["result"]
+assert spec["isError"] is False
+assert spec["structuredContent"]["capabilities"]["mcp"] is True
+send({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "check", "arguments": {"path": "exit42.sl"}}})
+check = recv()["result"]
+assert check["structuredContent"]["status"] == "ok", check
+send({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "compile", "arguments": {"path": "exit42.sl", "output": "prog"}}})
+compiled = recv()["result"]
+assert compiled["structuredContent"]["artifact"] == "prog", compiled
+assert subprocess.run([os.path.join(src, "prog")]).returncode == 42
+send({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "verify", "arguments": {"path": "exit42.sl"}}})
+verify = recv()["result"]["structuredContent"]
+assert verify["kind"] == "verification" and verify["status"] == "verified", verify
+send({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "explain", "arguments": {"path": "exit42.sl"}}})
+explain = recv()["result"]["structuredContent"]
+assert explain["kind"] == "explain" and explain["status"] == "ok", explain
+proc.stdin.close()
+stderr = proc.stderr.read()
+proc.wait(timeout=10)
+assert proc.returncode == 0, proc.returncode
+assert stderr == b"", stderr
+names = sorted(os.listdir(src))
+assert names == ["exit42.asm", "exit42.o", "exit42.sl", "prog"], names
+PY
+if [ -n "$(ls -A "$MCP_TMP")" ]; then
+  echo "ci: после MCP остались временные файлы: $(ls -A "$MCP_TMP")" >&2
+  exit 1
+fi
+echo "MCP-сервер: 6 инструментов, dump_spec/check/compile/verify/explain, сценарий ARCH §18"
 
 say "CI OK"

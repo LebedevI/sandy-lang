@@ -22,8 +22,8 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 539 (integration: 484, unit: 55)
-- test_files: 65
+- tests: 550 (integration: 495, unit: 55)
+- test_files: 66
 - examples: 6
 - projects: 16
 - benchmarks: 7
@@ -254,6 +254,25 @@
   §10, §10.1, §10.3, §10.5, §10.6, §13.1; закрыт `A46-06`; 539 тестов (484
   интеграционных + 55 unit), 71 suites, 65 тест-файлов; `.asm` 29/29, `--opt-report` и отчёт сборки
   схемы 3 побайтово равны HEAD `d7ee9bf`; `scripts/ci.sh` — `CI OK`.
+* Этап 52 завершён (26.12.2026): MCP-сервер `mcp/sandy-mcp` — отдельный
+  опциональный stdlib-скрипт (Python 3, без зависимостей, вне `src/` и
+  `Cargo.toml`), JSON-RPC 2.0 stdio (`initialize`/`ping`/`tools/list`/
+  `tools/call`, уведомления без ответа, batches отвергаются), 6 инструментов
+  (`dump_spec`, `context`, `check`, `compile`, `verify`, `explain`) вызывают
+  `sandyc` фиксированным argv и возвращают его JSON без изменений
+  (`structuredContent` + `content[0].text`); пути разрешаются внутри `--root`
+  (`path_outside_root`/`invalid_path`), произвольные флаги не принимаются,
+  лимиты 1 048 576 Б на сообщение / 8 388 608 Б на вывод / `--timeout-ms`
+  1..=600000 (по умолчанию 60000), коды ошибок инструментов `invalid_path`,
+  `path_outside_root`, `sandyc_not_found`, `spawn_failed`, `timeout`,
+  `output_too_large`, `invalid_output`; `verify` исполняет ELF только при
+  `--allow-exec` у сервера (политика этапа 50); `capabilities.mcp: true`
+  (19 полей), `unsupported.ai_commands` = `["docs/ai/* (этап 53)"]`,
+  `--dump-spec` 38 065 Б sha256 `e38770df…` (`spec_version` 4,
+  `report_schema_version` 3 не менялись); SPEC §10.7,
+  `docs/ai/agent-integration.md`, смоук CI «MCP-сервер (`mcp/sandy-mcp`)»;
+  `tests/e2e_stage52.rs` (11 тестов); 550 тестов (495 интеграционных + 55
+  unit), 72 suites, 66 тест-файлов; `.asm` 29/29 не изменились.
 * IR-путь по умолчанию (E58-07, 25.12.2026): удалены `src/inline.rs`,
   `src/vectorize.rs`, `src/backend/x86_64/peephole.rs` и AST-кодоген в
   `codegen.rs`; флаг `--ir` убран из CLI (неизвестная опция, код 2);
@@ -306,8 +325,11 @@
   точность редукций с `--vec-reduce` не гарантируется (меняется порядок
   округления float).
 * **Диагностика и AI-интерфейс:** предупреждений (warnings) нет — только
-  ошибки; команда `--llm --explain` реализована (этап 51), MCP не
-  реализован (этап 52), каталог `docs/ai/*` не создан (этап 53); `--context`
+  ошибки; команда `--llm --explain` реализована (этап 51), MCP-сервер
+  `mcp/sandy-mcp` реализован (этап 52, `capabilities.mcp: true`, полный
+  контракт — SPEC §10.7 и `docs/ai/agent-integration.md`), полный каталог
+  `docs/ai/*` не создан (этап 53; есть только `docs/ai/agent-integration.md`);
+  `--context`
   возвращает срез по бюджету токенов (при 4000 по умолчанию полный
   `operations`/`diagnostics_catalog`/`examples` усекаются, полный набор —
   `--token-budget 200000`); у компилятора нет таймаута и лимита памяти
@@ -346,7 +368,7 @@
 | `A36-09` — сверка `SPEC.md` с кодом | Закрыт в этапе 45 | Сверены §7.1–7.2, §8.1, §9, §10, §11; расхождений с кодом и тестами не найдено, статус — `docs/audit-stage-36.md` §10 |
 | `b3_collatz` (O5, peeling) | Отрицательный результат | Алгоритм-специфично (peeling Collatz), в кодоген не принято |
 | `--explain-vectorization` | Отложен | Отдельный флаг не добавлялся: причины отказа уже в `optimizations` JSON-отчёта схемы 3 |
-| MCP-сервер | Отложен | Только после стабилизации CLI/JSON и отдельного обоснования |
+| MCP-сервер | Закрыт в этапе 52 | Отдельный stdlib-скрипт `mcp/sandy-mcp` (JSON-RPC 2.0 stdio): 6 инструментов поверх CLI (`dump_spec`/`context`/`check`/`compile`/`verify`/`explain`), корень путей `--root`, политика исполнения этапа 50 (`--allow-exec` только у сервера), таймаут/лимиты/коды ошибок; SPEC §10.7, `docs/ai/agent-integration.md` |
 | `tests/e2e_stage25.rs::self_bench_speeds_up` | Порог >35 GFLOPS | На целевом Sandy Bridge 53–56 GFLOPS, на шумном раннере возможен впритык; порог не снижается без падения |
 | `bench/vs_c` и расширенный `sldiff` вне CI | Осознанно | Нет гарантированного `perf stat` на GitHub-раннере; запускаются локально |
 | `bench/vs_c/RESULTS.md` | Исторический отчёт 10.12.2026 | Актуальные медианы — `docs/results.md` и генерируемый `bench/vs_c/REPORT.md` |
@@ -410,8 +432,9 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
 2. Этапы 51–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
    (реестр пробелов `A46-01…A46-12` — в
    [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): этап 51 завершён
-   26.12.2026 (`--llm --explain`, `A46-06` закрыт), следующий — этап 52
-   (MCP-сервер), затем `docs/ai/*` и итоговая приёмка (53).
+   26.12.2026 (`--llm --explain`, `A46-06` закрыт), этап 52 завершён
+   26.12.2026 (MCP-сервер `mcp/sandy-mcp`, `capabilities.mcp: true`);
+   следующий — этап 53 (`docs/ai/*` и итоговая приёмка).
 3. Этап 54 (E54-02…E54-08) по [`docs/plans/stage-54.md`](docs/plans/stage-54.md) —
    эргономика языка (спил/liveness, области видимости, `const`/`import`,
    stdlib, f32-литералы, документация ловушек; после E58-07 пункты про

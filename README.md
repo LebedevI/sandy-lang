@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **539 тестами**: 484 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 55 — unit-теста.
+закреплена **550 тестами**: 495 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 55 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -85,7 +85,8 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/slgen.rs` | 1 481 | генератор типизированных случайных программ (L1–L6; L4 включает переносимые `vec.*`) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–51, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**484** интеграционных + 55 unit-тестов) |
+| `mcp/sandy-mcp` | — | MCP-сервер (этап 52, вне ядра компилятора): исполняемый stdlib-скрипт Python 3, JSON-RPC 2.0 stdio (`initialize`/`ping`/`tools/list`/`tools/call`), инструменты `dump_spec`/`context`/`check`/`compile`/`verify`/`explain` поверх CLI `sandyc` без изменения JSON, корень путей `--root`, политика `--allow-exec` только на сервере, таймаут/лимиты/коды ошибок (SPEC §10.7, `docs/ai/agent-integration.md`) |
+| `tests/` | — | e2e по этапам 2–52, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**495** интеграционных + 55 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -712,6 +713,24 @@ sema → ir::build → verify → inline::run_logged → verify → loops::run_e
 ci/планы/ROADMAP-AI (`Первый следующий этап: **52**`); 539 тестов (484
 интеграционных + 55 unit), 71 suites, 65 тест-файлов.
 
+Этап 52 завершён (26.12.2026): MCP-сервер `mcp/sandy-mcp` — отдельный
+опциональный stdlib-скрипт (Python 3, без зависимостей и без изменений ядра
+компилятора): JSON-RPC 2.0 stdio (`initialize`/`ping`/`tools/list`/
+`tools/call`), 6 инструментов поверх CLI (`dump_spec`, `context`, `check`,
+`compile`, `verify`, `explain`) возвращают JSON `sandyc` без изменений
+(`structuredContent` + `content[0].text`); пути ограничены корнем `--root`
+(`path_outside_root`/`invalid_path`), произвольные флаги не принимаются,
+таймаут/лимит вывода (`timeout`/`output_too_large`/`invalid_output`/
+`sandyc_not_found`/`spawn_failed`), `verify` исполняет ELF только при
+`--allow-exec` у сервера (политика этапа 50) и не имеет такого аргумента;
+`capabilities.mcp: true` (19 полей), `unsupported.ai_commands` =
+`["docs/ai/* (этап 53)"]`, `--dump-spec` 38 065 Б sha256
+`e38770df5158c4d53efe9f3c764c6730769db9675e0a58065694dd2bb66b39af`
+(`spec_version` 4, `report_schema_version` 3 не менялись); SPEC §10.7,
+`docs/ai/agent-integration.md`, смоук CI «MCP-сервер (`mcp/sandy-mcp`)»,
+`tests/e2e_stage52.rs` (11 тестов); 550 тестов (495 интеграционных + 55
+unit), 72 suites, 66 тест-файлов.
+
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
 "optimization_report"` (`src/optreport.rs`): `target` из профиля, `options`
@@ -789,7 +808,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 539 теста: 484 интеграционных (ELF, differential, модель L1–L5, стенд) + 55 unit
+cargo test    # 550 теста: 495 интеграционных (ELF, differential, модель L1–L5, стенд) + 55 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -811,6 +830,7 @@ sandyc --llm --context                # глобальный контекст д
 sandyc --llm --context prog.sl --token-budget 8000   # + локальный анализ файла
 sandyc --dump-capabilities            # машинный ответ возможностей (схема 1)
 sandyc prog.sl --diagnostics=json
+mcp/sandy-mcp --sandyc ./target/release/sandyc --root .   # MCP-сервер (JSON-RPC 2.0 stdio, этап 52)
 ```
 
 CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--diagnostics=text|json] [--llm] [--bounds-check] [--no-inline] [--no-vec] [--vec-reduce] [--strip]`; `sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR] [лимиты]`; `sandyc <файл.sl> --llm --opt-report`; `sandyc [<файл.sl>] --llm --explain`; `sandyc --llm --context [<файл.sl>] [--token-budget N]`; `sandyc [--llm] --dump-capabilities`; `sandyc --dump-spec`. Контур замера для LLM-цикла — `scripts/opt-loop.sh` (`docs/optimization-loop.md`).
@@ -850,7 +870,8 @@ JSON-отчёт схемы 3 (`--diagnostics=json`/`--llm`) описан в `SPE
 ответ возможностей (`--dump-capabilities`, схема 1) — §10.3, отчёт
 верификации (`--llm --verify`, схема 1) — §10.4, отчёт об оптимизациях
 (`--llm --opt-report`, схема 1) — §10.5, объяснение оптимизаций
-(`--llm --explain`, схема 1) — §10.6.
+(`--llm --explain`, схема 1) — §10.6, MCP-сервер (`mcp/sandy-mcp`, JSON-RPC
+2.0 stdio; документация интеграции — `docs/ai/agent-integration.md`) — §10.7.
 
 Короткий машинный цикл для LLM: `--dump-capabilities` / `--dump-spec` →
 `--llm --context [<файл.sl>]` → генерация `.sl` → `--llm --check` (или
@@ -976,7 +997,9 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 языковая модель пишет валидный и быстрый код без доступа к исходникам
 компилятора. Машинные ответы для LLM: `--dump-spec` (схема 4,
 §10.1), `--context` (схема 1, §10.2), `--dump-capabilities` (схема 1, §10.3),
-`--llm --verify` (схема 1, §10.4), JSON-отчёт сборки (схема 3, §9.1).
+`--llm --verify` (схема 1, §10.4), `--llm --explain` (схема 1, §10.6),
+MCP-сервер `mcp/sandy-mcp` (§10.7, [`docs/ai/agent-integration.md`](docs/ai/agent-integration.md))
+и JSON-отчёт сборки (схема 3, §9.1).
 
 Общая навигация находится в [`docs/README.md`](docs/README.md).
 Там собраны [`STATUS.md`](STATUS.md), [планы этапов](docs/plans/README.md),
@@ -994,7 +1017,8 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 539 тестами, включая 484 проверок
+зависимостей, с детерминированной сборкой, обязательным CI, MCP-сервером
+`mcp/sandy-mcp` и 550 тестами, включая 495 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия
