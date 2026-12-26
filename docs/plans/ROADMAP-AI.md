@@ -488,6 +488,8 @@ success.
 
 ### Этап 53. Документация `docs/ai/*`, компактный промпт и итоговая приёмка
 
+План: [`stage-53.md`](stage-53.md) (запланирован 26.12.2026).
+
 - [ ] Создать каталог `docs/ai/` по ARCH.md §11: `README.md`,
       `language-overview.md`, `language-spec.json` (генерируемый и
       валидируемый против `--dump-spec`), `capabilities.json`,
