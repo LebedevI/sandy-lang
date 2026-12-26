@@ -443,6 +443,8 @@ struct Interp<'a> {
     depth: usize,
     memory: Memory,
     args: Vec<String>,
+    /// Тип возврата текущей исполняемой функции (контекст для `vec.*`, E59-02).
+    ret_ty: crate::ast::Ty,
 }
 
 /// Исполнить программу на эталонной модели (уровни L1–L5): точка входа
@@ -463,6 +465,7 @@ pub fn run_program(prog: &Program, opts: Options) -> RunResult {
         depth: 0,
         memory: Memory::new(),
         args: opts.args,
+        ret_ty: crate::ast::Ty::Void,
     };
     let outcome = match prog.fns.iter().find(|f| f.name == "_start") {
         None => Outcome::Undefined("в программе нет функции `_start`".to_string()),
@@ -533,13 +536,16 @@ impl<'a> Interp<'a> {
     ) -> Result<Ctrl, Err> {
         self.tick()?;
         match stmt {
-            Stmt::Let { name, value, .. } => {
-                let v = self.eval(value, frame)?;
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                let v = self.eval_hint(value, frame, Some(*ty))?;
                 frame.insert(name.clone(), v);
                 Ok(Ctrl::Next)
             }
             Stmt::Set { name, value, .. } => {
-                let v = self.eval(value, frame)?;
+                let hint = frame.get(name).and_then(slot_hint_ty);
+                let v = self.eval_hint(value, frame, hint)?;
                 if let Some(slot) = frame.get_mut(name) {
                     *slot = v;
                 } else {
@@ -550,8 +556,9 @@ impl<'a> Interp<'a> {
                 Ok(Ctrl::Next)
             }
             Stmt::Ret { value, .. } => {
+                let hint = (self.ret_ty != crate::ast::Ty::Void).then_some(self.ret_ty);
                 let v = match value {
-                    Some(e) => Some(self.eval(e, frame)?),
+                    Some(e) => Some(self.eval_hint(e, frame, hint)?),
                     None => None,
                 };
                 Ok(Ctrl::Ret(v))
@@ -588,7 +595,7 @@ impl<'a> Interp<'a> {
     }
 
     fn eval_cond(&mut self, cond: &Expr, frame: &BTreeMap<String, SlotValue>) -> Result<bool, Err> {
-        match self.eval(cond, frame)? {
+        match self.eval_hint(cond, frame, Some(crate::ast::Ty::I64))? {
             SlotValue::Scalar(Value::I64(v)) => Ok(v != 0),
             SlotValue::Scalar(other) => Err(Err::Unsupported(format!(
                 "условие должно быть i64, получено {other:?}"
@@ -598,6 +605,17 @@ impl<'a> Interp<'a> {
     }
 
     fn eval(&mut self, e: &Expr, frame: &BTreeMap<String, SlotValue>) -> Result<SlotValue, Err> {
+        self.eval_hint(e, frame, None)
+    }
+
+    /// Вычисление выражения с ожидаемым типом контекста — нужен только
+    /// переносимым `vec.*` (`vec.load`/`vec.splat` берут из него тип вектора).
+    fn eval_hint(
+        &mut self,
+        e: &Expr,
+        frame: &BTreeMap<String, SlotValue>,
+        hint: Option<crate::ast::Ty>,
+    ) -> Result<SlotValue, Err> {
         match e {
             Expr::Int { value, .. } => Ok(SlotValue::Scalar(Value::I64(*value))),
             Expr::Float { value, .. } => Ok(SlotValue::Scalar(Value::F64(*value))),
@@ -613,7 +631,7 @@ impl<'a> Interp<'a> {
                 // Ключ места вызова: адрес узла AST стабилен на время
                 // исполнения программы (Program живёт в run_program).
                 let site = e as *const Expr as usize;
-                self.eval_call(op, args, frame, site)
+                self.eval_call(op, args, frame, site, hint)
             }
         }
     }
@@ -624,9 +642,110 @@ impl<'a> Interp<'a> {
         args: &[Expr],
         frame: &BTreeMap<String, SlotValue>,
         site: usize,
+        hint: Option<crate::ast::Ty>,
     ) -> Result<SlotValue, Err> {
         match op {
             "call" => return self.call_user(args, frame),
+            // ---- переносимый слой vec.* (E59-02) ----
+            "vec.add" | "vec.mul" => {
+                if args.len() != 2 {
+                    return Err(Err::Unsupported(format!(
+                        "операция `{op}` ожидает 2 аргумента"
+                    )));
+                }
+                let mut ty = hint.filter(|t| crate::vec::is_vec_ty(*t));
+                let mut values = Vec::with_capacity(2);
+                for a in args {
+                    let v = self.eval_hint(a, frame, ty)?;
+                    let SlotValue::Scalar(value) = v else {
+                        return Err(Err::Unsupported(format!(
+                            "операция `{op}` с void-аргументом"
+                        )));
+                    };
+                    if ty.is_none() {
+                        ty = value_vec_ty(&value);
+                    }
+                    values.push(value);
+                }
+                let ty = ty.ok_or_else(|| {
+                    Err::Unsupported(format!(
+                        "операция `{op}`: тип вектора не определён (нет векторных операндов и контекста)"
+                    ))
+                })?;
+                return self.simd_vec_result(op, ty, &values);
+            }
+            "vec.splat" => {
+                let hint_vec = hint.filter(|t| crate::vec::is_vec_ty(*t));
+                let elem_hint = hint_vec.and_then(crate::vec::elem_ty);
+                let v = self.eval_hint(
+                    args.first().ok_or_else(|| {
+                        Err::Unsupported("операция `vec.splat` ожидает 1 аргумент".to_string())
+                    })?,
+                    frame,
+                    elem_hint,
+                )?;
+                let SlotValue::Scalar(value) = v else {
+                    return Err(Err::Unsupported(
+                        "операция `vec.splat` с void-аргументом".to_string(),
+                    ));
+                };
+                let ty = match (hint_vec, &value) {
+                    (Some(ty), _) => ty,
+                    (None, Value::I64(_)) => crate::ast::Ty::Vec4i,
+                    (None, Value::F64(_)) => crate::ast::Ty::Vec4d,
+                    (None, Value::F32(_)) => {
+                        return Err(Err::Unsupported(
+                            "vec.splat f32: тип вектора неоднозначен (vec4f/vec8f) — нужен контекст типа"
+                                .to_string(),
+                        ));
+                    }
+                    (None, other) => {
+                        return Err(Err::Unsupported(format!(
+                            "vec.splat: недопустимый скаляр {other:?}"
+                        )));
+                    }
+                };
+                return self.simd_vec_result(op, ty, &[value]);
+            }
+            "vec.load" => {
+                let Some(ty) = hint.filter(|t| crate::vec::is_vec_ty(*t)) else {
+                    return Err(Err::Unsupported(
+                        "vec.load: тип вектора не определить без контекста (let/set/ret/аргумент)"
+                            .to_string(),
+                    ));
+                };
+                let base = self.eval_ptr_arg(op, args, 0, frame)?;
+                let off = self.eval_i64_arg(op, args, 1, frame)?;
+                let addr = base.wrapping_add(off as u64);
+                let width = crate::vec::width_bytes(ty);
+                let bytes = self.memory.read(addr, width).map_err(mem_err)?;
+                let value = match ty {
+                    crate::ast::Ty::Vec4i => Value::Vec4i(bytes_to_i32x4(&bytes)),
+                    crate::ast::Ty::Vec4f => Value::Vec4f(bytes_to_f32x4(&bytes)),
+                    crate::ast::Ty::Vec8f => Value::Vec8f(bytes_to_f32x8(&bytes)),
+                    _ => Value::Vec4d(bytes_to_f64x4(&bytes)),
+                };
+                return Ok(SlotValue::Scalar(value));
+            }
+            "vec.store" => {
+                let base = self.eval_ptr_arg(op, args, 0, frame)?;
+                let off = self.eval_i64_arg(op, args, 1, frame)?;
+                let addr = base.wrapping_add(off as u64);
+                let value = self.eval_raw(op, args, 2, frame)?;
+                let bytes: Vec<u8> = match value {
+                    Value::Vec4i(v) => i32x4_to_bytes(v).to_vec(),
+                    Value::Vec4f(v) => f32x4_to_bytes(v).to_vec(),
+                    Value::Vec8f(v) => f32x8_to_bytes(v).to_vec(),
+                    Value::Vec4d(v) => f64x4_to_bytes(v).to_vec(),
+                    other => {
+                        return Err(Err::Unsupported(format!(
+                            "vec.store: ожидался вектор, получено {other:?}"
+                        )));
+                    }
+                };
+                self.memory.write(addr, &bytes).map_err(mem_err)?;
+                return Ok(SlotValue::Void);
+            }
             "sys.exit" => {
                 let code = self.eval_i64_arg(op, args, 0, frame)?;
                 return Err(Err::Exit((code & 0xff) as i32));
@@ -970,6 +1089,22 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// Итог переносимой векторной операции через модель `simd`.
+    fn simd_vec_result(
+        &self,
+        op: &str,
+        ty: crate::ast::Ty,
+        values: &[Value],
+    ) -> Result<SlotValue, Err> {
+        match crate::simd::eval_vec(op, ty, values) {
+            Ok(v) => Ok(SlotValue::Scalar(v)),
+            Err(simd::SimdError::Unsupported(m)) => Err(Err::Unsupported(m)),
+            Err(simd::SimdError::TypeError) => Err(Err::Undefined(format!(
+                "несовпадение типов операции `{op}` ({ty})"
+            ))),
+        }
+    }
+
     fn eval_f64_arg(
         &mut self,
         op: &str,
@@ -1004,8 +1139,9 @@ impl<'a> Interp<'a> {
             return Err(Err::Undefined(format!("функция `{name}` не найдена")));
         };
         let mut argv = Vec::with_capacity(args.len().saturating_sub(1));
-        for a in &args[1..] {
-            argv.push(self.eval(a, frame)?);
+        for (i, a) in args[1..].iter().enumerate() {
+            let hint = callee.params.get(i).map(|p| p.ty);
+            argv.push(self.eval_hint(a, frame, hint)?);
         }
         if argv.len() != callee.params.len() {
             return Err(Err::Undefined(format!(
@@ -1024,13 +1160,40 @@ impl<'a> Interp<'a> {
             new_frame.insert(p.name.clone(), v);
         }
         self.depth += 1;
+        let previous_ret = std::mem::replace(&mut self.ret_ty, callee.ret);
         let res = self.exec_block(&callee.body, &mut new_frame);
+        self.ret_ty = previous_ret;
         self.depth -= 1;
         match res? {
             Ctrl::Next => Ok(SlotValue::Void),
             Ctrl::Ret(Some(v)) => Ok(v),
             Ctrl::Ret(None) => Ok(SlotValue::Void),
         }
+    }
+}
+
+/// Тип вектора значения (для определения `T` в `vec.add`/`vec.mul`).
+fn value_vec_ty(v: &Value) -> Option<crate::ast::Ty> {
+    Some(match v {
+        Value::Vec4i(_) => crate::ast::Ty::Vec4i,
+        Value::Vec4f(_) => crate::ast::Ty::Vec4f,
+        Value::Vec8f(_) => crate::ast::Ty::Vec8f,
+        Value::Vec4d(_) => crate::ast::Ty::Vec4d,
+        _ => return None,
+    })
+}
+
+/// Тип слота по значению (для контекста `set`, E59-02).
+fn slot_hint_ty(slot: &SlotValue) -> Option<crate::ast::Ty> {
+    match slot {
+        SlotValue::Scalar(v) => Some(match v {
+            Value::I64(_) => crate::ast::Ty::I64,
+            Value::F32(_) => crate::ast::Ty::F32,
+            Value::F64(_) => crate::ast::Ty::F64,
+            Value::Ptr(_) => crate::ast::Ty::Ptr,
+            other => value_vec_ty(other)?,
+        }),
+        SlotValue::Void => None,
     }
 }
 

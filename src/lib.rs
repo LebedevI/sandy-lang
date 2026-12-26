@@ -30,4 +30,5 @@ pub mod slgen;
 pub mod spec;
 pub mod suggestions;
 pub mod target;
+pub mod vec;
 pub mod verify;

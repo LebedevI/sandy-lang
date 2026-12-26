@@ -151,6 +151,7 @@ enum FoldKind {
 
 fn builtin_fold_class(op: &str) -> Option<FoldKind> {
     if op.starts_with("store.")
+        || op.starts_with("vec.")
         || op.starts_with("print.")
         || op.starts_with("sys.")
         || op.starts_with("atomic.")
@@ -1905,7 +1906,29 @@ impl Codegen {
                 .get(&slot_key(*id))
                 .map(|(_, t)| *t)
                 .unwrap_or(Ty::I64),
-            Rvalue::Builtin { op, .. } => sema::builtin_sig(op).map(|s| s.ret).unwrap_or(Ty::I64),
+            Rvalue::Builtin { op, args } => {
+                if let Some(kind) = crate::vec::vec_op(op) {
+                    use crate::vec::VecOp;
+                    let slot_ty = |i: usize| {
+                        args.get(i).and_then(|a| match a {
+                            Operand::Slot(id) => self.slots.get(&slot_key(*id)).map(|(_, t)| *t),
+                            Operand::Const(c) => Some(c.ty),
+                        })
+                    };
+                    let resolved = match kind {
+                        VecOp::Store => Some(Ty::Void),
+                        VecOp::Add | VecOp::Mul => slot_ty(0)
+                            .filter(|t| crate::vec::is_vec_ty(*t))
+                            .or_else(|| slot_ty(1).filter(|t| crate::vec::is_vec_ty(*t))),
+                        VecOp::Load => slot_ty(2),
+                        VecOp::Splat => slot_ty(0).and_then(crate::vec::vec_ty_for_scalar),
+                    };
+                    if let Some(ty) = resolved {
+                        return ty;
+                    }
+                }
+                sema::builtin_sig(op).map(|s| s.ret).unwrap_or(Ty::I64)
+            }
             Rvalue::Call { callee, .. } => {
                 self.fns.get(callee).map(|(_, r)| *r).unwrap_or(Ty::Void)
             }
@@ -2019,6 +2042,8 @@ fn in_place_op(op: &str) -> bool {
             | "f32.div"
             | "ptr.add"
             | "avx.add_ps"
+            | "vec.add"
+            | "vec.mul"
             | "avx.sub_ps"
             | "avx.mul_ps"
             | "avx.div_ps"

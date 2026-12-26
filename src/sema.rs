@@ -730,6 +730,29 @@ pub static BUILTIN_OPS: &[BuiltinOp] = &[
         name: "time.now_ns",
         sig: sig(&[], Ty::I64),
     },
+    // Переносимые операции `vec.*` (E59-02): `sig` — образец специализации
+    // T = vec4f; реальные сигнатуры параметричны по T и вычисляются
+    // `crate::vec::concrete_sig`, `--dump-spec` печатает параметрический вид.
+    BuiltinOp {
+        name: "vec.add",
+        sig: sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "vec.load",
+        sig: sig(&[Ty::Ptr, Ty::I64], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "vec.mul",
+        sig: sig(&[Ty::Vec4f, Ty::Vec4f], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "vec.splat",
+        sig: sig(&[Ty::F32], Ty::Vec4f),
+    },
+    BuiltinOp {
+        name: "vec.store",
+        sig: sig(&[Ty::Ptr, Ty::I64, Ty::Vec4f], Ty::Void),
+    },
 ];
 
 pub fn builtin_sig(op: &str) -> Option<Sig> {
@@ -745,7 +768,7 @@ mod builtin_tests {
 
     #[test]
     fn builtin_table_is_sorted_unique_and_searchable() {
-        assert_eq!(BUILTIN_OPS.len(), 171);
+        assert_eq!(BUILTIN_OPS.len(), 176);
         for (index, builtin) in BUILTIN_OPS.iter().enumerate() {
             if let Some(previous) = index.checked_sub(1) {
                 assert!(BUILTIN_OPS[previous].name < builtin.name);
@@ -994,21 +1017,35 @@ impl<'a> FnCtx<'a> {
     }
 
     fn expr_ty(&mut self, e: &Expr) -> Ty {
+        self.expr_ty_hint(e, None)
+    }
+
+    /// Тип выражения с ожидаемым типом контекста `hint`.
+    ///
+    /// Подсказка нужна только переносимым операциям `vec.*` (E59-02): в языке
+    /// нет вывода типов, поэтому `vec.load`/`vec.splat` берут результат из
+    /// контекста (`let`/`set`/`ret`/аргумент вызова/аргумент операции), а
+    /// `vec.add`/`vec.mul` — ещё и из векторного операнда. Для остальных
+    /// операций подсказка не меняет ни типы, ни диагностику.
+    fn expr_ty_hint(&mut self, e: &Expr, hint: Option<Ty>) -> Ty {
         match e {
             Expr::Int { .. } => Ty::I64,
             Expr::Float { .. } => Ty::F64,
             Expr::Str { .. } => Ty::Ptr,
             Expr::Ident { name, span } => self.lookup(name, *span).unwrap_or(Ty::Never),
-            Expr::Call { op, args, span } => self.call_ty(op, args, *span),
+            Expr::Call { op, args, span } => self.call_ty_hint(op, args, *span, hint),
         }
     }
 
-    fn call_ty(&mut self, op: &str, args: &[Expr], span: Span) -> Ty {
+    fn call_ty_hint(&mut self, op: &str, args: &[Expr], span: Span, hint: Option<Ty>) -> Ty {
         if op == "call" {
             return self.user_call_ty(args, span);
         }
         if op == "thread.spawn" {
             return self.spawn_ty(args, span);
+        }
+        if let Some(kind) = crate::vec::vec_op(op) {
+            return self.vec_call_ty(op, kind, args, span, hint);
         }
 
         let Some(sig) = builtin_sig(op) else {
@@ -1056,7 +1093,7 @@ impl<'a> FnCtx<'a> {
         }
 
         for (i, (arg, want)) in args.iter().zip(sig.params.iter()).enumerate() {
-            let got = self.expr_ty(arg);
+            let got = self.expr_ty_hint(arg, Some(*want));
             if got == Ty::Never {
                 continue; // ошибка уже зафиксирована
             }
@@ -1103,6 +1140,214 @@ impl<'a> FnCtx<'a> {
         }
 
         sig.ret
+    }
+
+    /// Проверка переносимой операции `vec.*` (E59-02).
+    ///
+    /// `T` (тип вектора) определяется по типу векторного операнда и/или по
+    /// ожидаемому типу контекста; для `vec.load`/`vec.splat` с `f32` контекст
+    /// обязателен (в языке нет вывода типов). Диагностика не каскадит:
+    /// операнды с уже зафиксированной ошибкой (`!`) не порождают вторичных.
+    fn vec_call_ty(
+        &mut self,
+        op: &str,
+        kind: crate::vec::VecOp,
+        args: &[Expr],
+        span: Span,
+        hint: Option<Ty>,
+    ) -> Ty {
+        use crate::vec::{self, VecOp};
+        let want = vec::arity(kind);
+        if args.len() != want {
+            self.error_with_details(
+                DiagnosticCode::SemaArityMismatch,
+                format!(
+                    "операция `{op}` ожидает {want} арг., получено {}",
+                    args.len()
+                ),
+                span,
+                &[
+                    ("operation", op.to_string()),
+                    ("expected", want.to_string()),
+                    ("actual", args.len().to_string()),
+                ],
+            );
+            return match kind {
+                VecOp::Store => Ty::Void,
+                _ => hint.filter(|t| vec::is_vec_ty(*t)).unwrap_or(Ty::Never),
+            };
+        }
+        let hint_vec = hint.filter(|t| vec::is_vec_ty(*t));
+        match kind {
+            VecOp::Add | VecOp::Mul => {
+                let t0 = self.expr_ty_hint(&args[0], hint_vec);
+                let hint1 = hint_vec.or_else(|| vec::is_vec_ty(t0).then_some(t0));
+                let t1 = self.expr_ty_hint(&args[1], hint1);
+                let chosen = if vec::is_vec_ty(t0) {
+                    Some(t0)
+                } else if vec::is_vec_ty(t1) {
+                    Some(t1)
+                } else {
+                    hint_vec
+                };
+                let Some(ty) = chosen else {
+                    let actual = if t0 == Ty::Never { t1 } else { t0 };
+                    if actual != Ty::Never {
+                        self.error_with_details(
+                            DiagnosticCode::SemaTypeMismatch,
+                            format!(
+                                "операция `{op}` применима только к векторным типам (vec4i, vec4f, vec8f, vec4d), получен `{actual}`"
+                            ),
+                            span,
+                            &[
+                                ("operation", op.to_string()),
+                                ("expected", "vec4i|vec4f|vec8f|vec4d".to_string()),
+                                ("actual", actual.name().to_string()),
+                            ],
+                        );
+                    }
+                    return Ty::Never;
+                };
+                self.vec_check_arg(op, 1, &args[0], t0, ty);
+                self.vec_check_arg(op, 2, &args[1], t1, ty);
+                ty
+            }
+            VecOp::Splat => {
+                let ty = match hint_vec {
+                    Some(ty) => ty,
+                    None => {
+                        let t = self.expr_ty(&args[0]);
+                        if t == Ty::Never {
+                            return Ty::Never;
+                        }
+                        if let Some(ty) = vec::vec_ty_for_scalar(t) {
+                            ty
+                        } else if t == Ty::F32 {
+                            self.error_with_details(
+                                DiagnosticCode::SemaTypeMismatch,
+                                "операция `vec.splat` для `f32` требует контекста типа \
+                                 (`vec4f` или `vec8f`): объявите через `let`/`set`/`ret`/аргумент"
+                                    .to_string(),
+                                span,
+                                &[
+                                    ("operation", "vec.splat".to_string()),
+                                    ("argument", "1".to_string()),
+                                    ("expected", "vec4f|vec8f".to_string()),
+                                    ("actual", "f32".to_string()),
+                                ],
+                            );
+                            return Ty::Never;
+                        } else {
+                            self.error_with_details(
+                                DiagnosticCode::SemaTypeMismatch,
+                                format!(
+                                    "аргумент 1 операции `vec.splat`: ожидался скалярный элемент `i64`/`f32`/`f64`, получен `{t}`"
+                                ),
+                                args[0].span(),
+                                &[
+                                    ("operation", "vec.splat".to_string()),
+                                    ("argument", "1".to_string()),
+                                    ("expected", "i64|f32|f64".to_string()),
+                                    ("actual", t.name().to_string()),
+                                ],
+                            );
+                            return Ty::Never;
+                        }
+                    }
+                };
+                let elem = vec::elem_ty(ty).expect("векторный тип имеет элемент");
+                let got = self.expr_ty_hint(&args[0], Some(elem));
+                self.vec_check_arg(op, 1, &args[0], got, elem);
+                ty
+            }
+            VecOp::Load => {
+                let t0 = self.expr_ty_hint(&args[0], Some(Ty::Ptr));
+                let t1 = self.expr_ty_hint(&args[1], Some(Ty::I64));
+                self.vec_check_ptr_arg(op, 1, &args[0], t0);
+                self.vec_check_arg(op, 2, &args[1], t1, Ty::I64);
+                match hint_vec {
+                    Some(ty) => ty,
+                    None => {
+                        self.error_with_details(
+                            DiagnosticCode::SemaTypeMismatch,
+                            "тип результата `vec.load` не определить без контекста \
+                             (`vec4i`/`vec4f`/`vec8f`/`vec4d`): объявите через `let`/`set`/`ret`/аргумент"
+                                .to_string(),
+                            span,
+                            &[
+                                ("operation", "vec.load".to_string()),
+                                ("expected", "vec4i|vec4f|vec8f|vec4d".to_string()),
+                                ("actual", "unknown".to_string()),
+                            ],
+                        );
+                        Ty::Never
+                    }
+                }
+            }
+            VecOp::Store => {
+                let t0 = self.expr_ty_hint(&args[0], Some(Ty::Ptr));
+                let t1 = self.expr_ty_hint(&args[1], Some(Ty::I64));
+                let t2 = self.expr_ty_hint(&args[2], hint_vec);
+                self.vec_check_ptr_arg(op, 1, &args[0], t0);
+                self.vec_check_arg(op, 2, &args[1], t1, Ty::I64);
+                if t2 != Ty::Never && !vec::is_vec_ty(t2) {
+                    self.error_with_details(
+                        DiagnosticCode::SemaTypeMismatch,
+                        format!(
+                            "аргумент 3 операции `{op}`: ожидался векторный тип \
+                             (`vec4i`/`vec4f`/`vec8f`/`vec4d`), получен `{t2}`"
+                        ),
+                        args[2].span(),
+                        &[
+                            ("operation", op.to_string()),
+                            ("argument", "3".to_string()),
+                            ("expected", "vec4i|vec4f|vec8f|vec4d".to_string()),
+                            ("actual", t2.name().to_string()),
+                        ],
+                    );
+                }
+                Ty::Void
+            }
+        }
+    }
+
+    fn vec_check_arg(&mut self, op: &str, index: usize, arg: &Expr, got: Ty, want: Ty) {
+        if got == Ty::Never || got == want {
+            return;
+        }
+        self.errs.push(
+            sema_error(
+                DiagnosticCode::SemaTypeMismatch,
+                format!("аргумент {index} операции `{op}`: ожидался тип `{want}`, получен `{got}`"),
+                arg.span(),
+            )
+            .with_detail("operation", op)
+            .with_detail("argument", index.to_string())
+            .with_detail("expected", want.name())
+            .with_detail("actual", got.name()),
+        );
+    }
+
+    /// `ptr`-аргумент `vec.load`/`vec.store`: как у `load.*`/`ptr.add`,
+    /// неотрицательный целый литерал допустим в позиции `ptr`.
+    fn vec_check_ptr_arg(&mut self, op: &str, index: usize, arg: &Expr, got: Ty) {
+        if got == Ty::Never || got == Ty::Ptr {
+            return;
+        }
+        if matches!(arg, Expr::Int { value, .. } if *value >= 0) {
+            return;
+        }
+        self.errs.push(
+            sema_error(
+                DiagnosticCode::SemaTypeMismatch,
+                format!("аргумент {index} операции `{op}`: ожидался тип `ptr`, получен `{got}`"),
+                arg.span(),
+            )
+            .with_detail("operation", op)
+            .with_detail("argument", index.to_string())
+            .with_detail("expected", "ptr")
+            .with_detail("actual", got.name()),
+        );
     }
 
     fn check_alloc(&mut self, args: &[Expr], span: Span) {
@@ -1232,7 +1477,7 @@ impl<'a> FnCtx<'a> {
             return ret;
         }
         for (i, (arg, (pname, want))) in given.iter().zip(params.iter()).enumerate() {
-            let got = self.expr_ty(arg);
+            let got = self.expr_ty_hint(arg, Some(*want));
             if got == Ty::Never {
                 continue;
             }
@@ -1342,7 +1587,7 @@ impl<'a> FnCtx<'a> {
             return Ty::I64;
         }
         for i in [1usize, 2usize] {
-            let got = self.expr_ty(&args[i]);
+            let got = self.expr_ty_hint(&args[i], Some(Ty::Ptr));
             if got != Ty::Never && got != Ty::Ptr {
                 let literal_ok = matches!(&args[i], Expr::Int { value, .. } if *value >= 0);
                 if !literal_ok {
@@ -1419,7 +1664,7 @@ impl<'a> FnCtx<'a> {
                     self.declare(name, Ty::Never, *span);
                     return false;
                 }
-                let vty = self.expr_ty(value);
+                let vty = self.expr_ty_hint(value, Some(*ty));
                 if vty != Ty::Never && vty != *ty {
                     let literal_ok = (*ty == Ty::U64 || *ty == Ty::Ptr)
                         && matches!(value, Expr::Int { value, .. } if *value >= 0);
@@ -1442,7 +1687,7 @@ impl<'a> FnCtx<'a> {
             }
             Stmt::Set { name, value, span } => {
                 let target = self.lookup(name, *span);
-                let vty = self.expr_ty(value);
+                let vty = self.expr_ty_hint(value, target);
                 if let Some(t) = target {
                     if vty != Ty::Never && vty != t {
                         let literal_ok = (t == Ty::U64 || t == Ty::Ptr)
@@ -1503,7 +1748,7 @@ impl<'a> FnCtx<'a> {
                         );
                     }
                     (ret, Some(v)) => {
-                        let vt = self.expr_ty(v);
+                        let vt = self.expr_ty_hint(v, Some(ret));
                         if vt != Ty::Never && vt != ret {
                             let literal_ok = (ret == Ty::U64 || ret == Ty::Ptr)
                                 && matches!(v, Expr::Int { value, .. } if *value >= 0);
@@ -1586,7 +1831,7 @@ impl<'a> FnCtx<'a> {
     }
 
     fn check_cond(&mut self, cond: &Expr, form: &str) {
-        let t = self.expr_ty(cond);
+        let t = self.expr_ty_hint(cond, Some(Ty::I64));
         if t != Ty::Never && t != Ty::I64 {
             self.error_with_details(
                 DiagnosticCode::SemaTypeMismatch,

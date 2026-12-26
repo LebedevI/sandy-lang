@@ -615,7 +615,8 @@ impl Gen {
     }
 
     /// `() -> i64` с SIMD-операциями L4 (без `rsqrt_ps` и без NaN-исходов:
-    /// операнды положительные, делители ненулевые).
+    /// операнды положительные, делители ненулевые; включает переносимые
+    /// `vec.*` — E59-02).
     fn emit_simd_helper(&mut self, name: &str) -> String {
         let p = self.fresh("p");
         let mut body = String::new();
@@ -623,7 +624,7 @@ impl Gen {
         let sections = 1 + self.rng.below(2); // 1..=2
         let pos = ["0.5", "1.25", "2.0", "2.5", "3.5", "4.0", "0.25", "1.5"];
         for _ in 0..sections {
-            match self.rng.below(6) {
+            match self.rng.below(7) {
                 0 => {
                     // vec8f
                     let a = self.fresh("v");
@@ -792,7 +793,7 @@ impl Gen {
                     }
                     body.push_str(&self.dump_vec16(&p, 32));
                 }
-                _ => {
+                5 => {
                     // CRC32C
                     let v = self.lit_i64();
                     let d = self.lit_i64();
@@ -801,6 +802,82 @@ impl Gen {
                         body,
                         "  (print.hex64 (sse4.crc32_u64 (sse4.crc32_u64 {d} {v}) {d}))"
                     );
+                }
+                _ => {
+                    // Переносимые операции vec.* (E59-02): splat/add/mul/store/load
+                    // на всех четырёх типах вектора (без деления и NaN-исходов).
+                    match self.rng.below(4) {
+                        0 => {
+                            let a = self.fresh("v");
+                            let b = self.fresh("v");
+                            let c = self.fresh("v");
+                            let l1 = *self.rng.pick(&pos);
+                            let l2 = *self.rng.pick(&pos);
+                            let _ =
+                                writeln!(body, "  (let ({a} vec8f) (vec.splat (f64.to_f32 {l1})))");
+                            let _ =
+                                writeln!(body, "  (let ({b} vec8f) (vec.splat (f64.to_f32 {l2})))");
+                            let _ = writeln!(
+                                body,
+                                "  (vec.store {p} 0 (vec.mul (vec.add {a} {b}) {b}))"
+                            );
+                            let _ = writeln!(body, "  (let ({c} vec8f) (vec.load {p} 0))");
+                            let _ = writeln!(body, "  (vec.store {p} 0 (vec.add {c} {a}))");
+                            body.push_str(&self.dump_vec32(&p));
+                            let _ = writeln!(body, "  (print.hex64 (load.i64 {p} 0))");
+                        }
+                        1 => {
+                            let a = self.fresh("v");
+                            let b = self.fresh("v");
+                            let c = self.fresh("v");
+                            let l1 = *self.rng.pick(&pos);
+                            let l2 = *self.rng.pick(&pos);
+                            let _ = writeln!(body, "  (let ({a} vec4d) (vec.splat {l1}))");
+                            let _ = writeln!(body, "  (let ({b} vec4d) (vec.splat {l2}))");
+                            let _ = writeln!(
+                                body,
+                                "  (vec.store {p} 0 (vec.mul (vec.add {a} {b}) {b}))"
+                            );
+                            let _ = writeln!(body, "  (let ({c} vec4d) (vec.load {p} 0))");
+                            let _ = writeln!(body, "  (vec.store {p} 0 (vec.add {c} {a}))");
+                            body.push_str(&self.dump_vec32(&p));
+                            let _ = writeln!(body, "  (print.hex64 (load.i64 {p} 24))");
+                        }
+                        2 => {
+                            let a = self.fresh("v");
+                            let b = self.fresh("v");
+                            let l1 = *self.rng.pick(&pos);
+                            let l2 = *self.rng.pick(&pos);
+                            let _ =
+                                writeln!(body, "  (let ({a} vec4f) (vec.splat (f64.to_f32 {l1})))");
+                            let _ =
+                                writeln!(body, "  (let ({b} vec4f) (vec.splat (f64.to_f32 {l2})))");
+                            let _ = writeln!(
+                                body,
+                                "  (vec.store {p} 0 (vec.mul (vec.add {a} {b}) {b}))"
+                            );
+                            body.push_str(&self.dump_vec16(&p, 0));
+                            let _ = writeln!(body, "  (store.f32 {p} 0 (load.f32 {p} 4))");
+                            let _ = writeln!(body, "  (print.hex64 (load.u32 {p} 0))");
+                        }
+                        _ => {
+                            let x = self.fresh("v");
+                            let y = self.fresh("v");
+                            let z = self.fresh("v");
+                            let c1 = self.rng.range(-100, 100);
+                            let c2 = self.rng.range(-100, 100);
+                            let _ = writeln!(body, "  (let ({x} vec4i) (vec.splat {c1}))");
+                            let _ = writeln!(body, "  (let ({y} vec4i) (vec.splat {c2}))");
+                            let _ = writeln!(
+                                body,
+                                "  (vec.store {p} 0 (vec.mul (vec.add {x} {y}) {y}))"
+                            );
+                            let _ = writeln!(body, "  (let ({z} vec4i) (vec.load {p} 0))");
+                            let _ = writeln!(body, "  (vec.store {p} 0 (vec.add {z} {x}))");
+                            body.push_str(&self.dump_vec16(&p, 0));
+                            let _ = writeln!(body, "  (print.hex64 (load.i64 {p} 0))");
+                        }
+                    }
                 }
             }
         }

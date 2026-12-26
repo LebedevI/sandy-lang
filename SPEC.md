@@ -94,6 +94,11 @@ ir::inline → ir::loops → ir::opt::optimize → lowering (src/backend/x86_64/
 * Единственное исключение: целочисленный литерал `Int >= 0` допустим там,
   где ожидается `u64` или `ptr`.
 * Присваивание, аргументы, `ret` и `let` проверяются на точное совпадение типов.
+* Векторные типы `vec4i`/`vec4f`/`vec8f`/`vec4d` — **типы языка**, не
+  зависящие от цели: колонка «Где живёт» ниже описывает Sandy Bridge. На
+  128-битной цели (`docs/architecture/adr-001-vec-types-and-128bit-target.md`)
+  `vec8f`/`vec4d` легализуются расщеплением на два 128-битных регистра, а не
+  запрещаются и не заменяются парой `vec4f` в системе типов.
 
 ---
 
@@ -781,6 +786,49 @@ split lock, на части ядер это #AC). Кодоген ставит п
 Статические буферы (`.bss`) общие для всех потоков (`CLONE_VM`); стек —
 свой у каждого, поэтому локальные переменные не пересекаются.
 
+### 6.15. Переносимые операции `vec.*` (E59-02, ADR-001)
+
+Слой 1 — пять операций над типами-векторами с семантикой **по типу**, а не
+по регистру; слой 2 (`sse.*`/`avx.*`/`aes.*`/`sse4.crc32c`) остаётся
+архитектурным расширением Sandy Bridge и не удаляется. `T ∈ {vec4i, vec4f,
+vec8f, vec4d}`; допустимые подстановки, арность и `elem(T)` — в `src/vec.rs`.
+
+| Операция | Сигнатура | Семантика |
+|---|---|---|
+| `vec.add` | `(T, T) → T` | покоординатное сложение; `vec4i` — по модулю 2^32 (`vpaddd`), float — IEEE-754 |
+| `vec.mul` | `(T, T) → T` | покоординатное умножение; `vec4i` — по модулю 2^32 (`vpmulld`), float — IEEE-754 |
+| `vec.load` | `(ptr, i64) → T` | чтение `size_bytes(T)` (16 или 32) байт по `ptr + off`; выравнивание НЕ требуется (`vmovups`/`vmovdqu`) |
+| `vec.store` | `(ptr, i64, T) → void` | запись `size_bytes(T)` байт по `ptr + off`; выравнивание НЕ требуется |
+| `vec.splat` | `(elem(T)) → T` | все ланки равны скаляру: `elem(vec4i)=i64` (младшие 32 бита), `elem(vec4f)=elem(vec8f)=f32`, `elem(vec4d)=f64` |
+
+Вывод `T` (в языке нет вывода типов):
+* `vec.add`/`vec.mul` — тип первого векторного операнда, иначе ожидаемый тип
+  контекста; без векторного операнда и контекста — ошибка типа.
+* `vec.store` — тип третьего аргумента (значения); значение должно иметь
+  выводимый тип без контекста (`vec.load`/`vec.splat` в этой позиции без
+  `let` неоднозначны).
+* `vec.load` — только из контекста ожидаемого типа (`let`/`set`/`ret`/
+  аргумент вызова/аргумент операции).
+* `vec.splat` — из контекста, иначе `i64 → vec4i`, `f64 → vec4d`; для `f32`
+  нужен контекст (`vec4f` или `vec8f`).
+* Ошибки — `E_SEMA_TYPE_MISMATCH`/`E_SEMA_ARITY_MISMATCH` с деталями
+  `operation`, `argument`, `expected`, `actual`; опечатка (`vec.ad`) даёт
+  `did_you_mean: "vec.add"`.
+
+В IR операция остаётся переносимой (`vec.add`, …), специализация `T` идёт по
+типам слотов; на Sandy Bridge backend понижает `vec.*` в `sse.*`/`avx.*`
+(так же по инструкциям), на 128-битной цели `vec8f`/`vec4d` легализуются
+расщеплением на две 128-битные половины (ADR-001). Под `--bounds-check`
+`vec.load`/`vec.store` проверяют `size_bytes(T)` байт, как `load.*`/`store.*`.
+
+```
+(fn _start () void
+  (let (p ptr) (alloc_aligned 256 64))
+  (let (a vec8f) (vec.splat (i64.to_f32 2)))
+  (vec.store p 0 (vec.add a (vec.load p 0)))
+  (sys.exit (f32.to_i64 (load.f32 p 0))))
+```
+
 ---
 
 ## 7. Модель памяти и выравнивание
@@ -1182,7 +1230,7 @@ sandyc [--llm] --dump-capabilities
 | `--check` | чтение → лексер → парсер → sema → выход; оптимизации, `.asm`, `.o`, ELF, `nasm` и `ld` не запускаются |
 | `--diagnostics=text\|json` | формат диагностики; по умолчанию `text` |
 | `--llm` | машинный режим для LLM: то же, что `--diagnostics=json` (схема отчёта 3); совместим с `--check`, `-S`, `-o`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--bounds-check`, `-v` (подавляется), `--dump-spec` (этап 47: печатает тот же манифест), `--context` (этап 48) и `--dump-capabilities` (этап 48); несовместим с `--diagnostics=text` |
-| `--dump-spec` | экспортировать машинный манифест (схема 3) без входного `.sl`; `--llm --dump-spec` — то же самое |
+| `--dump-spec` | экспортировать машинный манифест (схема 4) без входного `.sl`; `--llm --dump-spec` — то же самое |
 | `--context` | машинный контекст для LLM (схема 1, §10.2): глобальный без файла или глобальный + локальный по файлу; вывод всегда JSON, артефакты не создаются, `nasm`/`ld` не запускаются; конфликты — §10.2 |
 | `--token-budget N` | бюджет токенов контекста (только с `--context`): целое `256..=200000`, по умолчанию 4000; иначе `E_CLI_USAGE` |
 | `--dump-capabilities` | машинный ответ возможностей (схема 1, §10.3), совпадает с `capabilities` из `--dump-spec`; допустим с `--llm` и без него |
@@ -1248,7 +1296,7 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 `status: "error"`, `reason: "source_too_large"`), не-UTF-8 —
 `details.reason: "invalid_utf8"`, чтение останавливается на `лимит + 1` байте.
 
-### 10.1. Машинная спецификация, схема 3
+### 10.1. Машинная спецификация, схема 4
 
 `sandyc --dump-spec` (и `--llm --dump-spec`) ничего не создаёт, возвращает 0 и
 детерминированно печатает объект с полями в фиксированном порядке: 12 ключей
@@ -1257,17 +1305,21 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 `diagnostic_catalog`, `optimization_categories`, `optimization_reasons`,
 `optimization_catalog`, — и затем 7 разделов схемы 3: `grammar`, `semantics`,
 `memory`, `limits`, `vectorization`, `unsupported`, `capabilities`.
-`spec_version` равен 3, `report_schema_version` — 3; версия компилятора
-совпадает с `CARGO_PKG_VERSION`.
+`spec_version` равен 4 (с E59-02, этап 59б), `report_schema_version` — 3 (формат
+отчёта сборки не менялся); версия компилятора совпадает с `CARGO_PKG_VERSION`.
 
 `target` описывает Linux x86-64 Sandy Bridge, разрешённые `x86-64-v2`, `AVX`,
 `SSE4.2`, `AES-NI`, `PCLMULQDQ`, `POPCNT` и запрещённые `AVX2`, `FMA`, `BMI1`,
 `BMI2`, `AVX-512`, `VAES`. `types` — 11 записей (`name`, `class`, `size`,
-`internal`; внутренние `void`/`!`). `operations` — 171 уникальная сигнатура
+`internal`; внутренние `void`/`!`). `operations` — 176 уникальных сигнатур
 (сортированы) из общей таблицы sema: `name`, `params`, `result` и добавленная
 в схеме 3 `category` из фиксированного словаря: `int`, `float`, `conversion`,
 `vector`, `memory`, `atomic`, `sync`, `syscall`, `string`, `io`, `time`,
-`thread`, `aes`, `crc`, `runtime`.
+`thread`, `aes`, `crc`, `runtime`. Схема 4 аддитивно расширяет записи
+переносимых `vec.*` (пять операций слоя 1, §6.15): `params`/`result`
+печатаются в параметрическом виде (`"T"`, `"elem(T)"`), добавлены
+`type_parameter: "T"` и `type_arguments: ["vec4i","vec4f","vec8f","vec4d"]`;
+у остальных операций набор полей и значения прежние.
 
 `diagnostic_codes` (23) и `diagnostic_catalog` (23, порядок
 `DiagnosticCode::ALL`) согласованы между собой и с перечислением компилятора;
@@ -1335,7 +1387,8 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 
 Старые 12 ключей, их порядок и поля существовавших объектов сохранены; новые
 поля добавлены только в конец объектов (`operations[].category`,
-`diagnostic_catalog[].stages`). Единственный источник истины — Rust-структуры и
+`diagnostic_catalog[].stages`; в схеме 4 — `operations[].type_parameter`/
+`operations[].type_arguments` у `vec.*`). Единственный источник истины — Rust-структуры и
 перечисления компилятора (`sema::BUILTIN_OPS`, `DiagnosticCode`,
 `OptimizationReason`, константы `parser::MAX_NESTING`,
 `sema::MAX_INT_PARAMS`/`MAX_VEC_PARAMS`, `codegen::MMAP_CAP`,
@@ -1351,7 +1404,10 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 зафиксированы в `docs/results.md`. Этап 50 также сохранил схему 3, изменив
 аддитивно значения/поля `limits` (`compiler.source_bytes`: 2097152,
 `limits.verification` — 8 ключей), `capabilities.verify` (`true`) и
-`unsupported.ai_commands` (убрана строка `--verify (этап 50)`).
+`unsupported.ai_commands` (убрана строка `--verify (этап 50)`). Этап 59б
+(E59-02) поднял `spec_version` до 4 аддитивно: добавлены пять переносимых
+операций `vec.*` (176 операций) с параметрическим видом `T`/`elem(T)`,
+`type_parameter` и `type_arguments`; `report_schema_version` остался 3.
 
 ### 10.2. Контекстная помощь (`--context`, схема 1)
 
@@ -1361,7 +1417,7 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 (`scope: "file"`, `file` — путь как передан). Команда opt-in: артефакты
 (`.asm`/`.o`/ELF) не создаются, `nasm`/`ld` не запускаются, исходник не
 изменяется. Порядок полей верхнего уровня фиксирован: `schema_version` (1),
-`kind` (`"context"`), `spec_version` (3), `compiler_version`, `status`
+`kind` (`"context"`), `spec_version` (4), `compiler_version`, `status`
 (`"ok"`/`"error"`), `scope`, `file`, `token_budget`, `estimated_tokens`,
 `truncated`, `truncated_sections`, `context`, `diagnostics` (массив объектов
 диагностики текущей схемы отчёта — в v3 со `suggestions`, — пустой при
@@ -1382,7 +1438,7 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
    `--dump-spec.semantics` (18 правил);
 6. `memory`, `vectorization`, `unsupported` — как в `--dump-spec`;
 7. `diagnostics_catalog` — 23 записи каталога диагностик;
-8. `operations` — операции из `--dump-spec.operations` (171, по имени);
+8. `operations` — операции из `--dump-spec.operations` (176, по имени);
 9. `examples` — 5 встроенных проверяемых сниппетов (`name`, `description`,
    `source`, `expected_exit`): `exit_42`, `while_sum`, `function_call`,
    `memory_roundtrip`, `vec8f_loop`; каждый компилируется (`--llm --check`,
@@ -1436,7 +1492,7 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 не создаёт, код 0, stderr пуст:
 
 ```json
-{"schema_version":1,"kind":"capabilities","spec_version":3,"compiler_version":"3.0.0","capabilities":{...}}
+{"schema_version":1,"kind":"capabilities","spec_version":4,"compiler_version":"3.0.0","capabilities":{...}}
 ```
 
 `capabilities` — та же функция и порядок полей, что в
@@ -1456,7 +1512,7 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 (или `--diagnostics=json --verify`) — единый воспроизводимый интерфейс
 верификации. Вывод — ровно один JSON-объект схемы **1** одной строкой, stderr
 пуст; `VERIFY_SCHEMA_VERSION = 1`, `kind: "verification"`; это отдельная схема,
-не путать со схемой отчёта сборки 3 и `spec_version` 3. Код возврата: 0 —
+не путать со схемой отчёта сборки 3 и `spec_version` 4. Код возврата: 0 —
 только `status: "verified"`, 1 — любой другой статус, 2 — ошибка CLI/конфликт/
 некорректное значение (существующий JSON-отчёт схемы 3).
 
@@ -1592,7 +1648,7 @@ vectorize. Код 0 при `status: "ok"`, 1 при ошибке исходни�
   (`details.reason: "opt_report_requires_json_mode"`, `option:
   "--opt-report"`). Несовместимые флаги — `E_CLI_CONFLICT` (`flag:
   "--opt-report"`, `conflicts_with: "<флаг>"`), см. §10.
-* Новых операций и преобразований отчёт не вводит: `operations` — 171,
+* Новых операций и преобразований отчёт не вводит: `operations` — 176,
   причины и категории — те же 12/4, что в `optimization_catalog`.
 
 ---
@@ -1813,9 +1869,13 @@ syscall'ы (`sys.socket`/`bind`/`connect`/`accept`/`setsockopt`/`listen`),
 
 ### 13.2.2. L4: SIMD
 
-* Векторы — `[f32; 4]` (`vec4f`), `[f32; 8]` (`vec8f`), `[f64; 4]`
-  (`vec4d`), `[i32; 4]` (`vec4i`); операции поэлементные, IEEE-754 с
-  округлением после каждой операции; `f32`-операции считаются в `f32`.
+* Переносимые `vec.*` (E59-02) моделируются по типу: `simd::eval_vec(op, ty,
+  args)` — покоординатные `vec.add`/`vec.mul` (`vec4i` — переполнение по
+  модулю 2^32, float — IEEE-754) и `vec.splat` (`vec4i` берёт младшие 32
+  бита); `vec.load`/`vec.store` идут через модель памяти L3 в `interp`
+  (`16`/`32` байта без требования выравнивания). `simd::eval` также понимает
+  `vec.add`/`vec.mul` по типу значений, а `vec.splat` для `f32` требует
+  явного типа (`eval_vec`), иначе `Unsupported`.
 * Сравнения дают маску «все единицы/все нули» по элементу; `movemask_ps`/
   `movemask_pd`/`movemask_epi8` — старшие биты (байты) как у инструкций;
   `blendv_*` выбирает элемент по знаку маски (целиком, не побитно).

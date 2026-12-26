@@ -225,6 +225,24 @@ fn provably_non_negative(e: &Expr) -> bool {
     }
 }
 
+/// Понижение переносимой операции `vec.add`/`vec.mul` в архитектурную форму
+/// цели Sandy Bridge по типу вектора `ty` (E59-02).
+fn vec_arch_op(op: &str, ty: Ty) -> Option<&'static str> {
+    use crate::vec::VecOp;
+    let kind = crate::vec::vec_op(op)?;
+    Some(match (kind, ty) {
+        (VecOp::Add, Ty::Vec4i) => "sse.add_epi32",
+        (VecOp::Add, Ty::Vec4f) => "sse.add_ps",
+        (VecOp::Add, Ty::Vec8f) => "avx.add_ps",
+        (VecOp::Add, Ty::Vec4d) => "avx.add_pd",
+        (VecOp::Mul, Ty::Vec4i) => "sse.mul_epi32",
+        (VecOp::Mul, Ty::Vec4f) => "sse.mul_ps",
+        (VecOp::Mul, Ty::Vec8f) => "avx.mul_ps",
+        (VecOp::Mul, Ty::Vec4d) => "avx.mul_pd",
+        _ => return None,
+    })
+}
+
 /// Прямое условие для `cmp` + переход «если истина».
 fn direct_cc(op: &str) -> Option<&'static str> {
     Some(match op {
@@ -1089,12 +1107,32 @@ impl Codegen {
             "sys.futex_wait" | "sys.futex_wake" => self.futex(op, &args[0], &args[1], dst, span),
             "thread.spawn" => self.gen_spawn(args, span, dst),
 
-            "avx.load_ps" | "avx.load_pd" | "sse.load_ps" | "sse.load_epi32" => {
+            "avx.load_ps" | "avx.load_pd" | "sse.load_ps" | "sse.load_epi32" | "vec.load" => {
                 self.gen_vec_load(op, &args[0], &args[1], dst, ty, span)
             }
-            "avx.store_ps" | "avx.store_pd" | "sse.store_ps" | "sse.store_epi32" => {
+            "avx.store_ps" | "avx.store_pd" | "sse.store_ps" | "sse.store_epi32" | "vec.store" => {
                 self.gen_vec_store(op, &args[0], &args[1], &args[2], span)
             }
+            // Переносимые операции слоя 1 (E59-02): понижение по типу T в
+            // архитектурную форму текущей цели (на Sandy Bridge — sse/avx).
+            "vec.add" | "vec.mul" => {
+                let result_ty = sema::builtin_sig(op).map(|s| s.ret).unwrap_or(ty);
+                let Some(arch) = vec_arch_op(op, ty) else {
+                    return Err(codegen_error_reason(
+                        "unknown_vector_op",
+                        format!("операция `{op}`: недопустимый тип вектора `{ty}`"),
+                        span,
+                    )
+                    .with_detail("operation", op));
+                };
+                let vty = if crate::vec::is_vec_ty(ty) {
+                    ty
+                } else {
+                    result_ty
+                };
+                self.vec_bin(arch, vty, &args[0], &args[1], dst)
+            }
+            "vec.splat" => self.gen_vec_splat(&args[0], dst, ty, span),
 
             "avx.add_ps" | "avx.sub_ps" | "avx.mul_ps" | "avx.div_ps" | "avx.max_ps"
             | "avx.cmp_lt_ps" | "avx.and_ps" | "avx.or_ps" | "avx.xor_ps" | "avx.cmp_lt_pd"
@@ -2534,6 +2572,58 @@ impl Codegen {
         Some(format!("[{}{suffix}]", INT_POOL[pidx]))
     }
 
+    /// `(vec.splat x)` — заполнение всех ланок вектора скаляром элемента
+    /// (E59-02): понижение по типу `T` в архитектурную форму (broadcast).
+    fn gen_vec_splat(
+        &mut self,
+        arg: &Expr,
+        dst: usize,
+        ty: Ty,
+        span: Span,
+    ) -> Result<(), CodegenError> {
+        let arch = match ty {
+            Ty::Vec4i => "sse.broadcast_epi32",
+            Ty::Vec4f => "sse.broadcast_ss",
+            Ty::Vec8f => "avx.broadcast_ss",
+            Ty::Vec4d => "avx.broadcast_sd",
+            _ => {
+                return Err(codegen_error_reason(
+                    "unknown_vector_op",
+                    format!("операция `vec.splat`: недопустимый тип вектора `{ty}`"),
+                    span,
+                )
+                .with_detail("operation", "vec.splat"));
+            }
+        };
+        if arch == "sse.broadcast_epi32" {
+            self.comment("(vec.splat) — broadcast целого элемента");
+            if is_const_zero(arg) {
+                let rd = self.rn(Ty::Vec4i, dst);
+                self.ins(&format!("vpxor {rd}, {rd}, {rd}"));
+                return Ok(());
+            }
+            let t = self.alloc_or(Ty::I64, span)?;
+            self.eval(arg, t, Ty::I64)?;
+            let (ri32, rd) = (INT_POOL32[t].to_string(), self.rn(Ty::Vec4i, dst));
+            self.ins(&format!("vmovd {rd}, {ri32}"));
+            self.ins(&format!("vpshufd {rd}, {rd}, 0"));
+            self.free(Ty::I64, t);
+            return Ok(());
+        }
+        if is_const_zero(arg) {
+            let mnem = if arch == "avx.broadcast_sd" {
+                "vxorpd"
+            } else {
+                "vxorps"
+            };
+            self.comment(&format!("(vec.splat) — зануление через {mnem}"));
+            let rd = self.rn(ty, dst);
+            self.ins(&format!("{mnem} {rd}, {rd}, {rd}"));
+            return Ok(());
+        }
+        self.gen_broadcast(arch, arg, dst, ty)
+    }
+
     fn gen_broadcast(
         &mut self,
         op: &str,
@@ -2911,6 +3001,14 @@ impl Codegen {
             "avx.load_ps" | "avx.load_pd" => self.ins(&format!("vmovups {rd}, {m}")),
             "sse.load_ps" => self.ins(&format!("vmovups {rd}, {m}")),
             "sse.load_epi32" => self.ins(&format!("vmovdqu {rd}, {m}")),
+            "vec.load" => {
+                let mnem = if ty == Ty::Vec4i {
+                    "vmovdqu"
+                } else {
+                    "vmovups"
+                };
+                self.ins(&format!("{mnem} {rd}, {m}"));
+            }
             _ => unreachable!(),
         }
         if let Some(t) = idx_tmp {
@@ -3296,6 +3394,14 @@ impl Codegen {
             "avx.store_ps" | "avx.store_pd" => self.ins(&format!("vmovups {m}, {rv}")),
             "sse.store_ps" => self.ins(&format!("vmovups {m}, {rv}")),
             "sse.store_epi32" => self.ins(&format!("vmovdqu {m}, {rv}")),
+            "vec.store" => {
+                let mnem = if vty == Ty::Vec4i {
+                    "vmovdqu"
+                } else {
+                    "vmovups"
+                };
+                self.ins(&format!("{mnem} {m}, {rv}"));
+            }
             _ => unreachable!(),
         }
         if let Some(t) = idx_tmp {

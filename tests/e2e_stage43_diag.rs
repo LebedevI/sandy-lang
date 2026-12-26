@@ -535,7 +535,7 @@ fn json_report_shape_and_dump_spec_v2() {
     assert!(spec.stderr.is_empty());
     let text = String::from_utf8(spec.stdout).unwrap();
     assert!(
-        text.starts_with("{\"spec_version\":3,\"report_schema_version\":3,"),
+        text.starts_with("{\"spec_version\":4,\"report_schema_version\":3,"),
         "{text}"
     );
     assert!(

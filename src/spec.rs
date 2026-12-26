@@ -19,7 +19,7 @@ use crate::optnote::{OptimizationCategory, OptimizationReason};
 use crate::parser::MAX_NESTING;
 use crate::sema::{BUILTIN_OPS, BuiltinOp, MAX_INT_PARAMS, MAX_VEC_PARAMS};
 
-pub const SPEC_VERSION: u32 = 3;
+pub const SPEC_VERSION: u32 = 4;
 pub const REPORT_SCHEMA_VERSION: u32 = 3;
 
 /// Дефолты CLI-инструментов модели (используются `slref`/`sldiff` и экспортом).
@@ -266,6 +266,7 @@ pub fn op_category(name: &str) -> &'static str {
         _ if name.starts_with("aes.") => "aes",
         _ if name.starts_with("atomic.") => "atomic",
         _ if name.starts_with("avx.") || name.starts_with("sse.") => "vector",
+        _ if name.starts_with("vec.") => "vector",
         _ if name.starts_with("load.") || name.starts_with("store.") => "memory",
         _ if name.starts_with("print.")
             || name.starts_with("sys.open")
@@ -353,7 +354,30 @@ pub(crate) fn types_json() -> String {
 }
 
 /// Одна операция из `operations` (`name`, `params`, `result`, `category`).
+///
+/// Для переносимых `vec.*` (схема 4, E59-02) вместо конкретных типов
+/// печатается параметрический вид: `T` — тип вектора (`type_arguments`),
+/// `elem(T)` — его скалярный элемент.
 pub(crate) fn operation_json(builtin: &BuiltinOp) -> String {
+    if let Some(kind) = crate::vec::vec_op(builtin.name) {
+        let mut out = String::new();
+        let _ = write!(out, "{{\"name\":\"{}\",\"params\":[", builtin.name);
+        for (index, param) in crate::vec::params_schema(kind).iter().enumerate() {
+            if index != 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "\"{param}\"");
+        }
+        let type_arguments: Vec<&str> = crate::vec::ELEM_TYPES.iter().map(|t| t.name()).collect();
+        let _ = write!(
+            out,
+            "],\"result\":\"{}\",\"category\":\"{}\",\"type_parameter\":\"T\",\"type_arguments\":{}}}",
+            crate::vec::result_schema(kind),
+            op_category(builtin.name),
+            json_str_array(&type_arguments)
+        );
+        return out;
+    }
     let mut out = String::new();
     let _ = write!(out, "{{\"name\":\"{}\",\"params\":[", builtin.name);
     for (param_index, param) in builtin.sig.params.iter().enumerate() {
@@ -384,7 +408,7 @@ pub(crate) fn operations_json_prefix(n: usize) -> String {
     out
 }
 
-/// Полный массив `operations` (171 операция).
+/// Полный массив `operations` (176 операций).
 pub(crate) fn operations_json() -> String {
     operations_json_prefix(BUILTIN_OPS.len())
 }

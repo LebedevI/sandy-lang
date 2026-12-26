@@ -22,8 +22,8 @@ const ASM_02_WHILE_SUM_SHA256: &str =
     "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
 const ASM_03_VEC8F_SHA256: &str =
     "304c14eda2c6dca3f85c5d55e2a3003827b18479a3e818d18b189a53edd7a95b";
-const SPEC_BYTES: usize = 37_389;
-const SPEC_SHA256: &str = "89ee73d81d351b1c47eef4c23561696eadcae0cb53751a22b0bdf237fcf68023";
+const SPEC_BYTES: usize = 38_126;
+const SPEC_SHA256: &str = "c4f54d7f79ea41ba9ab2d0e36974c2aecdf84dff5c47042001cef08ed6c93e42";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -126,7 +126,14 @@ fn module(src: &str) -> ir::Module {
 }
 
 fn verify_codes(module: &ir::Module) -> Vec<&'static str> {
-    match ir::verify(module, target::active()) {
+    verify_codes_on(module, target::active())
+}
+
+fn verify_codes_on(
+    module: &ir::Module,
+    target: &sandyc::target::TargetDescription,
+) -> Vec<&'static str> {
+    match ir::verify(module, target) {
         Ok(()) => Vec::new(),
         Err(errors) => errors.into_iter().map(|error| error.code).collect(),
     }
@@ -469,9 +476,15 @@ fn verifier_checks_target_vector_width() {
            (sys.exit 0))",
     );
     assert_eq!(verify_codes(&m), Vec::<&'static str>::new());
+    // ADR-001 (E59-02): на 128-битной цели vec8f/vec4d — законные типы языка
+    // (легализуются расщеплением при lowering), верификатор IR их принимает.
     let mut narrow = *target::active();
     narrow.vector_width_bits = 128;
-    let errors = ir::verify(&m, &narrow).expect_err("vec8f на 128-битной цели");
+    assert_eq!(verify_codes_on(&m, &narrow), Vec::<&'static str>::new());
+    assert!(sandyc::ir::types::requires_split(Ty::Vec8f, &narrow));
+    let mut scalar_only = *target::active();
+    scalar_only.vector_width_bits = 64;
+    let errors = ir::verify(&m, &scalar_only).expect_err("векторный тип без векторных регистров");
     assert!(
         errors
             .iter()

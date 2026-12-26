@@ -322,7 +322,7 @@ fn dump_spec_v3_schema_and_determinism() {
     );
 
     assert_eq!(json.get("spec_version").number(), u64::from(SPEC_VERSION));
-    assert_eq!(json.get("spec_version").number(), 3);
+    assert_eq!(json.get("spec_version").number(), 4);
     assert_eq!(
         json.get("report_schema_version").number(),
         u64::from(REPORT_SCHEMA_VERSION)
@@ -339,7 +339,7 @@ fn dump_spec_v3_schema_and_determinism() {
     assert_in_order(
         &first,
         &[
-            "\"spec_version\":3",
+            "\"spec_version\":4",
             "\"report_schema_version\":3",
             "\"language\":\"SandyLang\"",
             "\"compiler_version\":",
@@ -377,23 +377,47 @@ fn dump_spec_v3_schema_and_determinism() {
         assert!(matches!(entry.get("internal"), Json::Bool(_)));
     }
 
-    // operations: 171, отсортированы, уникальны, категории из словаря.
+    // operations: 176 (171 + 5 переносимых vec.*), отсортированы, уникальны.
     let ops = json.get("operations").array();
-    assert_eq!(ops.len(), 171);
+    assert_eq!(ops.len(), 176);
     let mut names = Vec::new();
     let mut category_counts: BTreeMap<&str, usize> = BTreeMap::new();
     for (entry, builtin) in ops.iter().zip(BUILTIN_OPS.iter()) {
         let name = entry.get("name").string();
         assert_eq!(name, builtin.name);
         names.push(name);
-        assert_eq!(
-            entry.get("result").string(),
-            builtin.sig.ret.name(),
-            "result у {name}"
-        );
         let params = entry.get("params").strings();
-        let expected_params: Vec<&str> = builtin.sig.params.iter().map(|ty| ty.name()).collect();
-        assert_eq!(params, expected_params, "params у {name}");
+        if let Some(kind) = sandyc::vec::vec_op(name) {
+            assert_eq!(
+                entry.get("result").string(),
+                sandyc::vec::result_schema(kind),
+                "result у {name}"
+            );
+            assert_eq!(
+                params,
+                sandyc::vec::params_schema(kind).to_vec(),
+                "params у {name}"
+            );
+            assert_eq!(entry.get("type_parameter").string(), "T", "type_parameter");
+            assert_eq!(
+                entry.get("type_arguments").strings(),
+                vec!["vec4i", "vec4f", "vec8f", "vec4d"],
+                "type_arguments у {name}"
+            );
+        } else {
+            assert_eq!(
+                entry.get("result").string(),
+                builtin.sig.ret.name(),
+                "result у {name}"
+            );
+            let expected_params: Vec<&str> =
+                builtin.sig.params.iter().map(|ty| ty.name()).collect();
+            assert_eq!(params, expected_params, "params у {name}");
+            assert!(
+                !entry.keys().contains(&"type_parameter"),
+                "type_parameter у {name}"
+            );
+        }
         let category = entry.get("category").string();
         assert!(
             OP_CATEGORIES.contains(&category),
@@ -999,7 +1023,7 @@ fn dump_spec_v3_consistent_with_spec_md() {
         );
     }
     // SPEC.md ссылается на схему 3 манифеста и разрешает --llm --dump-spec.
-    assert!(spec.contains("схема 3") || spec.contains("схема **3**"));
+    assert!(spec.contains("схема 4") || spec.contains("схема **4**"));
     assert!(spec.contains("`--llm --dump-spec`") || spec.contains("--llm` с `--dump-spec"));
 }
 
@@ -1027,7 +1051,7 @@ fn llm_dump_spec_and_help() {
     let help_out = invoke(&dir, &["-h"]);
     assert_eq!(help_out.status.code(), Some(0));
     let help = String::from_utf8(help_out.stdout).unwrap();
-    assert!(help.contains("spec_version 3"), "{help}");
+    assert!(help.contains("spec_version 4"), "{help}");
     assert!(help.contains("--dump-spec"));
     assert!(!help.contains("--diagnostics=text и --dump-spec"), "{help}");
     assert!(

@@ -373,7 +373,7 @@ fn context_global_schema_and_determinism() {
         &[
             "\"schema_version\":1",
             "\"kind\":\"context\"",
-            "\"spec_version\":3",
+            "\"spec_version\":4",
             "\"compiler_version\":\"",
             "\"status\":\"ok\"",
             "\"scope\":\"global\"",
@@ -444,7 +444,7 @@ fn context_global_schema_and_determinism() {
     }
     assert!(context.get("examples").array().len() <= 5);
 
-    // Полный context при большом бюджете: 171 операция, 23 каталога, без усечения.
+    // Полный context при большом бюджете: 176 операций, 23 каталога, без усечения.
     let (full, full_text) = parse_ok(&dir, &["--llm", "--context", "--token-budget", "200000"]);
     assert!(full.get("estimated_tokens").number() <= 200_000);
     assert_eq!(full.get("truncated").bool(), false);
@@ -458,7 +458,7 @@ fn context_global_schema_and_determinism() {
         assert!(example.get("expected_exit").number() < 256);
     }
     assert_eq!(op_names(full_context).len(), BUILTIN_OPS.len());
-    assert_eq!(op_names(full_context).len(), 171);
+    assert_eq!(op_names(full_context).len(), 176);
     assert_eq!(full_context.get("operations"), manifest.get("operations"));
     assert_eq!(
         full_context.get("diagnostics_catalog"),
@@ -727,7 +727,7 @@ fn context_token_budget_truncation() {
             examples >= previous_examples,
             "примеры убывают с ростом бюджета"
         );
-        assert!(operations <= 171);
+        assert!(operations <= 176);
         assert!(examples <= 5);
         assert!(catalog <= 23);
         assert_eq!(
@@ -908,7 +908,7 @@ fn dump_capabilities_matches_spec() {
         &[
             "\"schema_version\":1",
             "\"kind\":\"capabilities\"",
-            "\"spec_version\":3",
+            "\"spec_version\":4",
             "\"compiler_version\":\"",
             "\"capabilities\":{",
         ],

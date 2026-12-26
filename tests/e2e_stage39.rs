@@ -89,7 +89,8 @@ fn slgen_is_deterministic_and_valid_l1_l6() {
             l4.contains("avx.")
                 || l4.contains("sse.")
                 || l4.contains("aes.")
-                || l4.contains("sse4."),
+                || l4.contains("sse4.")
+                || l4.contains("vec."),
             "L4 seed {seed}: нет SIMD-операций"
         );
         assert!(l5.contains("atomic."), "L5 seed {seed}: нет atomic.*");

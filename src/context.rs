@@ -63,8 +63,8 @@ pub static EXAMPLES: &[Example] = &[
     },
     Example {
         name: "vec8f_loop",
-        description: "векторный vec8f-цикл: broadcast, store_ps и add_ps на 8 f32; выход 2",
-        source: "(fn _start () void\n  (let (p ptr) (alloc_aligned 256 64))\n  (let (one vec8f) (avx.broadcast_ss (i64.to_f32 1)))\n  (let (i i64) 0)\n  (while (i64.lt i 8)\n    (avx.store_ps p (i64.mul i 32) one)\n    (set i (i64.add i 1)))\n  (let (two vec8f) (avx.add_ps one (avx.load_ps p 0)))\n  (avx.store_ps p 0 two)\n  (sys.exit (f32.to_i64 (load.f32 p 0))))\n",
+        description: "переносимые vec.* (vec.splat/vec.store/vec.load/vec.add) на vec8f; выход 2",
+        source: "(fn _start () void\n  (let (p ptr) (alloc_aligned 256 64))\n  (let (one vec8f) (vec.splat (i64.to_f32 1)))\n  (let (i i64) 0)\n  (while (i64.lt i 8)\n    (vec.store p (i64.mul i 32) one)\n    (set i (i64.add i 1)))\n  (let (two vec8f) (vec.add one (vec.load p 0)))\n  (vec.store p 0 two)\n  (sys.exit (f32.to_i64 (load.f32 p 0))))\n",
         expected_exit: 2,
     },
 ];

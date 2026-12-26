@@ -82,3 +82,22 @@
 * **Регистровые пулы и память.** Целочисленный пул — 9 регистров, векторный —
   16; при исчерпании пула значения уходят в стек; см. лимиты выше и ABI
   [`platform-linux-x86_64.md`](platform-linux-x86_64.md) §3.
+
+## 5. Переносимые операции `vec.*` (E59-02, ADR-001)
+
+Слой 1 языка (`vec.add`, `vec.mul`, `vec.load`, `vec.store`, `vec.splat`,
+[`SPEC.md`](../../SPEC.md) §6.15) не зависит от регистров; на Sandy Bridge он
+понижается в архитектурные инструкции без накладных расходов:
+
+| `vec.*` + `T` | Понижение на Sandy Bridge |
+|---|---|
+| `vec.add` | `vec4i` → `vpaddd` (`sse.add_epi32`), `vec4f` → `vaddps`, `vec8f` → `vaddps ymm`, `vec4d` → `vaddpd` |
+| `vec.mul` | `vec4i` → `vpmulld` (SSE4.1), `vec4f` → `vmulps`, `vec8f` → `vmulps ymm`, `vec4d` → `vmulpd` |
+| `vec.load`/`vec.store` | `vec4i` → `vmovdqu`, `vec4f`/`vec8f`/`vec4d` → `vmovups` (`ymm` для 256-битных), выравнивание не требуется |
+| `vec.splat` | `vec4i` → `vmovd d`+`vpshufd 0` (`sse.broadcast_epi32`), `vec4f` → `vbroadcastss xmm`, `vec8f` → `vbroadcastss ymm`, `vec4d` → `vbroadcastsd ymm` (только форма с памятью — см. §2) |
+
+`vec8f`/`vec4d` на этой цели — один `ymm`-регистр (256 бит); на 128-битной
+цели они легализуются расщеплением на два 128-битных регистра
+([`ADR-001`](../architecture/adr-001-vec-types-and-128bit-target.md)).
+Операции слоя 2 (`sse.*`/`avx.*`/`aes.*`/`sse4.crc32c`) остаются
+архитектурными расширениями этой цели и не эмулируются на других.

@@ -43,7 +43,7 @@ fn dump_spec_baseline_is_schema_3_and_complete() {
     assert!(out.stderr.is_empty(), "stderr должен быть пуст");
     let spec = String::from_utf8(out.stdout).expect("--dump-spec не UTF-8");
 
-    assert!(spec.starts_with("{\"spec_version\":3,\"report_schema_version\":3,"));
+    assert!(spec.starts_with("{\"spec_version\":4,\"report_schema_version\":3,"));
     assert!(spec.contains("\"language\":\"SandyLang\""));
     assert!(spec.contains("\"compiler_version\":\""));
     for key in [
@@ -73,7 +73,7 @@ fn dump_spec_baseline_is_schema_3_and_complete() {
 
     // Инвариантные счётчики baseline (детали схемы 3 — в e2e_stage47).
     assert_eq!(count(&spec, "\"size\":"), 11, "types");
-    assert_eq!(count(&spec, "\"params\":["), 171, "operations");
+    assert_eq!(count(&spec, "\"params\":["), 176, "operations");
     assert_eq!(count(&spec, "\"kind\":\""), 23, "diagnostic_catalog");
     assert_eq!(count(&spec, "\"code\":\""), 23, "diagnostic_catalog");
     assert_eq!(

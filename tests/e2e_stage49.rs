@@ -551,7 +551,7 @@ fn report_schema_v3_shape_and_determinism() {
 
     // Манифест: report_schema_version 3 в корне и в capabilities.
     let (spec, spec_text) = parse_ok(&dir, &["--dump-spec"]);
-    assert_eq!(spec.get("spec_version").number(), 3);
+    assert_eq!(spec.get("spec_version").number(), 4);
     assert_eq!(spec.get("report_schema_version").number(), 3);
     assert_eq!(
         spec.get("capabilities")
@@ -559,7 +559,7 @@ fn report_schema_v3_shape_and_determinism() {
             .number(),
         3
     );
-    assert!(spec_text.starts_with("{\"spec_version\":3,\"report_schema_version\":3,"));
+    assert!(spec_text.starts_with("{\"spec_version\":4,\"report_schema_version\":3,"));
 }
 
 #[test]
@@ -1231,14 +1231,14 @@ fn cascades_are_eliminated() {
 fn schema_v3_backward_compat_and_registry() {
     let dir = workdir("compat");
     let (json, _) = parse_ok(&dir, &["--dump-spec"]);
-    assert_eq!(json.get("spec_version").number(), 3);
+    assert_eq!(json.get("spec_version").number(), 4);
     assert_eq!(json.get("report_schema_version").number(), 3);
     assert_eq!(
         json.get("report_schema_version").number(),
         u64::from(REPORT_SCHEMA_VERSION)
     );
     assert_eq!(json.get("spec_version").number(), u64::from(SPEC_VERSION));
-    assert_eq!(json.get("operations").array().len(), 171);
+    assert_eq!(json.get("operations").array().len(), 176);
     assert_eq!(json.get("diagnostic_codes").array().len(), 23);
     assert_eq!(json.get("diagnostic_catalog").array().len(), 23);
     assert_eq!(
@@ -1258,7 +1258,7 @@ fn schema_v3_backward_compat_and_registry() {
     assert_in_order(
         &text,
         &[
-            "\"spec_version\":3",
+            "\"spec_version\":4",
             "\"report_schema_version\":3",
             "\"language\":\"SandyLang\"",
             "\"compiler_version\":",

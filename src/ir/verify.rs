@@ -429,6 +429,10 @@ impl<'a> Verifier<'a> {
         assigned: bool,
         span: Span,
     ) {
+        if let Some(kind) = crate::vec::vec_op(op) {
+            self.verify_vec_builtin(f, op, kind, args, dst_ty, assigned, span);
+            return;
+        }
         let Some(sig) = sema::builtin_sig(op) else {
             let (code, message) = match sema::unsupported_feature(op) {
                 Some(feature) => (
@@ -458,6 +462,120 @@ impl<'a> Verifier<'a> {
             self.check_ty(got, *want, span, &what);
         }
         self.check_result(sig.ret, dst_ty, assigned, span, &format!("операция `{op}`"));
+    }
+
+    /// Проверка переносимой векторной операции `vec.*` (E59-02): все
+    /// векторные операнды имеют один и тот же тип `T` из `vec4i/vec4f/vec8f/
+    /// vec4d`, результат специализации согласован с `dst_ty`.
+    fn verify_vec_builtin(
+        &mut self,
+        f: &'a Func,
+        op: &str,
+        kind: crate::vec::VecOp,
+        args: &[Operand],
+        dst_ty: Option<crate::ast::Ty>,
+        assigned: bool,
+        span: Span,
+    ) {
+        use crate::ast::Ty;
+        use crate::vec::{self, VecOp};
+        let want = vec::arity(kind);
+        if args.len() != want {
+            self.error(
+                "arity_mismatch",
+                format!(
+                    "операция `{op}` ожидает {want} аргументов, получено {}",
+                    args.len()
+                ),
+                Some(span),
+            );
+            return;
+        }
+        let arg_ty = |this: &mut Self, i: usize| {
+            let what = format!("аргумент {} операции `{op}`", i + 1);
+            this.operand_ty(f, &args[i], span, &what)
+        };
+        let what = format!("операция `{op}`");
+        match kind {
+            VecOp::Add | VecOp::Mul => {
+                let t0 = arg_ty(self, 0);
+                let t1 = arg_ty(self, 1);
+                let ty = match (t0, t1) {
+                    (Some(t0), _) if vec::is_vec_ty(t0) => Some(t0),
+                    (_, Some(t1)) if vec::is_vec_ty(t1) => Some(t1),
+                    _ => None,
+                };
+                let Some(ty) = ty else {
+                    self.error(
+                        "type_mismatch",
+                        format!("{what}: нужен векторный операнд (vec4i/vec4f/vec8f/vec4d)"),
+                        Some(span),
+                    );
+                    return;
+                };
+                self.check_ty(t0, ty, span, "аргумент 1 операции `vec.*`");
+                self.check_ty(t1, ty, span, "аргумент 2 операции `vec.*`");
+                self.check_result(ty, dst_ty, assigned, span, &what);
+            }
+            VecOp::Splat => {
+                let Some(dst) = dst_ty.filter(|t| vec::is_vec_ty(*t)) else {
+                    self.error(
+                        "type_mismatch",
+                        format!("{what}: тип приёмника должен быть векторным"),
+                        Some(span),
+                    );
+                    return;
+                };
+                let elem = vec::elem_ty(dst).unwrap_or(Ty::I64);
+                let got = arg_ty(self, 0);
+                self.check_ty(got, elem, span, "аргумент 1 операции `vec.splat`");
+                if !assigned {
+                    self.error(
+                        "unused_value",
+                        format!("{what}: результат типа `{dst}` не может быть отброшен"),
+                        Some(span),
+                    );
+                }
+            }
+            VecOp::Load => {
+                let Some(dst) = dst_ty.filter(|t| vec::is_vec_ty(*t)) else {
+                    self.error(
+                        "type_mismatch",
+                        format!("{what}: тип приёмника должен быть векторным"),
+                        Some(span),
+                    );
+                    return;
+                };
+                let got0 = arg_ty(self, 0);
+                let got1 = arg_ty(self, 1);
+                self.check_ty(got0, Ty::Ptr, span, "аргумент 1 операции `vec.load`");
+                self.check_ty(got1, Ty::I64, span, "аргумент 2 операции `vec.load`");
+                if !assigned {
+                    self.error(
+                        "unused_value",
+                        format!("{what}: результат типа `{dst}` не может быть отброшен"),
+                        Some(span),
+                    );
+                }
+            }
+            VecOp::Store => {
+                let got0 = arg_ty(self, 0);
+                let got1 = arg_ty(self, 1);
+                self.check_ty(got0, Ty::Ptr, span, "аргумент 1 операции `vec.store`");
+                self.check_ty(got1, Ty::I64, span, "аргумент 2 операции `vec.store`");
+                let value_ty = arg_ty(self, 2);
+                if let Some(t) = value_ty {
+                    if !vec::is_vec_ty(t) {
+                        self.error(
+                            "type_mismatch",
+                            format!("{what}: аргумент 3 должен быть вектором, получен `{t}`"),
+                            Some(span),
+                        );
+                    }
+                }
+                self.check_result(Ty::Void, dst_ty, assigned, span, &what);
+            }
+        }
     }
 
     fn verify_call(
@@ -918,9 +1036,15 @@ mod tests {
                (sys.exit 0))",
         );
         assert_eq!(codes(&module), Vec::<&'static str>::new());
+        // ADR-001 (E59-02): vec8f/vec4d — типы языка и на 128-битной цели
+        // (легализация расщеплением в lowering); запрет — только без
+        // векторных регистров (< 128 бит).
         let mut narrow = *target::active();
         narrow.vector_width_bits = 128;
-        let errors = verify(&module, &narrow).expect_err("vec8f на 128-битной цели");
+        assert!(verify(&module, &narrow).is_ok());
+        let mut scalar_only = *target::active();
+        scalar_only.vector_width_bits = 64;
+        let errors = verify(&module, &scalar_only).expect_err("вектор без векторных регистров");
         assert!(
             errors.iter().any(|e| e.code == "type_not_supported"),
             "{errors:?}"

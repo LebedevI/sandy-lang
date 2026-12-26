@@ -571,8 +571,76 @@ impl<'a> FnBuilder<'a> {
                 } else if op == "thread.spawn" {
                     self.lower_spawn(args, *span, place)
                 } else {
-                    self.lower_builtin(op, args, *span, place)
+                    self.lower_builtin(op, args, *span, place, expected)
                 }
+            }
+        }
+    }
+
+    /// Тип выражения в контексте ожидания `hint` (после успешной `sema`).
+    ///
+    /// Нужен только для специализации переносимых `vec.*` (E59-02): в IR
+    /// остаётся переносимая операция `vec.*`, а `T` выбирается по типу
+    /// векторного операнда или по контексту (`let`/`set`/`ret`/аргумент).
+    fn infer_ty(&self, e: &Expr, hint: Ty) -> Option<Ty> {
+        match e {
+            Expr::Int { .. } => Some(match hint {
+                Ty::U64 => Ty::U64,
+                Ty::Ptr => Ty::Ptr,
+                _ => Ty::I64,
+            }),
+            Expr::Float { .. } => Some(Ty::F64),
+            Expr::Str { .. } => Some(Ty::Ptr),
+            Expr::Ident { name, .. } => self.vars.get(name).map(|id| self.slots[id.0].ty),
+            Expr::Call { op, args, .. } => {
+                if op == "call" {
+                    let Expr::Ident { name, .. } = args.first()? else {
+                        return None;
+                    };
+                    self.fns.get(name.as_str()).map(|f| f.ret)
+                } else if op == "thread.spawn" {
+                    Some(Ty::I64)
+                } else if let Some(kind) = crate::vec::vec_op(op) {
+                    self.infer_vec_ty(kind, args, hint)
+                } else {
+                    sema::builtin_sig(op).map(|s| s.ret)
+                }
+            }
+        }
+    }
+
+    /// Специализация `T` для `vec.*` по операндам и контексту.
+    fn infer_vec_ty(&self, kind: crate::vec::VecOp, args: &[Expr], hint: Ty) -> Option<Ty> {
+        use crate::vec::{self, VecOp};
+        let hint_vec = if vec::is_vec_ty(hint) {
+            Some(hint)
+        } else {
+            None
+        };
+        match kind {
+            VecOp::Add | VecOp::Mul => {
+                let t0 = args
+                    .first()
+                    .and_then(|a| self.infer_ty(a, hint_vec.unwrap_or(hint)));
+                let hint1 = hint_vec.or_else(|| t0.filter(|t| vec::is_vec_ty(*t)));
+                let t1 = args
+                    .get(1)
+                    .and_then(|a| self.infer_ty(a, hint1.unwrap_or(hint)));
+                t0.filter(|t| vec::is_vec_ty(*t))
+                    .or_else(|| t1.filter(|t| vec::is_vec_ty(*t)))
+                    .or(hint_vec)
+            }
+            VecOp::Splat => match hint_vec {
+                Some(ty) => Some(ty),
+                None => {
+                    let t = self.infer_ty(args.first()?, hint)?;
+                    vec::vec_ty_for_scalar(t)
+                }
+            },
+            VecOp::Load => hint_vec,
+            VecOp::Store => {
+                let t = self.infer_ty(args.get(2)?, hint)?;
+                if vec::is_vec_ty(t) { Some(t) } else { None }
             }
         }
     }
@@ -595,7 +663,63 @@ impl<'a> FnBuilder<'a> {
         }
     }
 
-    fn lower_builtin(&mut self, op: &str, args: &[Expr], span: Span, place: Place) -> Outcome {
+    fn lower_builtin(
+        &mut self,
+        op: &str,
+        args: &[Expr],
+        span: Span,
+        place: Place,
+        expected: Ty,
+    ) -> Outcome {
+        // Переносимые `vec.*` (E59-02): специализация T по операндам/контексту,
+        // в IR остаётся переносимая операция (её понижает backend).
+        if let Some(kind) = crate::vec::vec_op(op) {
+            let Some(ty) = self.infer_vec_ty(kind, args, expected) else {
+                self.error(
+                    "bad_type",
+                    format!("операция `{op}`: тип вектора T не определён (нет векторных операндов и контекста)"),
+                    span,
+                );
+                return Outcome::Unit;
+            };
+            let Some((params, n, ret)) = crate::vec::concrete_sig(kind, ty) else {
+                self.error(
+                    "bad_type",
+                    format!("операция `{op}`: `{ty}` — не векторный тип"),
+                    span,
+                );
+                return Outcome::Unit;
+            };
+            if args.len() != n {
+                self.error(
+                    "arity_mismatch",
+                    format!("операция `{op}` ожидает {n} арг., получено {}", args.len()),
+                    span,
+                );
+                return Outcome::Unit;
+            }
+            let arg_spans: Vec<Span> = args.iter().map(|a| a.span()).collect();
+            let mut operands = Vec::with_capacity(args.len());
+            for (index, arg) in args.iter().enumerate() {
+                match self.lower_expr(arg, params[index], Place::Discard) {
+                    Outcome::Value(operand) => operands.push(operand),
+                    Outcome::Unit => {
+                        self.error(
+                            "void_in_value",
+                            format!("аргумент {} операции `{op}` не даёт значения", index + 1),
+                            arg.span(),
+                        );
+                        return Outcome::Unit;
+                    }
+                    Outcome::Diverge => return Outcome::Diverge,
+                }
+            }
+            let value = Rvalue::Builtin {
+                op: op.to_string(),
+                args: operands,
+            };
+            return self.emit_rvalue(value, ret, span, place, arg_spans);
+        }
         let Some(sig) = sema::builtin_sig(op) else {
             let (code, message) = match sema::unsupported_feature(op) {
                 Some(feature) => (

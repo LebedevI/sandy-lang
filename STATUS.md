@@ -13,22 +13,22 @@
 <!-- status:facts:begin -->
 - version: 3.0.0
 - target: linux/x86_64 (sandybridge; features: x86-64-v2, AVX, SSE4.2, AES-NI, PCLMULQDQ, POPCNT; forbidden: AVX2, FMA, BMI1, BMI2, AVX-512, VAES)
-- spec_version: 3
+- spec_version: 4
 - report_schema_version: 3
 - types: 11
-- operations: 171
+- operations: 176
 - diagnostic_codes: 23
 - diagnostic_catalog: 23
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 506 (integration: 464, unit: 42)
-- test_files: 63
+- tests: 519 (integration: 474, unit: 45)
+- test_files: 64
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 44
-- src_loc: 29041
+- src_files: 45
+- src_loc: 30233
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -184,6 +184,22 @@
   нумерацией; код компилятора и `.asm`/`--dump-spec` не менялись;
   `e2e_stage47` сверяет лимиты/запреты с суммой контрактов, добавлены 8
   тестов `e2e_stage59`; 506 тестов, 69 suites.
+* Переносимые операции `vec.*` и ADR-001 (E59-02, 25.12.2026): принят
+  [`ADR-001`](docs/architecture/adr-001-vec-types-and-128bit-target.md) —
+  `vec4i`/`vec4f`/`vec8f`/`vec4d` не зависят от цели; на 128-битном target
+  `vec8f`/`vec4d` легализуются расщеплением на два 128-битных регистра
+  (`ir::types::requires_split`), а не запрещаются. Слой 1 — `vec.add`,
+  `vec.mul`, `vec.load`, `vec.store`, `vec.splat` (`src/vec.rs`) с семантикой
+  по типу (wrapping i32, IEEE float, невыровненные load/store, `splat` с
+  `elem(T)`), вывод `T` из операнда и контекста (`expr_ty_hint`), без новых
+  кодов диагностики; слой 2 (`sse.*`/`avx.*`/`aes.*`/`sse4.crc32c`) сохранён.
+  В IR операция остаётся `vec.*`, на Sandy Bridge понижается в те же
+  sse/avx-инструкции; `--dump-spec` схема 4 (`operations` 176,
+  `type_parameter`/`type_arguments`, 38 126 Б), `simd::eval_vec`,
+  `interp::eval_hint`, `context` (пример на `vec.*`), `slgen` L4 (все четыре
+  типа); golden `.asm`/ELF прежних программ не изменены. Тесты:
+  `tests/e2e_stage59b.rs` (10 тестов) + unit-тесты `vec.rs`/`ir::types`;
+  519 тестов, 70 suites.
 * IR-путь по умолчанию (E58-07, 25.12.2026): удалены `src/inline.rs`,
   `src/vectorize.rs`, `src/backend/x86_64/peephole.rs` и AST-кодоген в
   `codegen.rs`; флаг `--ir` убран из CLI (неизвестная опция, код 2);
@@ -246,7 +262,7 @@
   (`parser::MAX_NESTING`, `E_PARSE_INVALID_FORM` с `details.depth`/
   `max_depth`); таймауты/лимиты памяти применяются только в дочерних
   процессах верификатора; машинная грамматика, правила sema, модель
-  памяти и лимиты экспортируются в `--dump-spec` схемы 3 (этап 47), контекст и
+  памяти и лимиты экспортируются в `--dump-spec` схемы 4 (этапы 47, 59б), контекст и
   `capabilities` — схемами 1 (этап 48), схема отчёта 3 — `suggestions` и
   полные `details` (этап 49), отчёт верификации — схемой 1
   `kind: "verification"` (этап 50); предложения исправлений носят
@@ -332,11 +348,11 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
 
 ## Ближайшие приоритеты
 
-1. Этап 59 по [`docs/plans/stage-59.md`](docs/plans/stage-59.md):
-   E59-01 (59а) закрыт — `SPEC.md` разделён на языковой, target- и
-   platform-контракты (`docs/spec/target-sandybridge.md`,
-   `docs/spec/platform-linux-x86_64.md`); следующий — E59-02 (59б):
-   ADR по семантике `vec8f`/`vec4d` и переносимые операции `vec.*`.
+1. Этап 59 завершён (E59-01 / E59-02, 25.12.2026): три контракта
+   (`SPEC.md`, `docs/spec/target-sandybridge.md`,
+   `docs/spec/platform-linux-x86_64.md`), ADR-001 по `vec8f`/`vec4d` и
+   переносимые `vec.*`; следующий по RFC — этап 60 (ARM64/NEON,
+   экспериментальный backend; предусловия — IR и семантика `vec.*`).
 2. Этапы 51–53 по [`docs/plans/ROADMAP-AI.md`](docs/plans/ROADMAP-AI.md)
    (реестр пробелов `A46-01…A46-12` — в
    [`docs/audit-stage-46.md`](docs/audit-stage-46.md)): следующий — этап 51

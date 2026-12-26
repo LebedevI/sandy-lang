@@ -9,7 +9,7 @@
 `loops`/`plan`), понижение IR → x86_64 `lower.rs`; AST-кодоген,
 AST-оптимизации и флаг `--ir` удалены; 59а — `SPEC.md` разделён на
 языковой, target- и platform-контракты, план — `docs/plans/stage-59.md`);
-59б (`vec.*`) запланирован; см.
+59б (`vec.*`) закрыт (E59-02: ADR-001 и переносимые операции `vec.*`); см.
 `docs/plans/stage-55.md`, `docs/plans/stage-56.md`,
 `docs/plans/stage-57.md`, `docs/plans/stage-58.md` и `docs/results.md`.
 Дата: 24.12.2026.
@@ -215,6 +215,19 @@ target нужен.
 инструкций), `docs/spec/platform-linux-x86_64.md` (ABI, syscall, ELF, рантайм).
 Проверить, какие тесты и документы ссылаются на `SPEC.md` по якорям, и
 сохранить их.
+
+**59б (E59-02) закрыт 25.12.2026:** принят
+[ADR-001](adr-001-vec-types-and-128bit-target.md) (типы `vec4i/vec4f/vec8f/
+vec4d` не зависят от цели, `vec8f`/`vec4d` на 128-битной цели легализуются
+расщеплением; слой 1 — `vec.add`/`vec.mul`/`vec.load`/`vec.store`/
+`vec.splat` в `src/vec.rs`, слой 2 сохранён) и реализованы все пять
+операций: `sema` (вывод `T` с контекстом `expr_ty_hint`, 176 операций),
+`simd::eval_vec`, `interp::eval_hint`, IR/верификатор/lowering (операция
+остаётся `vec.*`, `T` — по типу слота, на Sandy Bridge понижается в
+`sse.*`/`avx.*`), `--dump-spec` схема 4 (`operations` 176), `context`,
+`slgen` L4; векторный планировщик на Sandy Bridge по-прежнему эмитит
+`avx.*`, на 128-битной цели `elem_for_scalar` отключает 256-битную
+стратегию (переход на `vec.*` + split — этап 60).
 
 5б (язык, только после 58 и принятого решения о семантике):
 * Слой 1 — переносимые операции `vec.add`, `vec.mul`, `vec.load`, `vec.store`,

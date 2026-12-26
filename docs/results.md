@@ -1919,3 +1919,52 @@ GitHub Actions: run 51826059693 — success (`87efd04`).
 * **Документы-спутники**: `README.md`, `STATUS.md`, `docs/README.md`,
   `docs/plans/README.md`, `docs/plans/stage-59.md`,
   `docs/architecture/multi-target-design.md`, `docs/ci.md`.
+
+## Этап 59, подэтап E59-02 (59б) — ADR-001 и переносимые операции `vec.*` — 25.12.2026
+
+GitHub Actions: run дополняется после push; локально `CI OK` (44/44 сборок,
+ELF/ISA 0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`).
+
+* **ADR-001**: [`docs/architecture/adr-001-vec-types-and-128bit-target.md`](../architecture/adr-001-vec-types-and-128bit-target.md)
+  — `vec4i`/`vec4f`/`vec8f`/`vec4d` — типы языка на любой цели; на
+  128-битном target `vec8f`/`vec4d` легализуются расщеплением на два
+  128-битных регистра (`ir::types::requires_split`), не запрещаются и не
+  заменяются парой `vec4f`; семантика слоя 1 `vec.add`/`vec.mul`/`vec.load`/
+  `vec.store`/`vec.splat` — по типу, слой 2 (`sse.*`/`avx.*`/`aes.*`/
+  `sse4.crc32c`) сохранён; отражение в `sema`/`simd`/`interp`/`spec`/
+  `context`/`vectorize`/`slgen`/диагностике описано в ADR.
+* **Код**: новый `src/vec.rs` (имена, арность, `ELEM_TYPES`, `concrete_sig`,
+  схема `params`/`result`); `sema.rs` — 176 операций, `expr_ty_hint` и
+  `vec_call_ty` (тип `T` из векторного операнда/контекста, диагностика
+  `E_SEMA_TYPE_MISMATCH`/`E_SEMA_ARITY_MISMATCH` без новых кодов);
+  `simd.rs` — `eval_vec(op, ty, args)` и обобщённый `eval`; `interp.rs` —
+  `eval_hint`, `vec.load`/`vec.store` в модели памяти L3; `ir/builder.rs`,
+  `ir/verify.rs` — переносимая операция `vec.*` в IR + специализация `T` по
+  типам слотов; `backend/x86_64/{codegen,lower}.rs` — понижение в sse/avx
+  (`vec.add`/`vec.mul`/`vec.load`/`vec.store`/`vec.splat`), свёртка выражений
+  для `vec.*` отключена; `spec.rs` — `SPEC_VERSION` 4 (аддитивно:
+  `type_parameter`, `type_arguments`); `context.rs` — пример `vec8f_loop` на
+  `vec.*`; `slgen.rs` — генерация `vec.*` на всех четырёх типах в L4;
+  `ir/types.rs` — `type_supported_on_target` допускает 256-битные векторы на
+  128-битной цели + `requires_split`.
+* **Инварианты**: `--dump-spec` схемы 4 — 176 операций, 38 126 Б, sha256
+  `c4f54d7f79ea41ba9ab2d0e36974c2aecdf84dff5c47042001cef08ed6c93e42`;
+  `report_schema_version` остался 3; golden `.asm` (`02_while_sum`
+  `a2c910f1…`, `03_vec8f` `304c14ed…`, сводный 29 файлов `66220289…`) и
+  ELF существующих программ не изменились.
+* **Семантика**: натив == `slref` на всех четырёх типах (старт 42 → stdout
+  `180388626474`, `26.0`, `74.0`, `3.0`, код 42); `vec4i` — переполнение по
+  модулю 2^32 (`1073741824 * 4 = 0`), невыровненные `vec.load`/`vec.store`
+  (смещение 8) совпадают с моделью; под `--bounds-check` OOB `vec.load`/
+  `vec.store` — PANIC 101; `slgen` L4 порождает `vec.*` и `sldiff` L4 даёт
+  `fail=0`.
+* **Тесты**: `tests/e2e_stage59b.rs` (10 тестов) + unit-тесты `src/vec.rs` (2)
+  и `src/ir/types.rs` (1); обновлены ожидания схемы/счётчика операций в
+  `e2e_stage35/43/44/45/46/47/48/49/50/55/58`, `e2e_stage58` фиксирует новый
+  `--dump-spec` (38 126 Б) и ADR-поведение верификатора на 128-битной цели.
+  Всего **519 тестов, 70 suites** (474 интеграционных + 45 unit).
+* **Документы**: `SPEC.md` §3, §6.15, §10.1 (схема 4), §13.2.2;
+  `docs/spec/target-sandybridge.md` §5; `docs/architecture/adr-001-*.md`;
+  `docs/architecture/multi-target-design.md`; `docs/README.md`; `README.md`;
+  `STATUS.md`; `docs/plans/stage-59.md`, `docs/plans/README.md`;
+  `docs/ci.md`.

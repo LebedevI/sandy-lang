@@ -269,9 +269,111 @@ pub fn crc32c_u64(acc: i64, data: i64) -> i64 {
 // Диспетчер SIMD-операций
 // ---------------------------------------------------------------------------
 
+/// Выполнить переносимую операцию слоя 1 (`vec.add`/`vec.mul`/`vec.splat`) с
+/// семантикой по типу вектора `ty` (E59-02). `vec.load`/`vec.store` работают
+/// с памятью и моделируются в `interp`; здесь для них — `Unsupported`.
+///
+/// Семантика: покоординатное сложение/умножение (целые `vec4i` — с
+/// переполнением по модулю 2^32, как `vpaddd`/`vpmulld`; float — IEEE-754);
+/// `vec.splat` заполняет все ланки скаляром элемента (`vec4i` берёт младшие
+/// 32 бита `i64`).
+pub fn eval_vec(op: &str, ty: crate::ast::Ty, args: &[Value]) -> Result<Value, SimdError> {
+    use crate::ast::Ty;
+    use crate::vec::VecOp;
+    let Some(kind) = crate::vec::vec_op(op) else {
+        return Err(SimdError::Unsupported(format!(
+            "операция `{op}` не относится к переносимому слою vec.*"
+        )));
+    };
+    match kind {
+        VecOp::Add | VecOp::Mul => {
+            let (a, b) = need2(args)?;
+            let add = kind == VecOp::Add;
+            match ty {
+                Ty::Vec4i => {
+                    let (a, b) = (get4i(a)?, get4i(b)?);
+                    let mut out = [0i32; 4];
+                    for i in 0..4 {
+                        out[i] = if add {
+                            a[i].wrapping_add(b[i])
+                        } else {
+                            a[i].wrapping_mul(b[i])
+                        };
+                    }
+                    Ok(Value::Vec4i(out))
+                }
+                Ty::Vec4f => {
+                    let (a, b) = (get4f(a)?, get4f(b)?);
+                    let mut out = [0f32; 4];
+                    for i in 0..4 {
+                        out[i] = if add { a[i] + b[i] } else { a[i] * b[i] };
+                    }
+                    Ok(Value::Vec4f(out))
+                }
+                Ty::Vec8f => {
+                    let (a, b) = (get8f(a)?, get8f(b)?);
+                    let mut out = [0f32; 8];
+                    for i in 0..8 {
+                        out[i] = if add { a[i] + b[i] } else { a[i] * b[i] };
+                    }
+                    Ok(Value::Vec8f(out))
+                }
+                Ty::Vec4d => {
+                    let (a, b) = (get4d(a)?, get4d(b)?);
+                    let mut out = [0f64; 4];
+                    for i in 0..4 {
+                        out[i] = if add { a[i] + b[i] } else { a[i] * b[i] };
+                    }
+                    Ok(Value::Vec4d(out))
+                }
+                _ => Err(SimdError::TypeError),
+            }
+        }
+        VecOp::Splat => {
+            let x = need1(args)?;
+            match ty {
+                Ty::Vec4i => Ok(Value::Vec4i([get_i64(x)? as i32; 4])),
+                Ty::Vec4f => Ok(Value::Vec4f([get_f32(x)?; 4])),
+                Ty::Vec8f => Ok(Value::Vec8f([get_f32(x)?; 8])),
+                Ty::Vec4d => Ok(Value::Vec4d([get_f64(x)?; 4])),
+                _ => Err(SimdError::TypeError),
+            }
+        }
+        VecOp::Load | VecOp::Store => Err(SimdError::Unsupported(format!(
+            "`{op}` обращается к памяти — модель L4 выполняет её в interp"
+        ))),
+    }
+}
+
 /// Выполнить SIMD-операцию `op` над значениями `args`.
 pub fn eval(op: &str, args: &[Value]) -> Result<Value, SimdError> {
     match op {
+        // Переносимый слой vec.* без явного типа: тип вектора берётся из
+        // операндов (для `vec.splat` f32 неоднозначен — нужен `eval_vec`).
+        "vec.add" | "vec.mul" => {
+            let ty = match args.first() {
+                Some(Value::Vec4i(_)) => crate::ast::Ty::Vec4i,
+                Some(Value::Vec4f(_)) => crate::ast::Ty::Vec4f,
+                Some(Value::Vec8f(_)) => crate::ast::Ty::Vec8f,
+                Some(Value::Vec4d(_)) => crate::ast::Ty::Vec4d,
+                _ => return Err(SimdError::TypeError),
+            };
+            return eval_vec(op, ty, args);
+        }
+        "vec.splat" => {
+            let ty = match args.first() {
+                Some(Value::I64(_)) => crate::ast::Ty::Vec4i,
+                Some(Value::F64(_)) => crate::ast::Ty::Vec4d,
+                Some(Value::F32(_)) => {
+                    return Err(SimdError::Unsupported(
+                        "vec.splat f32: тип вектора неоднозначен (vec4f/vec8f) — нужен eval_vec с типом"
+                            .to_string(),
+                    ));
+                }
+                _ => return Err(SimdError::TypeError),
+            };
+            return eval_vec(op, ty, args);
+        }
         // ------------------------- SSE / vec4i -------------------------
         "sse.add_epi32" | "sse.sub_epi32" | "sse.mul_epi32" => {
             let (a, b) = need2(args)?;

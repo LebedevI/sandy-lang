@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **506 тестами**: 464 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 42 — unit-теста.
+закреплена **519 тестами**: 474 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 45 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -57,14 +57,15 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/parser.rs` | 535 | рекурсивный разбор S-выражений; восстановление по балансу скобок (одна диагностика на битую форму) |
 | `src/diagnostic.rs` | 747 | общий `Diagnostic`, коды/`kind`/`severity`, `recommendation_for`, JSON-рендер схемы 3 (включая `suggestions`) |
 | `src/suggestions.rs` | 792 | структурированные исправления (этап 49): `SuggestionKind` (21 вид), `suggestions_for(code, details)`, `nearest`/`did_you_mean`, примеры конверсий из `BUILTIN_OPS` |
-| `src/sema.rs` | 1 929 | отсортированная `BUILTIN_OPS`: **171** операция, бинарный поиск в `builtin_sig()`; лимиты ABI `MAX_INT_PARAMS`/`MAX_VEC_PARAMS`; полные `details` и устранение каскадов |
-| `src/spec.rs` | 866 | versioned JSON-манифест схемы 3: типы, операции с категориями, каталоги, грамматика, семантика, память, лимиты (включая `verification`), автовекторизация, неподдерживаемое, `capabilities`; `pub(crate)`-построители секций |
-| `src/context.rs` | 735 | контекстная помощь LLM (этап 48): глобальный и локальный контекст `--context` (схема 1), 5 проверяемых примеров, бюджет токенов `ceil(len/4)` и усечение, `--dump-capabilities` |
-| `src/ir/` | 8 061 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла, `defer_latch_increment`); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями |
+| `src/sema.rs` | 2 185 | отсортированная `BUILTIN_OPS`: **176** операций (171 архитектурная + 5 переносимых `vec.*`), бинарный поиск в `builtin_sig()`; `expr_ty_hint`/вывод `T` для `vec.*` (E59-02); лимиты ABI `MAX_INT_PARAMS`/`MAX_VEC_PARAMS`; полные `details` и устранение каскадов |
+| `src/vec.rs` | 162 | переносимые операции `vec.*` (E59-02, ADR-001): имена, арность, `ELEM_TYPES`, `concrete_sig`, схема `params`/`result`, `elem(T)` |
+| `src/spec.rs` | 901 | versioned JSON-манифест схемы 4: типы, операции с категориями (у `vec.*` — параметрический вид `T`/`elem(T)`, `type_parameter`/`type_arguments`), каталоги, грамматика, семантика, память, лимиты (включая `verification`), автовекторизация, неподдерживаемое, `capabilities`; `pub(crate)`-построители секций |
+| `src/context.rs` | 735 | контекстная помощь LLM (этап 48): глобальный и локальный контекст `--context` (схема 1), 5 проверяемых примеров (пример `vec8f_loop` — на переносимых `vec.*`), бюджет токенов `ceil(len/4)` и усечение, `--dump-capabilities` |
+| `src/ir/` | 8 340 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла, `defer_latch_increment`); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями |
 | `src/backend/mod.rs` | 58 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`, `emit_ir`), `Artifact`, `EmitOptions`, `active()` |
 | `src/backend/x86_64/mod.rs` | 46 | backend `x86_64` (этап 56): `X86_64Backend`/`X86_64`, делегация в `codegen::lower::generate_ir` (единственный путь кодогена, E58-07) |
-| `src/backend/x86_64/codegen.rs` | 3 452 | эмиссия операций/регистров/рантайма для IR-lowering (после E58-07 AST-кодоген удалён): `eval_op` (171 операция), VEX/SSE/AES, рантайм-хелперы, `reason`-теги ошибок кодогенерации |
-| `src/backend/x86_64/lower.rs` | 2 103 | понижение IR → NASM — единственный путь (E58-02…E58-07): слоты IR в кадре `[rbp-N]`, промоция/пиннинг и свёртка выражений (fold/dead, без утечки `load`/вызовов), планировщик блоков (тело перед заголовком), `Select` → `test`+`cmovnz`, `MulAddConst` → `lea`, `ir::opt::optimize` перед понижением |
+| `src/backend/x86_64/codegen.rs` | 3 558 | эмиссия операций/регистров/рантайма для IR-lowering (после E58-07 AST-кодоген удалён): `eval_op` (171 архитектурная операция + понижение 5 переносимых `vec.*` в sse/avx), VEX/SSE/AES, рантайм-хелперы, `reason`-теги ошибок кодогенерации |
+| `src/backend/x86_64/lower.rs` | 2 128 | понижение IR → NASM — единственный путь (E58-02…E58-07): слоты IR в кадре `[rbp-N]`, промоция/пиннинг и свёртка выражений (fold/dead, без утечки `load`/вызовов), планировщик блоков (тело перед заголовком), `Select` → `test`+`cmovnz`, `MulAddConst` → `lea`, `ir::opt::optimize` перед понижением |
 | `src/backend/x86_64/abi.rs` | 11 | таблицы System V AMD64: `ARG_REGS`, `XMM_REGS` |
 | `src/backend/x86_64/registers.rs` | 78 | классификация векторных операций: `vec_mnemonic`, `vec_commutative` |
 | `src/backend/x86_64/runtime.rs` | 682 | asm-шаблоны рантайм-хелперов (`RT_CHECK_BOUNDS_HEAD`, `RT_PRINT_*`, `RT_MMAP_TABLE`, `MMAP_CAP`) |
@@ -72,18 +73,18 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/platform/linux_x86_64.rs` | 118 | тулчейн linux/x86-64: `find_assembler`/`find_linker` (`SANDY_NASM`/`SANDY_LD`), `assemble` (`nasm -f elf64`), `link` (`ld`, `--strip`), `ToolRun` |
 | `src/codegen.rs` | 10 | совместимый реэкспорт `backend::x86_64::codegen` (этап 56) |
 | `src/main.rs` | 1 232 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`, `--verify`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL; конвейер `sema → ir::build → ir::inline → ir::loops → backend::active().emit_ir` (флаг `--ir` удалён в E58-07), тулчейн — `platform::linux_x86_64` |
-| `src/lib.rs` | 28 | библиотека компилятора: общие модули для CLI и эталонной модели |
-| `src/interp.rs` | 1 225 | эталонная модель семантики: L1 (`eval`) и интерпретатор AST L2–L5 (`run_program`, лимиты шагов и вывода) |
+| `src/lib.rs` | 34 | библиотека компилятора: общие модули для CLI и эталонной модели |
+| `src/interp.rs` | 1 388 | эталонная модель семантики: L1 (`eval`) и интерпретатор AST L2–L5 (`run_program`, `eval_hint` для `vec.*`, лимиты шагов и вывода) |
 | `src/memory.rs` | 165 | модель памяти L3: регионы, `alloc_aligned` по месту вызова, read-only литералы, `MAX_MEMORY` |
-| `src/simd.rs` | 660 | модель SIMD L4: `vec*`, `sse.*`/`avx.*`/`aes.*`/`sse4.crc32_u64` |
+| `src/simd.rs` | 769 | модель SIMD L4: `vec*` (включая `eval_vec` для слоя 1 `vec.*`), `sse.*`/`avx.*`/`aes.*`/`sse4.crc32_u64` |
 | `src/limits.rs` | 303 | лимиты недоверенного ввода (этап 50): `read_source_limited` (жёсткий предел 2 МиБ, `E_IO` с `reason`), приватный `TempDir` (0700, RAII), `safe_stem`, `write_new` (без перезаписи/симлинков) |
 | `src/verify.rs` | 1 731 | верификация и общий движок (этап 50): `run_elf_limited` (rlimit/таймаут/лимит вывода), `run_model_limited`, `compare_observables`, `collect_coverage`, отчёт схемы 1 `--llm --verify` с политикой `--allow-exec` и repro |
 | `src/optreport.rs` | 249 | отчёт об оптимизациях (этап 57): `--llm --opt-report` схема 1 `kind: "optimization_report"` — `build`/`Options`, `strategy` (`avx_256`/`masked`/`reduction`/`scalar`), `estimated_speedup: null`; заметки — из `ir::loops::analyze` (E58-05/E58-07, `span`/причины прежние) |
 | `src/bin/slref.rs` | 171 | CLI эталонного интерпретатора `slref` (L1–L5, `-- арг…`) |
-| `src/slgen.rs` | 1 404 | генератор типизированных случайных программ (L1–L6) |
+| `src/slgen.rs` | 1 481 | генератор типизированных случайных программ (L1–L6; L4 включает переносимые `vec.*`) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–50, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**464** интеграционных + 42 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–50, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**474** интеграционных + 45 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -95,6 +96,22 @@ backend `x86_64` (`sandyc::backend`, `active().emit_ir`), вызов `nasm`/`ld`
 платформенный слой `src/platform/linux_x86_64.rs`. Старый AST-кодоген и
 AST-оптимизации (`src/inline.rs`, `src/vectorize.rs`, `peephole.rs`, флаг
 `--ir`) удалены в E58-07; `--ir` теперь неизвестная опция (код 2).
+
+### Переносимые операции `vec.*` (E59-02, ADR-001)
+
+Слой 1 языка — `vec.add`, `vec.mul`, `vec.load`, `vec.store`, `vec.splat` с
+семантикой **по типу** (`vec4i`/`vec4f`/`vec8f`/`vec4d`), а не по регистру:
+покоординатные сложение/умножение (у `vec4i` — по модулю 2^32), невыровненные
+чтение/запись 16/32 байт, заполнение скаляром элемента. Слой 2 (`sse.*`/
+`avx.*`/`aes.*`/`sse4.crc32c`) сохранён как архитектурное расширение. Тип `T`
+определяется по векторному операнду и ожидаемому типу контекста (`let`/`set`/
+`ret`/аргумент); в IR операция остаётся `vec.*`, на Sandy Bridge понижается в
+те же `sse`/`avx`-инструкции без накладных расходов. На 128-битном target
+`vec8f`/`vec4d` не запрещаются, а легализуются расщеплением на два 128-битных
+регистра (`ir::types::requires_split`) — решение зафиксировано в
+[`ADR-001`](docs/architecture/adr-001-vec-types-and-128bit-target.md).
+`--dump-spec` поднят до схемы 4 (176 операций, `type_parameter`/
+`type_arguments`); см. `SPEC.md` §6.15.
 
 ### Ключевые гарантии и оптимизации
 
@@ -608,6 +625,21 @@ lowering. `src/ir/loops.rs` находит естественные циклы �
 8 тестов `tests/e2e_stage59.rs`; 506 тестов (464 интеграционных + 42 unit),
 69 suites, CI OK.
 
+Этап 59б, E59-02 (закрыт 25.12.2026): принят
+[ADR-001](docs/architecture/adr-001-vec-types-and-128bit-target.md) (`vec8f`/
+`vec4d` на 128-битном target — легализация расщеплением, не запрет и не два
+`vec4f` в типах; слой 1 — `vec.add`/`vec.mul`/`vec.load`/`vec.store`/
+`vec.splat`, слой 2 сохранён) и реализованы переносимые операции: `src/vec.rs`,
+`sema` (вывод `T` по операнду/контексту `expr_ty_hint`, 176 операций),
+`simd::eval_vec`, `interp::eval_hint` + векторная память, IR/верификатор/
+lowering (операция остаётся `vec.*`, на Sandy Bridge — те же `sse`/`avx`),
+`--dump-spec` схема 4 (`operations` 176, 38 126 Б, sha256 `c4f54d7f…`),
+`context` (пример на `vec.*`), `slgen` L4 (все четыре типа), `ir::types::
+requires_split`; golden `.asm` и ELF прежних программ не изменились.
+Тесты: `tests/e2e_stage59b.rs` (10 тестов) + 3 unit-теста; всего 519 тестов
+(474 интеграционных + 45 unit), 70 suites, `src` — 45 файлов, 30 233 строки,
+CI OK.
+
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
 "optimization_report"` (`src/optreport.rs`): `target` из профиля, `options`
@@ -685,7 +717,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 506 теста: 464 интеграционных (ELF, differential, модель L1–L5, стенд) + 42 unit
+cargo test    # 519 теста: 474 интеграционных (ELF, differential, модель L1–L5, стенд) + 45 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -700,7 +732,7 @@ sandyc prog.sl --llm --verify         # верификация: только м�
 sandyc prog.sl --llm --verify --allow-exec   # + сборка и запуск ELF под лимитами (status verified)
 sandyc prog.sl --llm --verify --allow-exec --repro-dir /tmp/repro   # repro при mismatch/timeout/limit
 sandyc prog.sl --llm --opt-report      # отчёт об оптимизациях (схема 1): reason/strategy/span, без артефактов
-sandyc --dump-spec                    # манифест схемы 3: грамматика, семантика, лимиты, capabilities
+sandyc --dump-spec                    # манифест схемы 4: грамматика, семантика, лимиты, capabilities
 sandyc --llm --context                # глобальный контекст для LLM (схема 1, бюджет 4000 токенов)
 sandyc --llm --context prog.sl --token-budget 8000   # + локальный анализ файла
 sandyc --dump-capabilities            # машинный ответ возможностей (схема 1)
@@ -716,7 +748,7 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 | `--check` | остановиться после sema; не запускать оптимизации и не создавать артефакты |
 | `--diagnostics=text\|json` | человекочитаемая диагностика или один JSON-отчёт схемы 3 в stdout |
 | `--llm` | машинный режим для LLM: то же, что `--diagnostics=json`; совместим с `--check`, `-S`, `-o`, флагами оптимизаций, `--dump-spec`, `--context`, `--dump-capabilities`, `--verify`; несовместим с `--diagnostics=text` |
-| `--dump-spec` | вывести JSON-манифест возможностей схемы 3 (`spec_version` 3, `report_schema_version` 3, каталоги, `grammar`/`semantics`/`memory`/`limits`/`vectorization`/`unsupported`/`capabilities`) без входного `.sl`; `--llm --dump-spec` — то же |
+| `--dump-spec` | вывести JSON-манифест возможностей схемы 4 (`spec_version` 4, `report_schema_version` 3, 176 операций с параметрическими `vec.*`, каталоги, `grammar`/`semantics`/`memory`/`limits`/`vectorization`/`unsupported`/`capabilities`) без входного `.sl`; `--llm --dump-spec` — то же |
 | `--context` | машинный контекст для LLM (схема 1): глобальный без файла или глобальный + локальный по файлу; вывод всегда JSON, артефакты не создаются; конфликты — `SPEC.md` §10.2 |
 | `--token-budget N` | бюджет токенов контекста (только с `--context`): целое `256..=200000`, по умолчанию 4000 |
 | `--dump-capabilities` | машинный ответ возможностей (схема 1), совпадает с `capabilities` из `--dump-spec`; допустим с `--llm` и без него |
@@ -725,7 +757,6 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 | `--allow-exec` | разрешить компиляцию и запуск ELF под лимитами (rlimit, таймаут, приватный cwd, `env_clear`, `argv[0]="prog"`); не песочница ОС; только с `--verify` |
 | лимиты `--verify` | `--compile-timeout-ms` (1..=600000, 10000), `--compile-memory-bytes` (1..=8589934592, 536870912), `--timeout-ms` (1..=600000, 5000), `--memory-bytes` (1..=8589934592, 268435456), `--max-steps` (1..=1000000000, 5000000), `--max-output-bytes` (1..=67108864, 1048576); `--repro-dir DIR` — repro при `mismatch`/`timeout`/`limit` |
 | `-v` | печать этапов компиляции в text-режиме |
-| `--ir` | понижать типизированное IR (`src/ir/`) в ассемблер вместо AST-кодогена (этап 58, E58-02; на пути IR-инлайн E58-04 и IR-векторизация E58-05): тот же ELF/вывод/код возврата; совместим с `-S`, `-o`, `--bounds-check`, `--strip`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--check`; несовместим с `--verify`, `--opt-report`, `--dump-spec`, `--context`, `--dump-capabilities` |
 | `--bounds-check` | проверка границ каждого обращения к памяти; выход за буфер — `PANIC` в stderr и код 101; без флага оверхед нулевой; отключает автовекторизацию и `cmov`-выбор |
 | `--no-inline` | отключить автоинлайнинг малых функций; явные `inline fn` встраиваются всегда |
 | `--no-vec` | отключить автовекторизацию элемент-wise циклов `f64`/`f32` |
@@ -740,7 +771,7 @@ JSON-отчёт схемы 3 (`--diagnostics=json`/`--llm`) описан в `SPE
 (`kind`/`description`/`safe`/`certainty`/`example`, 21 вид, только
 рекомендации — исходник не меняется, `--fix` нет); таблица `code → kind`,
 отображение `code → suggestions` и `details` — §9.2. Манифест `--dump-spec`
-схемы 3 — §10.1; контекст для LLM (`--context`, схема 1) — §10.2, машинный
+схемы 4 — §10.1; контекст для LLM (`--context`, схема 1) — §10.2, машинный
 ответ возможностей (`--dump-capabilities`, схема 1) — §10.3, отчёт
 верификации (`--llm --verify`, схема 1) — §10.4, отчёт об оптимизациях
 (`--llm --opt-report`, схема 1) — §10.5.
@@ -867,7 +898,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 платформа: System V AMD64 ABI, syscall, ELF, рантайм и `--bounds-check`.
 Нумерация разделов `SPEC.md` и ссылки `SPEC.md §N` сохранены. По ним любая
 языковая модель пишет валидный и быстрый код без доступа к исходникам
-компилятора. Машинные ответы для LLM: `--dump-spec` (схема 3,
+компилятора. Машинные ответы для LLM: `--dump-spec` (схема 4,
 §10.1), `--context` (схема 1, §10.2), `--dump-capabilities` (схема 1, §10.3),
 `--llm --verify` (схема 1, §10.4), JSON-отчёт сборки (схема 3, §9.1).
 
@@ -882,12 +913,12 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 50 этапов: от парсера S-выражений до автоинлайнинга, `cmov`, автовекторизации
 редукций и масок, трассировщика лучей, HTTP-сервера, ML-рантайма с CRC32C,
 аудиосинтезатора, стабильного машинного JSON-интерфейса для LLM
-(`--dump-spec` схемы 3, `--context` и `--dump-capabilities` схемы 1, отчёт
+(`--dump-spec` схемы 4, `--context` и `--dump-capabilities` схемы 1, отчёт
 схемы 3 со `suggestions` и полными `details`, верификация `--llm --verify`
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 506 тестами, включая 464 проверок
+зависимостей, с детерминированной сборкой, обязательным CI и 519 тестами, включая 474 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

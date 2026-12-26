@@ -474,7 +474,7 @@ fn dump_spec_is_complete_sorted_and_deterministic() {
     assert_eq!(first.stdout, second.stdout);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     let json = JsonParser::new(std::str::from_utf8(&first.stdout).unwrap().trim()).parse();
-    assert_eq!(json.get("spec_version").number(), 3);
+    assert_eq!(json.get("spec_version").number(), 4);
     assert_eq!(json.get("report_schema_version").number(), 3);
     assert_eq!(
         json.get("compiler_version").string(),
@@ -492,7 +492,7 @@ fn dump_spec_is_complete_sorted_and_deterministic() {
     assert_eq!(json.get("types").array().len(), 11);
 
     let operations = json.get("operations").array();
-    assert_eq!(operations.len(), 171);
+    assert_eq!(operations.len(), 176);
     for pair in operations.windows(2) {
         assert!(pair[0].get("name").string() < pair[1].get("name").string());
     }
