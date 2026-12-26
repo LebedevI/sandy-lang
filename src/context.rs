@@ -13,9 +13,9 @@ use std::path::Path;
 
 use crate::ast::{Expr, Program, Span, Stmt};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, escape_json, render_diagnostics};
-use crate::limits::read_source_limited;
+use crate::frontend;
 use crate::sema::{BUILTIN_OPS, check};
-use crate::{lexer, parser, spec};
+use crate::spec;
 
 /// Версия схемы ответов `--context` и `--dump-capabilities`.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -194,7 +194,7 @@ fn collect_stmts(
     }
 }
 
-fn collect_source(prog: &Program) -> SourceInfo {
+fn collect_source(prog: &Program, entry_only: bool) -> SourceInfo {
     let mut functions = Vec::new();
     let mut variables = Vec::new();
     let mut used = BTreeSet::new();
@@ -202,6 +202,9 @@ fn collect_source(prog: &Program) -> SourceInfo {
     let mut unknown = BTreeSet::new();
 
     for function in &prog.fns {
+        if entry_only && function.span.file_id != 0 {
+            continue;
+        }
         functions.push(FunctionInfo {
             name: function.name.clone(),
             inline: function.inline,
@@ -670,23 +673,25 @@ impl Builder<'_> {
     }
 }
 
-fn analyze(src: &str) -> (bool, Vec<Diagnostic>, Option<SourceInfo>) {
-    let tokens = match lexer::tokenize(src) {
-        Ok(tokens) => tokens,
-        Err(errors) => return (false, errors, None),
-    };
-    let mut program = match parser::parse(&tokens) {
-        Ok(program) => program,
-        Err(errors) => return (false, errors, None),
-    };
-    if let Err(errors) = crate::consts::resolve(&mut program) {
-        let info = collect_source(&program);
+/// Локальный анализ файла входа по загруженному модулю: импорты допускаются
+/// (sema видит общий модуль), но `source` описывает только объявления файла
+/// входа (`Span.file_id == 0`), без рекурсивного включения импортов.
+fn analyze_program(
+    mut program: Program,
+    files: &[frontend::SourceFile],
+) -> (bool, Vec<Diagnostic>, Option<SourceInfo>) {
+    if let Err(mut errors) = crate::consts::resolve(&mut program) {
+        frontend::annotate_origin(&mut errors, files);
+        let info = collect_source(&program, true);
         return (false, errors, Some(info));
     }
-    let info = collect_source(&program);
+    let info = collect_source(&program, true);
     match check(&program) {
         Ok(()) => (true, Vec::new(), Some(info)),
-        Err(errors) => (false, errors, Some(info)),
+        Err(mut errors) => {
+            frontend::annotate_origin(&mut errors, files);
+            (false, errors, Some(info))
+        }
     }
 }
 
@@ -702,13 +707,13 @@ pub fn build(input: Option<&Path>, token_budget: u64) -> ContextReport {
 
     if let Some(path) = input {
         file = Some(path.to_string_lossy().into_owned());
-        match read_source_limited(path) {
-            Err(diagnostic) => {
+        match frontend::load_module(path) {
+            Err(errors) => {
                 ok = false;
-                diagnostics.push(diagnostic);
+                diagnostics = errors;
             }
-            Ok(src) => {
-                let (source_ok, errors, source_info) = analyze(&src);
+            Ok((program, files)) => {
+                let (source_ok, errors, source_info) = analyze_program(program, &files);
                 ok = source_ok;
                 diagnostics = errors;
                 info = source_info;

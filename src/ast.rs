@@ -7,11 +7,25 @@ use std::fmt;
 pub struct Span {
     pub line: u32,
     pub col: u32,
+    /// Идентификатор файла в таблице `frontend::SourceFile` (E54-05):
+    /// 0 — файл входа, >0 — импортированный модуль. Позиция остаётся
+    /// строкой/колонкой этого файла; происхождение для диагностик —
+    /// `details.origin_file`.
+    pub file_id: u32,
 }
 
 impl Span {
     pub fn new(line: u32, col: u32) -> Self {
-        Span { line, col }
+        Span {
+            line,
+            col,
+            file_id: 0,
+        }
+    }
+
+    pub fn with_file_id(mut self, file_id: u32) -> Self {
+        self.file_id = file_id;
+        self
     }
 }
 
@@ -107,12 +121,21 @@ pub struct Program {
     /// Целочисленные константы верхнего уровня `(const <имя> <int-literal>)`
     /// (E54-04); подставляются в выражения до sema проходом `consts::resolve`.
     pub consts: Vec<ConstDef>,
+    /// Директивы верхнего уровня `(import "<относительный путь>")` (E54-05);
+    /// обрабатываются `frontend::load_module` (после сборки пуст).
+    pub imports: Vec<ImportDef>,
 }
 
 #[derive(Clone, Debug)]
 pub struct ConstDef {
     pub name: String,
     pub value: i64,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportDef {
+    pub path: String,
     pub span: Span,
 }
 

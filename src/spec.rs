@@ -99,6 +99,11 @@ const GRAMMAR_FORMS: &[(&str, &str, &str)] = &[
         "целочисленная константа верхнего уровня; подставляется в выражения до sema",
     ),
     (
+        "import",
+        "(import \"<относительный путь>\")",
+        "подключение файла верхнего уровня; путь относительно каталога файла, однократное включение",
+    ),
+    (
         "let",
         "(let (<имя> <тип>) <expr>)",
         "объявление локальной переменной; инициализатор обязателен",
@@ -135,7 +140,7 @@ const GRAMMAR_FORMS: &[(&str, &str, &str)] = &[
 const GRAMMAR_EXPRESSIONS: &[&str] = &["int", "float", "str", "ident", "call", "op_call"];
 
 const GRAMMAR_RESERVED: &[&str] = &[
-    "fn", "inline", "const", "let", "set", "ret", "if", "else", "while", "call",
+    "fn", "inline", "const", "import", "let", "set", "ret", "if", "else", "while", "call",
 ];
 
 const GRAMMAR_ESCAPES: &[&str] = &["\\n", "\\t", "\\r", "\\\\", "\\\""];
@@ -489,7 +494,9 @@ fn grammar_json() -> String {
     let _ = write!(
         out,
         "\"program\":{},\"entry_point\":{},\"reserved\":{},\"reserved_prefixes\":{},",
-        jstr("fn+ (тело программы — последовательность определений функций)"),
+        jstr(
+            "(fn | const | import)* (определения функций, целочисленные константы и директивы импорта)"
+        ),
         jstr("_start"),
         json_str_array(GRAMMAR_RESERVED),
         json_str_array(GRAMMAR_RESERVED_PREFIXES)

@@ -194,8 +194,8 @@ mod tests {
     fn note(status: OptimizationStatus, reason: OptimizationReason) -> OptimizationNote {
         OptimizationNote {
             function: "f".to_string(),
-            span: Span { line: 1, col: 1 },
-            loop_span: Span { line: 1, col: 1 },
+            span: Span::new(1, 1),
+            loop_span: Span::new(1, 1),
             pass: "vectorize",
             status,
             reason,

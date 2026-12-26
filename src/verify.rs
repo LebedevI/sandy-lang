@@ -21,7 +21,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -34,7 +34,7 @@ use crate::spec::{
     VERIFY_COMPILE_TIMEOUT_MS_DEFAULT, VERIFY_MAX_OUTPUT_BYTES_DEFAULT, VERIFY_MAX_STEPS_DEFAULT,
     VERIFY_MEMORY_BYTES_DEFAULT, VERIFY_TIMEOUT_MS_DEFAULT,
 };
-use crate::{lexer, memory, parser, sema};
+use crate::{frontend, memory, sema};
 
 /// Схема отчёта верификации (независима от схемы отчёта сборки 3).
 pub const VERIFY_SCHEMA_VERSION: u32 = 1;
@@ -1468,13 +1468,68 @@ fn compile_native(
 // Оркестрация `sandyc --llm --verify`
 // ===========================================================================
 
-fn front_end(src: &str) -> Result<Program, Vec<Diagnostic>> {
-    let tokens = lexer::tokenize(src)?;
-    let mut program = parser::parse(&tokens)?;
-    crate::consts::resolve(&mut program)?;
-    sema::check(&program)?;
+fn front_end(path: &Path) -> Result<(Program, Vec<frontend::SourceFile>), Vec<Diagnostic>> {
+    let (mut program, files) = frontend::load_module(path)?;
+    if let Err(mut errors) = crate::consts::resolve(&mut program) {
+        frontend::annotate_origin(&mut errors, &files);
+        return Err(errors);
+    }
+    if let Err(mut errors) = sema::check(&program) {
+        frontend::annotate_origin(&mut errors, &files);
+        return Err(errors);
+    }
     crate::scope::resolve(&mut program);
-    Ok(program)
+    Ok((program, files))
+}
+
+/// Скопировать файл входа и импортированные модули в приватный временный
+/// каталог, сохранив относительную структуру путей (чтобы `import` работал
+/// при нативной сборке). Для программы без импортов — прежний `program.sl`.
+fn stage_sources(
+    input: &Path,
+    src: &str,
+    files: &[frontend::SourceFile],
+    temp_root: &Path,
+) -> Result<PathBuf, String> {
+    let program_path = temp_root.join("program.sl");
+    if files.len() <= 1 {
+        fs::write(&program_path, src.as_bytes()).map_err(|e| e.to_string())?;
+        return Ok(program_path);
+    }
+    let mut canonical: Vec<PathBuf> = Vec::with_capacity(files.len());
+    for file in files {
+        let resolved = fs::canonicalize(&file.path).map_err(|e| e.to_string())?;
+        canonical.push(resolved);
+    }
+    let mut common = canonical
+        .first()
+        .and_then(|p| p.parent())
+        .unwrap_or_else(|| Path::new("/"))
+        .to_path_buf();
+    for path in &canonical {
+        let dir = path.parent().unwrap_or_else(|| Path::new("/"));
+        while !dir.starts_with(&common) {
+            if !common.pop() {
+                break;
+            }
+        }
+    }
+    let mirror = temp_root.join("mirror");
+    let mut entry_copy = program_path;
+    for (index, path) in canonical.iter().enumerate() {
+        let rel = path.strip_prefix(&common).unwrap_or(path);
+        let dest = mirror.join(rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        fs::write(&dest, bytes).map_err(|e| e.to_string())?;
+        if index == 0 {
+            entry_copy = dest;
+        }
+    }
+    let _ = input;
+    Ok(entry_copy)
 }
 
 /// Выполнить верификацию и вернуть `(json, код возврата)`.
@@ -1506,8 +1561,8 @@ pub fn run_verify(
     };
 
     // 2. Front-end в текущем процессе (артефакты не создаются).
-    let program = match front_end(&src) {
-        Ok(program) => program,
+    let (program, source_files) = match front_end(input) {
+        Ok(pair) => pair,
         Err(diagnostics) => {
             state.status = "error";
             state.reason = Some("compile_error");
@@ -1622,23 +1677,25 @@ pub fn run_verify(
             return state.finish(input, repro_dir);
         }
     };
-    let program_path = temp.path().join("program.sl");
-    if let Err(error) = fs::write(&program_path, src.as_bytes()) {
-        state.status = "error";
-        state.reason = Some("io_error");
-        state.comparison = Comparison::not_compared("io_error");
-        state.diagnostics = vec![
-            Diagnostic::new(
-                DiagnosticCode::Io,
-                Stage::Io,
-                None,
-                format!("не удалось записать исходник во временный каталог: {error}"),
-            )
-            .with_detail("operation", "write")
-            .with_detail("reason", "io_error"),
-        ];
-        return state.finish(input, repro_dir);
-    }
+    let program_path = match stage_sources(input, &src, &source_files, temp.path()) {
+        Ok(path) => path,
+        Err(error) => {
+            state.status = "error";
+            state.reason = Some("io_error");
+            state.comparison = Comparison::not_compared("io_error");
+            state.diagnostics = vec![
+                Diagnostic::new(
+                    DiagnosticCode::Io,
+                    Stage::Io,
+                    None,
+                    format!("не удалось записать исходник во временный каталог: {error}"),
+                )
+                .with_detail("operation", "write")
+                .with_detail("reason", "io_error"),
+            ];
+            return state.finish(input, repro_dir);
+        }
+    };
     let exe_path = temp.path().join("prog");
     state.native_participated = true;
     match compile_native(&program_path, &exe_path, temp.path(), limits) {

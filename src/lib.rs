@@ -18,6 +18,7 @@ pub mod consts;
 pub mod context;
 pub mod diagnostic;
 pub mod explain;
+pub mod frontend;
 pub mod interp;
 pub mod ir;
 pub mod lexer;

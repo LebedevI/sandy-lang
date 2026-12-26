@@ -18,7 +18,9 @@ use crate::diagnostic::{Diagnostic, DiagnosticCode, Stage};
 type ConstError = Diagnostic;
 
 fn span_lt(a: Span, b: Span) -> bool {
-    (a.line, a.col) < (b.line, b.col)
+    // Порядок объявлений в объединённом модуле (E54-05): файл входа (0),
+    // затем импорты в порядке загрузки; внутри файла — строка/колонка.
+    (a.file_id, a.line, a.col) < (b.file_id, b.line, b.col)
 }
 
 fn duplicate(span: Span, name: &str, namespace: &str, first: Span) -> ConstError {

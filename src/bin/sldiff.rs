@@ -23,11 +23,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use sandyc::diagnostic::{Diagnostic, Stage};
 use sandyc::slgen::{Options as GenOptions, generate};
 use sandyc::verify::{
     RunLimits, RunOutcome, compare_observables, outcome_to_run, run_elf_limited, run_model_limited,
 };
-use sandyc::{lexer, parser, sema};
+use sandyc::{frontend, sema};
 
 const USAGE: &str = "\
 sldiff — дифференциальный стенд SandyLang (этап 39, L1–L6): slgen → sandyc × варианты → ELF vs модель
@@ -275,42 +276,31 @@ fn preview(bytes: &[u8]) -> String {
 /// Запустить модель на исходнике; `Err` — программа не проходит front-end
 /// или исход модели вне эталонной модели (это ошибка генератора/стенда,
 /// не программы).
-fn run_model(src: &str, max_steps: u64) -> Result<RunOutcome, String> {
-    let tokens = lexer::tokenize(src).map_err(|errs| {
-        format!(
-            "лексер: {}",
-            errs.iter()
-                .map(|d| d.to_string())
-                .collect::<Vec<_>>()
-                .join("; ")
-        )
+fn join_diagnostics(errs: &[Diagnostic]) -> String {
+    errs.iter()
+        .map(|d| d.to_string())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn run_model(path: &Path, max_steps: u64) -> Result<RunOutcome, String> {
+    let (mut prog, files) = frontend::load_module(path).map_err(|errs| {
+        let prefix = match errs.first().map(|d| d.stage) {
+            Some(Stage::Lex) => "лексер",
+            Some(Stage::Parse) => "парсер",
+            Some(Stage::Io) => "io",
+            Some(Stage::Sema) => "sema",
+            _ => "ошибка",
+        };
+        format!("{prefix}: {}", join_diagnostics(&errs))
     })?;
-    let mut prog = parser::parse(&tokens).map_err(|errs| {
-        format!(
-            "парсер: {}",
-            errs.iter()
-                .map(|d| d.to_string())
-                .collect::<Vec<_>>()
-                .join("; ")
-        )
-    })?;
-    if let Err(errs) = sandyc::consts::resolve(&mut prog) {
-        return Err(format!(
-            "sema: {}",
-            errs.iter()
-                .map(|d| d.to_string())
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
+    if let Err(mut errs) = sandyc::consts::resolve(&mut prog) {
+        frontend::annotate_origin(&mut errs, &files);
+        return Err(format!("sema: {}", join_diagnostics(&errs)));
     }
-    if let Err(errs) = sema::check(&prog) {
-        return Err(format!(
-            "sema: {}",
-            errs.iter()
-                .map(|d| d.to_string())
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
+    if let Err(mut errs) = sema::check(&prog) {
+        frontend::annotate_origin(&mut errs, &files);
+        return Err(format!("sema: {}", join_diagnostics(&errs)));
     }
     sandyc::scope::resolve(&mut prog);
     let result = run_model_limited(&prog, max_steps, 0, &[]);
@@ -344,7 +334,7 @@ fn check_source(cfg: &Config, src: &str, workdir: &Path) -> Vec<String> {
         return problems;
     }
 
-    let model = match run_model(src, cfg.max_steps) {
+    let model = match run_model(&sl_path, cfg.max_steps) {
         Ok(m) => m,
         Err(msg) => {
             problems.push(format!("{msg}"));

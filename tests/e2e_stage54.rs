@@ -257,6 +257,18 @@ fn json_string_field(json: &str, key: &str) -> String {
     json[start..].split('"').next().unwrap_or("").to_string()
 }
 
+fn json_number_field(json: &str, key: &str) -> String {
+    let pat = format!("\"{key}\":");
+    let start = json
+        .find(&pat)
+        .unwrap_or_else(|| panic!("в JSON нет числового поля {key}: {json}"))
+        + pat.len();
+    json[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect()
+}
+
 /// 10 локальных переменных в функции (проба `pool.sl` из stage-54.md):
 /// раньше это была фатальная ошибка `scratch_exhausted`, теперь функция
 /// компилируется (часть переменных продвигается в регистры, остальные живут
@@ -993,4 +1005,315 @@ fn const_program_is_accepted_by_ai_frontends() {
         let json = String::from_utf8_lossy(&out.stdout);
         assert!(json.contains("\"status\":\"ok\""), "{args:?}: {json}");
     }
+}
+
+// ---------- E54-05: импорт файлов `import` ----------
+
+fn fixtures_import(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/import")
+        .join(name)
+}
+
+fn run_bin(args: &[&str]) -> (i32, String) {
+    let out = Command::new(BIN).args(args).output().expect("sandyc");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+    )
+}
+
+/// `main.sl` импортирует `lib.sl` (функция + const): натив == `slref` в
+/// default и `--bounds-check`, `--strip` и `--check` работают как обычно.
+#[test]
+fn import_main_program_compiles_and_matches_model() {
+    let file = fixtures_import("main.sl");
+    let dir = workdir("e54_05_main");
+    for (label, extra) in [
+        ("plain", Vec::<&str>::new()),
+        ("bc", vec!["--bounds-check"]),
+        ("strip", vec!["--strip"]),
+    ] {
+        let exe = dir.join(format!("main_{label}"));
+        let out = Command::new(BIN)
+            .arg(&file)
+            .args(&extra)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("компилятор");
+        assert!(
+            out.status.success(),
+            "{label}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let (code, stdout, stderr) = run(&exe, &[]);
+        assert_eq!(code, 0, "{label}: stderr={stderr:?}");
+        assert_eq!(stdout, "15\n", "{label}");
+        assert!(stderr.is_empty(), "{label}: {stderr:?}");
+        let (mcode, mout) = run_model(&file);
+        assert_eq!((mcode, mout.as_str()), (0, "15\n"), "{label}: slref");
+    }
+    let (code, json) = run_bin(&[file.to_str().unwrap(), "--llm", "--check"]);
+    assert_eq!(code, 0, "{json}");
+    assert!(json.contains("\"status\":\"ok\""), "{json}");
+    // --verify: модель и нативная сборка видят импортированный модуль.
+    let out = Command::new(BIN)
+        .arg(&file)
+        .args(["--llm", "--verify", "--allow-exec"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let verify_json = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        verify_json.contains("\"status\":\"verified\""),
+        "{verify_json}"
+    );
+}
+
+/// Транзитивный импорт (`sub/a.sl`, `sub/b.sl` → `../lib.sl`) и двойной
+/// импорт одного канонического пути: включение однократное, дубликатов нет.
+#[test]
+fn import_transitive_and_double_import_link_once() {
+    let file = fixtures_import("chain_main.sl");
+    let dir = workdir("e54_05_chain");
+    let exe = dir.join("chain");
+    let out = Command::new(BIN)
+        .arg(&file)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("компилятор");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let (code, stdout, stderr) = run(&exe, &[]);
+    assert_eq!(code, 0, "stderr={stderr:?}");
+    assert_eq!(stdout, "12\n14\n");
+    let (mcode, mout) = run_model(&file);
+    assert_eq!((mcode, mout.as_str()), (0, "12\n14\n"), "slref");
+    let (code_bc, out_bc, err_bc) = {
+        let exe_bc = dir.join("chain_bc");
+        let out = Command::new(BIN)
+            .arg(&file)
+            .arg("--bounds-check")
+            .arg("-o")
+            .arg(&exe_bc)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        run(&exe_bc, &[])
+    };
+    assert_eq!(code_bc, 0, "stderr={err_bc:?}");
+    assert_eq!(out_bc, "12\n14\n");
+}
+
+/// Ошибки импорта: цикл (`reason=cycle`, `path`, `chain`, `origin_file`),
+/// отсутствующий файл (`not_found`), абсолютный путь (`absolute_path`) и
+/// NUL в пути; все — `E_IO`, `stage: io`, `operation: import`, код 1.
+#[test]
+fn import_cycle_missing_absolute_and_nul_report_io_errors() {
+    let (code, json) = run_bin(&[
+        fixtures_import("cycle_a.sl").to_str().unwrap(),
+        "--llm",
+        "--check",
+    ]);
+    assert_eq!(code, 1, "{json}");
+    assert_eq!(json.matches("\"code\":").count(), 1, "{json}");
+    assert!(json.contains("\"code\":\"E_IO\""), "{json}");
+    assert!(json.contains("\"stage\":\"io\""), "{json}");
+    assert_eq!(json_string_field(&json, "operation"), "import");
+    assert_eq!(json_string_field(&json, "reason"), "cycle");
+    assert_eq!(json_string_field(&json, "path"), "cycle_a.sl");
+    assert_eq!(json_string_field(&json, "origin_file"), "cycle_b.sl");
+    let chain = json_string_field(&json, "chain");
+    assert!(
+        chain.contains("cycle_b.sl") && chain.contains("cycle_a.sl"),
+        "chain: {chain}"
+    );
+
+    let (code, json) = run_bin(&[
+        fixtures_import("missing.sl").to_str().unwrap(),
+        "--llm",
+        "--check",
+    ]);
+    assert_eq!(code, 1, "{json}");
+    assert!(json.contains("\"code\":\"E_IO\""), "{json}");
+    assert_eq!(json_string_field(&json, "operation"), "import");
+    assert_eq!(json_string_field(&json, "reason"), "not_found");
+    assert_eq!(json_string_field(&json, "path"), "no_such_file.sl");
+    assert!(!json.contains("origin_file"), "{json}");
+
+    let (code, json) = run_bin(&[
+        fixtures_import("absolute.sl").to_str().unwrap(),
+        "--llm",
+        "--check",
+    ]);
+    assert_eq!(code, 1, "{json}");
+    assert!(json.contains("\"code\":\"E_IO\""), "{json}");
+    assert_eq!(json_string_field(&json, "operation"), "import");
+    assert_eq!(json_string_field(&json, "reason"), "absolute_path");
+    assert_eq!(json_string_field(&json, "path"), "/etc/hosts");
+
+    let dir = workdir("e54_05_nul");
+    let file = dir.join("main.sl");
+    let mut bytes = b"(import \"a".to_vec();
+    bytes.push(0);
+    bytes.extend_from_slice(b"b.sl\")\n(fn _start () void (sys.exit 0))\n");
+    std::fs::write(&file, bytes).unwrap();
+    let (code, json) = run_bin(&[file.to_str().unwrap(), "--llm", "--check"]);
+    assert_eq!(code, 1, "{json}");
+    assert!(json.contains("\"code\":\"E_IO\""), "{json}");
+    assert_eq!(json_string_field(&json, "operation"), "import");
+    assert_eq!(json_string_field(&json, "reason"), "nul_in_path");
+}
+
+/// Ошибки в импортируемом файле: `span` — строка/колонка этого файла,
+/// `details.origin_file` — путь импорта как в директиве; `file` отчёта
+/// остаётся путём входа. Парс, тип, дубликат функции и дубликат константы.
+#[test]
+fn import_errors_keep_origin_file_and_position() {
+    let cases = [
+        (
+            "bad_parse.sl",
+            "E_PARSE_UNEXPECTED_TOKEN",
+            "bad_parse_lib.sl",
+            "3",
+            "1",
+        ),
+        (
+            "bad_type.sl",
+            "E_SEMA_TYPE_MISMATCH",
+            "bad_type_lib.sl",
+            "2",
+            "19",
+        ),
+        (
+            "dup_func.sl",
+            "E_SEMA_DUPLICATE_NAME",
+            "dup_func_lib.sl",
+            "1",
+            "1",
+        ),
+        (
+            "dup_const.sl",
+            "E_SEMA_DUPLICATE_NAME",
+            "dup_const_lib.sl",
+            "1",
+            "1",
+        ),
+    ];
+    for (fixture, expected_code, origin, line, col) in cases {
+        let file = fixtures_import(fixture);
+        let file_text = file.to_string_lossy().to_string();
+        let (code, json) = run_bin(&[&file_text, "--llm", "--check"]);
+        assert_eq!(code, 1, "{fixture}: {json}");
+        assert_eq!(json.matches("\"code\":").count(), 1, "{fixture}: {json}");
+        assert!(
+            json.contains(&format!("\"code\":\"{expected_code}\"")),
+            "{fixture}: {json}"
+        );
+        assert_eq!(
+            json_string_field(&json, "origin_file"),
+            origin,
+            "{fixture}: {json}"
+        );
+        assert_eq!(json_number_field(&json, "line"), line, "{fixture}: {json}");
+        assert_eq!(json_number_field(&json, "column"), col, "{fixture}: {json}");
+        assert!(
+            json.contains(&format!("\"file\":\"{file_text}\"")),
+            "{fixture}: поле file отчёта должно остаться путём входа: {json}"
+        );
+        if fixture.starts_with("dup_") {
+            assert_eq!(
+                json_string_field(&json, "first_line"),
+                "2",
+                "{fixture}: {json}"
+            );
+            assert_eq!(
+                json_string_field(&json, "first_column"),
+                "1",
+                "{fixture}: {json}"
+            );
+        }
+    }
+    // `import` в теле функции — синтаксическая ошибка верхнего уровня.
+    let dir = workdir("e54_05_nested");
+    let file = dir.join("nested.sl");
+    std::fs::write(
+        &file,
+        "(fn _start () void\n  (import \"lib.sl\")\n  (sys.exit 0))\n",
+    )
+    .unwrap();
+    let (code, json) = run_bin(&[file.to_str().unwrap(), "--llm", "--check"]);
+    assert_eq!(code, 1, "{json}");
+    assert!(
+        json.contains("\"code\":\"E_PARSE_UNEXPECTED_TOKEN\""),
+        "{json}"
+    );
+    assert!(json.contains("ожидалось определение `(fn ...)`"), "{json}");
+}
+
+/// Локальный `--context` на файле с импортом: импорты допускаются (sema
+/// видит общий модуль, `status: ok`), но `source` описывает только файл
+/// входа — без рекурсивного включения импортированных функций/переменных.
+#[test]
+fn import_context_analyzes_entry_only() {
+    let file = fixtures_import("main.sl");
+    let (code, json) = run_bin(&["--llm", "--context", file.to_str().unwrap()]);
+    assert_eq!(code, 0, "{json}");
+    assert!(json.contains("\"status\":\"ok\""), "{json}");
+    assert!(
+        json.contains("\"functions\":[{\"name\":\"_start\""),
+        "в source не должно быть функций импорта: {json}"
+    );
+    assert!(
+        !json.contains("addN\","),
+        "функция импорта попала в functions: {json}"
+    );
+    assert!(json.contains("\"called_functions\":[\"addN\"]"), "{json}");
+    assert!(
+        json.contains("\"used_operations\":[\"print.i64\",\"sys.exit\"]"),
+        "{json}"
+    );
+    // Ошибка в импорте в контексте: status error, origin_file на месте.
+    let bad = fixtures_import("bad_type.sl");
+    let (code, json) = run_bin(&["--llm", "--context", bad.to_str().unwrap()]);
+    assert_eq!(code, 1, "{json}");
+    assert!(json.contains("\"status\":\"error\""), "{json}");
+    assert!(json.contains("\"code\":\"E_SEMA_TYPE_MISMATCH\""), "{json}");
+    assert_eq!(json_string_field(&json, "origin_file"), "bad_type_lib.sl");
+}
+
+/// `--dump-spec` содержит форму `import` и `import` в зарезервированных
+/// словах; `program` упоминает директивы импорта.
+#[test]
+fn dump_spec_lists_import_form() {
+    let out = Command::new(BIN).arg("--dump-spec").output().unwrap();
+    assert!(out.status.success());
+    let json = String::from_utf8_lossy(&out.stdout);
+    assert!(json.contains("\"name\":\"import\""), "нет формы import");
+    assert!(
+        json.contains("(import \\\"<относительный путь>\\\")"),
+        "нет синтаксиса import"
+    );
+    assert!(
+        json.contains("\"reserved\":[\"fn\",\"inline\",\"const\",\"import\","),
+        "import отсутствует в reserved"
+    );
+    assert!(
+        json.contains("директивы импорта"),
+        "grammar.program не упоминает импорт"
+    );
 }

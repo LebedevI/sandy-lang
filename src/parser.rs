@@ -1,15 +1,16 @@
 //! Рекурсивный парсер S-выражений SandyLang -> AST.
 //!
 //! Грамматика верхнего уровня:
-//!   program := (fn | const)*
+//!   program := (fn | const | import)*
 //!   fn      := '(' 'inline'? 'fn' IDENT '(' param* ')' TYPE stmt* ')'
 //!   const   := '(' 'const' IDENT INT ')'
+//!   import  := '(' 'import' STRING ')'
 //!   param   := '(' IDENT TYPE ')'
 //!   stmt    := '(' 'let' '(' IDENT TYPE ')' expr ')'
 //!            | '(' 'ret' expr? ')'
 //!            | '(' IDENT expr* ')'
 
-use crate::ast::{ConstDef, Expr, FnDef, Param, Program, Span, Stmt, Ty};
+use crate::ast::{ConstDef, Expr, FnDef, ImportDef, Param, Program, Span, Stmt, Ty};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Stage};
 use crate::lexer::{Tok, Token};
 use crate::suggestions::{KNOWN_TYPES, nearest};
@@ -190,12 +191,15 @@ impl<'a> Parser<'a> {
     pub fn parse_program(&mut self) -> Result<Program, Vec<ParseError>> {
         let mut fns = Vec::new();
         let mut consts = Vec::new();
+        let mut imports = Vec::new();
         let mut errs = Vec::new();
 
         while !matches!(self.peek().kind, Tok::Eof) {
             let base = self.paren;
             let res = if self.at_const_form() {
                 self.parse_const().map(|c| consts.push(c))
+            } else if self.at_import_form() {
+                self.parse_import().map(|i| imports.push(i))
             } else {
                 self.parse_fn().map(|f| fns.push(f))
             };
@@ -209,7 +213,11 @@ impl<'a> Parser<'a> {
         }
 
         if errs.is_empty() {
-            Ok(Program { fns, consts })
+            Ok(Program {
+                fns,
+                consts,
+                imports,
+            })
         } else {
             Err(errs)
         }
@@ -220,6 +228,45 @@ impl<'a> Parser<'a> {
     fn at_const_form(&self) -> bool {
         matches!(self.peek().kind, Tok::LParen)
             && matches!(self.toks.get(self.pos + 1).map(|t| &t.kind), Some(Tok::Ident(s)) if s == "const")
+    }
+
+    fn at_import_form(&self) -> bool {
+        matches!(self.peek().kind, Tok::LParen)
+            && matches!(self.toks.get(self.pos + 1).map(|t| &t.kind), Some(Tok::Ident(s)) if s == "import")
+    }
+
+    /// `(` `import` STRING `)` — путь относительно каталога файла.
+    fn parse_import(&mut self) -> Result<ImportDef, ParseError> {
+        let span = self.expect_lparen("import_form", "директиве импорта")?;
+        let (head, hspan) = self.expect_ident("import_keyword", "`import`")?;
+        if head != "import" {
+            return self.err(
+                "import_keyword",
+                format!("ожидалось `import`, а встретилось `{head}`"),
+                &Tok::Ident(head.clone()),
+                hspan,
+            );
+        }
+        let t = self.peek().clone();
+        let path = match t.kind {
+            Tok::Str(value) => {
+                self.bump();
+                value
+            }
+            other => {
+                return self.err(
+                    "str_literal",
+                    format!(
+                        "путь импорта должен быть строковым литералом, а встретилось {}",
+                        other.describe()
+                    ),
+                    &other,
+                    t.span,
+                );
+            }
+        };
+        self.expect_rparen("rparen", "директиве импорта")?;
+        Ok(ImportDef { path, span })
     }
 
     /// `(` `const` IDENT INT `)` — значение только целочисленный литерал.
@@ -415,6 +462,12 @@ impl<'a> Parser<'a> {
             "const" => self.err(
                 "statement",
                 "`const` допустим только на верхнем уровне: ожидалось определение `(fn ...)`",
+                &Tok::Ident(head.clone()),
+                span,
+            ),
+            "import" => self.err(
+                "statement",
+                "`import` допустим только на верхнем уровне: ожидалось определение `(fn ...)`",
                 &Tok::Ident(head.clone()),
                 span,
             ),

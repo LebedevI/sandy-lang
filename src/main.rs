@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use sandyc::diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
 use sandyc::optnote::OptimizationNote;
 use sandyc::{
-    backend, consts, context, explain, ir, lexer, limits, optreport, parser, platform, scope, sema,
-    spec, target, verify,
+    backend, consts, context, explain, frontend, ir, optreport, platform, scope, sema, spec,
+    target, verify,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1093,37 +1093,25 @@ fn compile(opts: Options) -> CompileReport {
     let mut report = CompileReport::new(src_name.clone());
     let verbose = opts.verbose && opts.diagnostics == DiagnosticsMode::Text;
 
-    let src = match limits::read_source_limited(&input) {
-        Ok(src) => src,
-        Err(diagnostic) => {
-            let message = diagnostic.message.clone();
-            report.fail(diagnostic, message);
-            return report;
-        }
-    };
-
     if verbose {
-        println!("[1/7] лексический анализ: {}", src_name);
+        println!("[1/7] лексический анализ и разбор: {}", src_name);
     }
-    let tokens = match lexer::tokenize(&src) {
-        Ok(tokens) => tokens,
+    // E54-05: чтение входа, резолв импортов, лексер/парсер каждого файла.
+    let (mut prog, files) = match frontend::load_module(&input) {
+        Ok(pair) => pair,
         Err(errors) => {
             let count = errors.len();
+            let summary = if errors.iter().any(|d| d.stage == Stage::Lex) {
+                format!("{count} лексических ошибок(и)")
+            } else if errors.iter().any(|d| d.stage == Stage::Parse) {
+                format!("{count} синтаксических ошибок(и)")
+            } else if count == 1 && errors[0].stage == Stage::Io {
+                errors[0].message.clone()
+            } else {
+                format!("{count} ошибок(и) ввода-вывода")
+            };
             report.diagnostics = errors;
-            report.summary = Some(format!("{count} лексических ошибок(и)"));
-            return report;
-        }
-    };
-
-    if verbose {
-        println!("[2/7] разбор в AST ({} токенов)", tokens.len());
-    }
-    let mut prog = match parser::parse(&tokens) {
-        Ok(prog) => prog,
-        Err(errors) => {
-            let count = errors.len();
-            report.diagnostics = errors;
-            report.summary = Some(format!("{count} синтаксических ошибок(и)"));
+            report.summary = Some(summary);
             return report;
         }
     };
@@ -1135,13 +1123,15 @@ fn compile(opts: Options) -> CompileReport {
         );
     }
     // E54-04: проверка коллизий и подстановка `(const ...)` до sema.
-    if let Err(errors) = consts::resolve(&mut prog) {
+    if let Err(mut errors) = consts::resolve(&mut prog) {
+        frontend::annotate_origin(&mut errors, &files);
         let count = errors.len();
         report.diagnostics = errors;
         report.summary = Some(format!("{count} семантических ошибок(и)"));
         return report;
     }
-    if let Err(errors) = sema::check(&prog) {
+    if let Err(mut errors) = sema::check(&prog) {
+        frontend::annotate_origin(&mut errors, &files);
         let count = errors.len();
         report.diagnostics = errors;
         report.summary = Some(format!("{count} семантических ошибок(и)"));
@@ -1162,7 +1152,8 @@ fn compile(opts: Options) -> CompileReport {
     // AST-кодоген удалены; IR-верификатор обязателен на каждом шаге.
     let mut module = match check_ir(&prog) {
         Ok(module) => module,
-        Err(diagnostic) => {
+        Err(mut diagnostic) => {
+            frontend::annotate_diagnostic(&mut diagnostic, &files);
             let message = diagnostic.message.clone();
             report.fail(diagnostic, message);
             return report;
@@ -1174,7 +1165,8 @@ fn compile(opts: Options) -> CompileReport {
             auto_inline: !opts.no_inline,
         },
     );
-    if let Err(diagnostic) = verify_ir_checked(&module) {
+    if let Err(mut diagnostic) = verify_ir_checked(&module) {
+        frontend::annotate_diagnostic(&mut diagnostic, &files);
         let message = diagnostic.message.clone();
         report.fail(diagnostic, message);
         return report;
@@ -1201,7 +1193,8 @@ fn compile(opts: Options) -> CompileReport {
             },
         );
         report.optimizations = notes;
-        if let Err(diagnostic) = verify_ir_checked(&module) {
+        if let Err(mut diagnostic) = verify_ir_checked(&module) {
+            frontend::annotate_diagnostic(&mut diagnostic, &files);
             let message = diagnostic.message.clone();
             report.fail(diagnostic, message);
             return report;
@@ -1217,7 +1210,8 @@ fn compile(opts: Options) -> CompileReport {
     let emitted = backend::active().emit_ir(&module, &emit_options);
     let asm = match emitted {
         Ok(artifact) => artifact.asm,
-        Err(errors) => {
+        Err(mut errors) => {
+            frontend::annotate_origin(&mut errors, &files);
             report.diagnostics = errors;
             report.summary = Some("ошибка кодогенерации".into());
             return report;

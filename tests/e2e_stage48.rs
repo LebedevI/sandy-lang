@@ -432,7 +432,7 @@ fn context_global_schema_and_determinism() {
     );
     assert_eq!(context.get("rules").get("rules").array().len(), 19);
     let forms = context.get("grammar").get("forms").array();
-    assert_eq!(forms.len(), 11);
+    assert_eq!(forms.len(), 12);
     let manifest_forms = manifest.get("grammar").get("forms").array();
     for (form, manifest_form) in forms.iter().zip(manifest_forms.iter()) {
         assert_eq!(form.get("name"), manifest_form.get("name"));

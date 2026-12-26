@@ -105,9 +105,10 @@ ir::inline → ir::loops → ir::opt::optimize → lowering (src/backend/x86_64/
 ## 4. Грамматика
 
 ```ebnf
-program  := (fn | const)+
+program  := (fn | const | import)+
 fn       := '(' 'inline'? 'fn' IDENT '(' param* ')' TYPE stmt* ')'
 const    := '(' 'const' IDENT INT ')'
+import   := '(' 'import' STRING ')'
 param    := '(' IDENT TYPE ')'
 stmt     := let | set | ret | if | while | call-expr
 let      := '(' 'let' '(' IDENT TYPE ')' expr ')'
@@ -120,9 +121,9 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
 ```
 
 Тело функции — последовательность форм. Формы `let`, `set`, `ret`, `if`,
-`while`, `call` зарезервированы; ключевые слова `inline`, `const` допустимы
-только на верхнем уровне (`inline` — перед `fn`); всё остальное в позиции
-оператора — имя встроенной операции.
+`while`, `call` зарезервированы; ключевые слова `inline`, `const`, `import`
+допустимы только на верхнем уровне (`inline` — перед `fn`); всё остальное в
+позиции оператора — имя встроенной операции.
 
 ### 4.1. Обязательные требования к программе
 
@@ -164,6 +165,19 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
     `alloc_aligned`, смещения `load.*`/`store.*`, сдвиги и условия), но не в
     позициях `let`/`set`-цели, имени функции в `(call ...)`/`(thread.spawn ...)`
     и голове вызова; семантика идентична ручному литералу.
+11. **Импорт файлов:** top-level `(import "<относительный путь>")` подключает
+    другой файл в один общий модуль (функции `fn`/`inline fn` и `const`
+    доступны как свои, без пространств имён). Путь разрешается относительно
+    каталога файла с директивой; абсолютный путь и NUL запрещены, отсутствие
+    файла и цикл — `E_IO` (`stage: io`, `details.operation = "import"`,
+    `reason` ∈ `absolute_path`/`nul_in_path`/`not_found`/`cycle`/…; у цикла
+    `details.path` и `details.chain`). Повторный импорт того же канонического
+    пути игнорируется (однократное включение). Диагностика в импортированном
+    файле имеет `span` — строку/колонку этого файла и
+    `details.origin_file` — путь импорта как в директиве; поле верхнего
+    уровня `file` отчёта остаётся путём входа. Дубликат имени функции или
+    константы в общем модуле — `E_SEMA_DUPLICATE_NAME` с `first_line/
+    first_column/name` и `origin_file` (если дубликат в импорте).
 
 ---
 
@@ -176,6 +190,24 @@ expr     := INT | FLOAT | STR | IDENT | '(' OP expr* ')' | '(' 'call' IDENT expr
   (let (res vec8f) (avx.add_ps a b))
   (ret res))
 ```
+
+### `(import "путь")`
+
+```lisp
+; main.sl
+(import "lib.sl")
+
+(fn _start () void
+  (print.i64 (call addN 5))   ; addN и const N из lib.sl доступны как свои
+  (sys.exit 0))
+```
+
+Директива верхнего уровня. Путь — только относительный, разрешается от
+каталога файла с директивой; вложенные импорты поддерживаются, повторный
+импорт того же канонического пути включается один раз, цикл — ошибка
+`E_IO`. Импортированный файл — часть того же модуля: его `fn`/`inline fn`/
+`const` видны во всей программе; совпадение имён — `E_SEMA_DUPLICATE_NAME`.
+Диагностики из импортированного файла несут `details.origin_file`.
 
 ### `(const имя литерал)`
 
@@ -1531,7 +1563,7 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
    `description`), `expressions`, `escapes`, `comment`;
 4. `types` — как в `--dump-spec.types` (11);
 5. `rules` — `{"rules": ..., "type_rules": ..., "conversions": ...}` из
-   `--dump-spec.semantics` (18 правил);
+   `--dump-spec.semantics` (19 правил);
 6. `memory`, `vectorization`, `unsupported` — как в `--dump-spec`;
 7. `diagnostics_catalog` — 23 записи каталога диагностик;
 8. `operations` — операции из `--dump-spec.operations` (176, по имени);
@@ -1550,23 +1582,32 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
     имена операций, которых нет в `BUILTIN_OPS`; явно помечаются, не
     выдумываются).
 
-Локальный анализ: `lexer::tokenize` → `parser::parse` → `sema::check`.
-Лексическая/синтаксическая ошибка — `status: "error"`, `diagnostics` по схеме
-2, `source: null`, глобальная часть всё равно возвращается; sema-ошибка —
-`status: "error"`, `source` строится по AST; ошибка чтения файла — `E_IO`
+Локальный анализ (E54-05): `frontend::load_module` (импорты допускаются,
+sema видит общий модуль) → `consts::resolve` → `sema::check`. При этом
+`source` описывает только файл входа (`Span.file_id == 0`) — без
+рекурсивного включения объявлений импортированных файлов; диагностики из
+импортов несут `details.origin_file`. Лексическая/синтаксическая ошибка —
+`status: "error"`, `diagnostics` по схеме 2, `source: null`, глобальная часть
+всё равно возвращается; sema-ошибка — `status: "error"`, `source` строится по
+AST файла входа; ошибка чтения файла/импорта — `E_IO`
 (`details.reason`: `too_large`/`invalid_utf8`/`not_found`/`permission_denied`/
-`io_error`, лимит 2 МиБ), `source: null`. Коды возврата: 0 — `status: "ok"`,
-1 — `status: "error"`, 2 — ошибка CLI. stdout — один JSON-объект, stderr пуст.
+`io_error`; для импорта также `operation: "import"` и причины
+`absolute_path`/`cycle`/`nul_in_path`, лимит 2 МиБ), `source: null`. Коды
+возврата: 0 — `status: "ok"`, 1 — `status: "error"`, 2 — ошибка CLI. stdout —
+один JSON-объект, stderr пуст.
 
 Бюджет токенов: `--token-budget N` — целое `256..=200000` (по умолчанию
 4000); без `--context` или неверное значение — `E_CLI_USAGE` (код 2).
 `estimated_tokens = ceil(len_utf8(JSON) / 4)` считается по итоговому JSON.
 Усечение детерминированное, с фиксированным приоритетом сохранения (сверху
-вниз): 1) заголовок, 2) `target`, `limits`, 3) `source` (+ `diagnostics`),
-4) `grammar`, 5) `rules`/`type_rules`/`conversions`, 6) `types`,
-7) `relevant_operations`/`used_operations`, 8) `memory`, 9) `vectorization`,
-10) `unsupported`, 11) `operations` (префикс по имени), 12)
-`diagnostics_catalog` (префикс), 13) `examples` (с конца). Массивы усекаются
+вниз): 1) заголовок, 2) `source` (+ `diagnostics`), 3) `target`, 4) `limits`,
+5) `grammar`, 6) `rules`/`type_rules`/`conversions`, 7) `types`,
+8) `memory`, 9) `vectorization`, 10) `unsupported`, 11) `operations` (префикс
+по имени), 12) `diagnostics_catalog` (префикс), 13) `examples` (с конца);
+внутри `source` сначала усекаются `relevant_operations`/`used_operations`,
+затем переменные/вызовы/функции. Локальный анализ файла важнее справочных
+разделов: при нехватке бюджета сначала усекаются `types`/`rules`/`grammar`/
+`limits`/`target`, и только затем `source`. Массивы усекаются
 поэлементно с конца, затем раздел становится пустым (`{}`/`[]`/`null` для
 `source`); имена усечённых разделов попадают в `truncated_sections` в порядке
 полей `context` (`target`, `limits`, `grammar`, `types`, `rules`, `memory`,
@@ -2046,6 +2087,10 @@ false`, `status: "denied"`. MCP не меняет компилятор: `spec_ve
 25. Целочисленные константы — только `(const ИМЯ литерал)` на верхнем уровне
     (значение — литерал, не выражение); имя константы не может совпадать с
     функцией, другой константой, параметром или локальной переменной.
+26. Импорт — только `(import "относительный/путь.sl")` на верхнем уровне;
+    абсолютные пути и NUL запрещены, цикл и отсутствие файла — `E_IO`;
+    повторный импорт одного файла включается один раз; общий модуль без
+    пространств имён, дубликат имени — `E_SEMA_DUPLICATE_NAME`.
 
 ---
 

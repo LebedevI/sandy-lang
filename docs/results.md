@@ -2494,3 +2494,55 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   ручная проверка `--llm --verify --allow-exec` и `slref` на программе с
   `const` — `status: verified`, stdout/код совпали; GitHub Actions run
   51932109816 (`65588e2`) — success.
+
+## Этап 54, пункт E54-05 — импорт файлов `import` — 26.12.2026
+
+* **Что сделано**: top-level `(import "<относительный путь>")`
+  (`ast::ImportDef`, `Program.imports`, `parser::parse_import`); новый
+  `src/frontend.rs`: `load_module(entry: &Path) -> Result<(Program,
+  Vec<SourceFile>), Vec<Diagnostic>>` — резолв путей относительно каталога
+  файла, дедупликация по каноническому пути (однократное включение),
+  диагностика цикла (`E_IO`, `stage: io`, `details.operation = "import"`,
+  `reason = "cycle"`, `path`, `chain`), `not_found`, `absolute_path`,
+  `nul_in_path`, слияние AST в общий модуль (свои объявления раньше
+  импортированных, DFS). `Span` получил `file_id` (0 — вход, 1.. — импорты;
+  `Span::with_file_id`), `lexer::tokenize_file`; `annotate_origin`/
+  `annotate_diagnostic` добавляют `details.origin_file` (путь импорта как в
+  директиве) диагностикам импортированных файлов; `file` отчёта — путь
+  входа. `frontend::load_module` подключён в `sandyc::compile`, `slref`,
+  `sldiff::run_model` (модель по `prog.sl`), `context::build` (`source` —
+  только файл входа, `Span.file_id == 0`, без рекурсивного включения; sema
+  видит общий модуль) и `verify` (`front_end` + `stage_sources`: программа с
+  импортами копируется в приватный temp с сохранением относительной
+  структуры; для одиночного файла — прежний `program.sl`).
+  `consts::span_lt` учитывает `file_id`. `slgen` не менялся.
+* **Спецификация/документация**: `grammar.forms` — форма `import`, `import` в
+  `grammar.reserved`, `grammar.program`; `SPEC.md` (грамматика §4, §4.1 п.11,
+  §5 форма `(import ...)`, §10.2 локальный контекст и приоритет усечения,
+  §12 чек-лист), `AGENTS.md`, `docs/ai/{language-overview,generation-guide}.md`,
+  `docs/plans/{stage-54,ROADMAP-AI,README}.md`, `STATUS.md`.
+* **Тесты**: `tests/fixtures/import/` (17 фикстур) и +6 e2e в
+  `tests/e2e_stage54.rs` (всего 29): `main.sl` + `lib.sl` — натив ==
+  `slref` в default/`--bounds-check`/`--strip`, `--check` ok; `chain_main.sl`
+  с транзитивным и двойным импортом (`12\n14\n`, без дубликатов); цикл
+  (`reason=cycle`, `path=cycle_a.sl`, `chain`, `origin_file=cycle_b.sl`,
+  span 1:1), `not_found`, `absolute_path`, NUL (`nul_in_path`); ошибки парса/
+  типа/дубликатов функции и константы в импорте — `origin_file` + line/col
+  файла импорта, `file` отчёта — путь входа; `import` в теле функции —
+  `E_PARSE_UNEXPECTED_TOKEN`; `--context` на файле с импортом (`status: ok`,
+  `functions` только `_start`, `called_functions: ["addN"]`) и ошибка импорта
+  в контексте с `origin_file`; `--llm --verify --allow-exec` на `main.sl` —
+  `status: verified`; `--dump-spec` содержит форму/`reserved`/`program`.
+  Обновлены ожидания `e2e_stage48` (форм 12). Итого **585 тестов
+  (524 интеграционных + 61 unit), 73 suites, 67 тест-файлов**; `src` — 49
+  файлов, 32 525 строк.
+* **Инварианты**: baseline `.asm` 29/29 побайтово совпал со сборкой `HEAD
+  935d939` (сводный sha256
+  `d47f103b4ef038f580e4c2547c9845797e1de7479a53b139487bb5a1c4803e1f`);
+  `--dump-spec` — **38 939 Б**, sha256
+  `826b33898d16fed70f63e64d864a84ebdbf433343bbce2a385dff0cb98a2e431`
+  (было 38 630 Б `e37987f1…`; `spec_version` 4, схема отчёта 3, `operations`
+  176, `types` 11 не менялись); `docs/ai/language-spec.json` перегенерирован,
+  константы `e2e_stage55/58` обновлены; контекст на бюджете 4000 для
+  `projects/mlp_engine/mlp_engine.sl`: `source` цел (38/38 операций,
+  `estimated_tokens` 3932), усечены только метаразделы.

@@ -22,8 +22,7 @@ use std::process::exit;
 
 use sandyc::diagnostic::Diagnostic;
 use sandyc::interp::{Options, Outcome, Trap, run_program};
-use sandyc::limits::read_source_limited;
-use sandyc::{lexer, parser, sema};
+use sandyc::{frontend, sema};
 
 const USAGE: &str = "\
 slref — эталонный интерпретатор SandyLang (этап 39, уровни L1–L5)
@@ -95,32 +94,20 @@ fn main() {
         eprint!("{USAGE}");
         exit(2);
     };
-    let src = match read_source_limited(std::path::Path::new(&path)) {
-        Ok(src) => src,
-        Err(diagnostic) => {
-            eprintln!("slref: error: {}", diagnostic.message);
-            exit(2);
-        }
-    };
-    let tokens = match lexer::tokenize(&src) {
-        Ok(tokens) => tokens,
+    let (mut prog, files) = match frontend::load_module(std::path::Path::new(&path)) {
+        Ok(pair) => pair,
         Err(errors) => {
             report_compile_errors(&errors);
             exit(2);
         }
     };
-    let mut prog = match parser::parse(&tokens) {
-        Ok(prog) => prog,
-        Err(errors) => {
-            report_compile_errors(&errors);
-            exit(2);
-        }
-    };
-    if let Err(errors) = sandyc::consts::resolve(&mut prog) {
+    if let Err(mut errors) = sandyc::consts::resolve(&mut prog) {
+        frontend::annotate_origin(&mut errors, &files);
         report_compile_errors(&errors);
         exit(2);
     }
-    if let Err(errors) = sema::check(&prog) {
+    if let Err(mut errors) = sema::check(&prog) {
+        frontend::annotate_origin(&mut errors, &files);
         report_compile_errors(&errors);
         exit(2);
     }

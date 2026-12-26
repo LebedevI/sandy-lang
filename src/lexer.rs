@@ -55,6 +55,12 @@ fn is_ident_char(c: char) -> bool {
 }
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
+    tokenize_file(src, 0)
+}
+
+/// Лексический анализ файла с идентификатором `file_id` (E54-05): все
+/// позиции токенов и ошибок получают `Span.file_id`.
+pub fn tokenize_file(src: &str, file_id: u32) -> Result<Vec<Token>, Vec<LexError>> {
     let chars: Vec<char> = src.chars().collect();
     let mut out: Vec<Token> = Vec::new();
     let mut errs: Vec<LexError> = Vec::new();
@@ -65,7 +71,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
 
     while i < chars.len() {
         let c = chars[i];
-        let start = Span::new(line, col);
+        let start = Span::new(line, col).with_file_id(file_id);
 
         match c {
             '\n' => {
@@ -130,7 +136,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
                                     Diagnostic::source(
                                         DiagnosticCode::LexInvalidEscape,
                                         Stage::Lex,
-                                        Span::new(line, col),
+                                        Span::new(line, col).with_file_id(file_id),
                                         format!(
                                             "неизвестная escape-последовательность `\\{other}`; допустимы \\n \\t \\r \\\\ \\\""
                                         ),
@@ -239,7 +245,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, Vec<LexError>> {
 
     out.push(Token {
         kind: Tok::Eof,
-        span: Span::new(line, col),
+        span: Span::new(line, col).with_file_id(file_id),
     });
 
     if errs.is_empty() { Ok(out) } else { Err(errs) }

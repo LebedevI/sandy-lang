@@ -1,6 +1,6 @@
 # Этап 54. Эргономика разработки на SandyLang: диагностика границ, регистры, модули и стандартные средства
 
-Статус: **в работе (E54-01…E54-04 закрыты 23–26.12.2026; E54-05…E54-08 запланированы)**. Основание: практика реализации
+Статус: **в работе (E54-01…E54-05 закрыты 23–26.12.2026; E54-06…E54-08 запланированы)**. Основание: практика реализации
 `projects/snake_10x10_ai` (`snake10.sl` + `train_evo.sl`, коммит `455fdf9`,
 задача `GG.md`), `ROADMAP-AI.md` (этапы 46–53), `SPEC.md` (§4–§7, §9–§10),
 `AGENTS.md`. Этап вне очереди 46–53: он не меняет `Первый следующий этап: **50**`
@@ -325,39 +325,69 @@
   `docs/ai/language-spec.json` перегенерирован, константы
   `e2e_stage55/58` обновлены; `src` — 48 файлов, 32 151 строка.
 
-### 5. Импорт файлов `import` (E54-05)
+### 5. Импорт файлов `import` (E54-05) — [x] закрыт 26.12.2026
 
-* Синтаксис: top-level `(import "<относительный путь>")`; путь относительно
-  каталога файла с директивой; абсолютные пути запрещены
-  (`E_IO`, `details.operation="import"`, `reason="absolute_path"`), NUL
-  запрещён. Разрешены вложенные импорты; повторный импорт того же
-  канонического пути игнорируется (однократное включение); цикл —
-  `E_IO` (`stage: io`, `details: {operation: "import", reason: "cycle",
-  path, chain}`), код 1; отсутствующий файл — `E_IO` `reason="not_found"`.
-  Форма добавляется в `grammar.forms` (`name: "import"`).
-* Модель: один общий модуль (без пространств имён и видимости): top-level
-  `fn`/`inline fn`/`const` импортируемого файла доступны как свои; дубликат
-  имени функции/константы — `E_SEMA_DUPLICATE_NAME` с
-  `details.origin_file` и `first_line/first_column`. Диагностика внутри
-  импортируемого файла: `span` — строка/колонка этого файла,
-  `details.origin_file` — путь импорта (как в директиве); поле верхнего
-  уровня `file` отчёта остаётся путём входа. `--check`/`-S`/`-o`/`--llm`/
-  `--strip`/`--bounds-check` работают как обычно.
-* Реализация: новый `src/frontend.rs` — `load_module(entry: &Path) ->
-  Result<(Program, Vec<SourceFile>), Vec<Diagnostic>>` (резолв импортов,
-  лексер/парсер на файл, объединение AST с сохранением `origin_file` в
-  `Span`/таблице файлов; `Span` остаётся line/col, происхождение — в
-  `Span::{file_id}`/`details`). `src/main.rs::compile`, `src/context.rs`
-  (локальный контекст: импорты допускаются; анализ файла входа, без
-  рекурсивного включения — зафиксировать в SPEC §10.2),
-  `src/bin/slref.rs`, `src/bin/sldiff.rs` используют `frontend::load_module`
-  вместо прямого `lexer::tokenize`+`parser::parse`. `slgen` не меняется.
-* Тесты (`tests/fixtures/import/`): `main.sl` импортирует `lib.sl`
-  (функция + const), транзитивный импорт, двойной импорт (линковка без
-  дубликатов), `a.sl ↔ b.sl` (цикл), отсутствующий файл, абсолютный путь,
-  ошибка парса/типа в импортируемом файле (`origin_file` + line/col),
-  дубликат функции, `slref`/нативный запуск (код/вывод совпадают),
-  `--bounds-check` и `--strip`, `--context` на файле с импортом.
+* **Синтаксис/правила**: top-level `(import "<относительный путь>")`; путь
+  относительно каталога файла с директивой; абсолютные пути запрещены
+  (`E_IO`, `stage: io`, `details.operation = "import"`, `reason =
+  "absolute_path"`), NUL запрещён (`reason = "nul_in_path"`). Вложенные
+  импорты разрешены; повторный импорт того же канонического пути
+  игнорируется (однократное включение); цикл — `E_IO` (`reason = "cycle"`,
+  `path`, `chain`), отсутствующий файл — `reason = "not_found"`, код 1, `span`
+  указывает на директиву импорта. Форма `import` добавлена в
+  `grammar.forms`, `import` — в `grammar.reserved`; `import` внутри тела
+  функции — `E_PARSE_UNEXPECTED_TOKEN` («ожидалось определение `(fn ...)`»).
+* **Модель**: один общий модуль без пространств имён: top-level `fn`/
+  `inline fn`/`const` импортированного файла доступны как свои; свои
+  объявления файла идут раньше импортированных (порядок `file_id`: 0 — вход,
+  далее DFS). Дубликат имени функции/константы — `E_SEMA_DUPLICATE_NAME` с
+  `first_line/first_column/name` и `details.origin_file` (если дубликат в
+  импорте). Диагностика внутри импортированного файла: `span` — строка/
+  колонка этого файла, `details.origin_file` — путь импорта как в директиве;
+  поле верхнего уровня `file` отчёта остаётся путём входа.
+* **Реализация**: `Span.file_id` (0 — вход, 1.. — импорты; `Span::with_file_id`),
+  `lexer::tokenize_file`, `ast::{ImportDef, Program.imports}`,
+  `parser::{at_import_form, parse_import}`; новый `src/frontend.rs`:
+  `load_module(entry: &Path) -> Result<(Program, Vec<SourceFile>), Vec<Diagnostic>>`
+  (`SourceFile { id, path, origin }`, резолв/дедупликация/цикл, слияние AST),
+  `annotate_origin`/`annotate_diagnostic` добавляют `details.origin_file` по
+  `Span.file_id`. `frontend::load_module` подключён в `sandyc::compile`,
+  `slref`, `sldiff::run_model` (модель по пути `prog.sl`), `context::build`
+  (импорты допускаются для sema, но `source` — только файл входа,
+  `Span.file_id == 0`, без рекурсивного включения; зафиксировано в SPEC
+  §10.2) и `verify` (`front_end` + `stage_sources`: для программы с
+  импортами файл входа и импорты копируются в приватный temp с сохранением
+  относительной структуры, для одиночного файла — прежний `program.sl`).
+  `consts::span_lt` учитывает `file_id` при сравнении позиций деклараций из
+  разных файлов. `slgen` не менялся.
+* **Тесты**: `tests/fixtures/import/` (17 фикстур: `main.sl`+`lib.sl` с
+  функцией и `const`, `chain_main.sl`+`sub/a.sl`/`sub/b.sl` с транзитивным и
+  двойным импортом, `cycle_a.sl`↔`cycle_b.sl`, `missing.sl`, `absolute.sl`,
+  `bad_parse.sl`/`bad_parse_lib.sl`, `bad_type.sl`/`bad_type_lib.sl`,
+  `dup_func.sl`/`dup_func_lib.sl`, `dup_const.sl`/`dup_const_lib.sl`).
+  +6 e2e в `tests/e2e_stage54.rs` (всего 29): натив == `slref` для `main.sl`
+  в default/`--bounds-check`/`--strip`, `--check` ok; `chain_main.sl` даёт
+  `12\n14\n` и линкуется без дубликатов; цикл (`reason=cycle`, `path=cycle_a.sl`,
+  `chain`, `origin_file=cycle_b.sl`, span 1:1), отсутствие (`not_found`),
+  абсолютный путь (`absolute_path`), NUL (`nul_in_path`); парс/тип/дубликаты
+  функции и константы сохраняют `origin_file` и line/col импорта, `file` —
+  путь входа; `import` в теле — `E_PARSE_UNEXPECTED_TOKEN`; локальный
+  `--context` с импортом: `status: ok`, `functions` только `_start`,
+  `called_functions: ["addN"]`; ошибка импорта в контексте с `origin_file`;
+  `--llm --verify --allow-exec` на `main.sl` — `status: verified` (модель и
+  нативная сборка с импортом совпали); `--dump-spec` содержит форму/
+  `reserved`/`program` с импортом. Обновлены ожидания `e2e_stage48`
+  (форм 12).
+* **Инварианты**: baseline `.asm` 29/29 побайтово совпал со сборкой `HEAD
+  935d939` (сводный sha256 `d47f103b…`); `--dump-spec` — **38 939 Б**, sha256
+  `826b33898d16fed70f63e64d864a84ebdbf433343bbce2a385dff0cb98a2e431`
+  (добавлена форма `import`, `import` в `reserved`, обновлён
+  `grammar.program`; `spec_version` 4, схема отчёта 3, `operations` 176,
+  `types` 11 не менялись); `docs/ai/language-spec.json` перегенерирован,
+  константы `e2e_stage55/58` обновлены; контекст на бюджете 4000 для
+  `projects/mlp_engine/mlp_engine.sl`: `source` цел (38/38 операций,
+  `estimated_tokens` 3932), усечены только метаразделы; `src` — 49 файлов,
+  32 525 строк.
 
 ### 6. Стандартная библиотека `lib/std.sl` и константы syscall (E54-06)
 
@@ -505,18 +535,18 @@
 
 ## Результат этапа
 
-**Промежуточный итог (26.12.2026): E54-01…E54-04 закрыты** — E54-01 закрыт
+**Промежуточный итог (26.12.2026): E54-01…E54-05 закрыты** — E54-01 закрыт
 23.12.2026 (информативный PANIC границ, 9 тестов `e2e_stage54`), E54-02 закрыт
 26.12.2026 (спил/повторная эмиссия с меньшим продвижением слотов +
 `details.function`/`live` у `scratch_exhausted`, +5 тестов), E54-03 закрыт
 26.12.2026 (области видимости, `src/scope.rs`, +4 e2e +3 unit), E54-04 закрыт
-26.12.2026 (целочисленные `const`, `src/consts.rs`, +5 e2e +3 unit). История
-E54-01 (на 23.12.2026): 405 тестов, 63 suites, 57 файлов, `--dump-spec` 37 145 Б
-`f1a68f04…`. Сейчас: **579 тестов (518 интеграционных + 61 unit), 73 suites,
-67 тест-файлов**; `--dump-spec` 38 630 Б (sha `e37987f1…`, форма `const` и
-правило `const_literal_only`; `spec_version` 4 не менялся);
-baseline `.asm` 29/29 побайтово совпал с `HEAD 0d19738`. Очередь —
-E54-05…E54-08.
+26.12.2026 (целочисленные `const`, `src/consts.rs`, +5 e2e +3 unit), E54-05
+закрыт 26.12.2026 (`import`, `src/frontend.rs`, +6 e2e). История E54-01 (на
+23.12.2026): 405 тестов, 63 suites, 57 файлов, `--dump-spec` 37 145 Б
+`f1a68f04…`. Сейчас: **585 тестов (524 интеграционных + 61 unit), 73 suites,
+67 тест-файлов**; `--dump-spec` 38 939 Б (sha `826b3389…`, форма `import`,
+`reserved`, `grammar.program`; `spec_version` 4 не менялся); baseline `.asm`
+29/29 побайтово совпал с `HEAD 935d939`. Очередь — E54-06…E54-08.
 
 Заполняется по факту выполнения: список закрытых пунктов E54-01…E54-08,
 число тестов/suites, новые размер и sha `--dump-spec`, подтверждённый
