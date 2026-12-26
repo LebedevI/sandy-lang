@@ -386,8 +386,9 @@
 * **Релиз v3.1.0** (minor: аддитивные возможности, контракты совместимы):
   версия синхронно в `Cargo.toml`, `Cargo.lock`, `-h`, заголовке README,
   `mcp/sandy-mcp --version`, `--dump-spec.compiler_version`, документации
-  MCP; аннотированный тег `v3.1.0` на релизном коммите, `master` и тег
-  запушены; GitHub Actions — success на обоих (run-id — в `docs/results.md`).
+  MCP; аннотированный тег `v3.1.0` на релизном коммите `8cbd22f`, `master` и
+  тег запушены; GitHub Actions run 51922685458 (`master`) и run 51922688358
+  (тег `v3.1.0`) — success.
 * **Документация этапа**: `ROADMAP-AI.md` (все пункты этапа 53 `[x]`, карта
   46–53 выполнена, следующий — внеочередной этап 54), `docs/plans/README.md`,
   `docs/audit-stage-46.md` (журнал: `A46-08` закрыт в этапе 53,

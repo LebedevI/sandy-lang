@@ -2326,7 +2326,8 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   (`sandyc — компилятор SandyLang v3.1.0`), заголовке README, `mcp/sandy-mcp
   --version` (`sandy-mcp 3.1.0`), `--dump-spec.compiler_version`; в
   `tests/e2e_stage50.rs` захардкоженное `3.0.0` заменено на
-  `CARGO_PKG_VERSION`; аннотированный тег `v3.1.0`; GitHub Actions — см. ниже.
+  `CARGO_PKG_VERSION`; аннотированный тег `v3.1.0`; GitHub Actions run
+  51922685458 (`master`, `8cbd22f`) и run 51922688358 (тег `v3.1.0`) — success.
 * **Документация этапа**: SPEC §10/§10.1/§10.3/§10.7/§11.1, `AGENTS.md`
   (актуальная шапка, ссылки на `docs/ai/*`), README, STATUS, `docs/ci.md`,
   `docs/README.md`, `docs/plans/README.md`, `docs/plans/ROADMAP-AI.md`
