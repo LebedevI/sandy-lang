@@ -2487,3 +2487,10 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   `const_literal_only`, `const` в `reserved`; `spec_version` 4, схема отчёта
   3, `operations` 176, `types` 11 не менялись); `docs/ai/language-spec.json`
   перегенерирован, константы `e2e_stage55/58` обновлены.
+* **Проверки**: `cargo fmt --check`, `cargo build --release`, `env -u DISPLAY
+  cargo test` — 579 passed / 0 failed / 73 suites; `env -u DISPLAY
+  ./scripts/ci.sh` — `CI OK` (44/44 сборок, `check-elf` 44/0, детерминизм,
+  `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`, MCP, AI-документация);
+  ручная проверка `--llm --verify --allow-exec` и `slref` на программе с
+  `const` — `status: verified`, stdout/код совпали; GitHub Actions run
+  51932109816 (`65588e2`) — success.
