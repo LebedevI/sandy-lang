@@ -470,7 +470,7 @@ GitHub Actions run 51904307498 — success (`5f94f5d`).
 `cargo build --release`, `.asm` 29/29 и `--opt-report`/отчёт сборки схемы 3
 побайтово равны HEAD `d7ee9bf`, `cargo test` — **539 тестов, 71 suites**
 (484 интеграционных + 55 unit), `env -u DISPLAY ./scripts/ci.sh` — `CI OK`;
-GitHub Actions run дополняется после push.
+GitHub Actions run 51908821236 — success (`475c31a`).
 
 ## Границы этапа (сознательно не делаем)
 
@@ -580,4 +580,5 @@ GitHub Actions run дополняется после push.
   закрыт, `Первый следующий этап: **52**`).
 * **CI**: `cargo fmt --check`, `cargo build --release`, `cargo test` — 0
   failed; `env -u DISPLAY ./scripts/ci.sh` — `CI OK`; GitHub Actions run
-  дополняется после push (итог — в [`docs/results.md`](../results.md)).
+  51908821236 — success (`475c31a`); итог — в
+  [`docs/results.md`](../results.md).
