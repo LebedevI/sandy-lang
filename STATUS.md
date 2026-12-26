@@ -17,8 +17,8 @@
 - report_schema_version: 3
 - types: 11
 - operations: 176
-- diagnostic_codes: 23
-- diagnostic_catalog: 23
+- diagnostic_codes: 22
+- diagnostic_catalog: 22
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
@@ -27,8 +27,8 @@
 - examples: 6
 - projects: 16
 - benchmarks: 7
-- src_files: 51
-- src_loc: 37589
+- src_files: 52
+- src_loc: 41830
 <!-- status:facts:end -->
 
 ## Реализованные возможности

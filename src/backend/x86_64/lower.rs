@@ -33,6 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use super::emit_ra;
 use super::{Cls, Codegen, CodegenConfig, CodegenError, align_up, cls_of, codegen_error_reason};
 use crate::ast::{Expr, Span, Ty};
 use crate::backend::x86_64::abi::{ARG_REGS, XMM_REGS};
@@ -59,6 +60,7 @@ fn zero_key(ty: Ty) -> String {
 /// Пределы продвижения слотов в регистры: пул 9 GPR / 16 XMM-YMM, остальное
 /// остаётся скретч-регистрами для эмиссии выражений. Если функции не хватает
 /// скретч-регистров, `generate_ir` повторяет её с меньшими пределами.
+#[allow(dead_code)]
 const CAP_SCHEDULE: &[(usize, usize)] = &[
     (5, 10),
     (4, 9),
@@ -1128,7 +1130,7 @@ struct ParityPlan {
 /// Порядок эмиссии блоков: вход в цикл идёт через заголовок (однако тело
 /// размещается перед заголовком), поэтому горячее тело проваливается в
 /// условие без безусловного перехода — как во вращённом AST-цикле.
-fn compute_layout(f: &ir::Func) -> Vec<usize> {
+pub(crate) fn compute_layout(f: &ir::Func) -> Vec<usize> {
     use crate::ir::block::predecessors;
     let n = f.blocks.len();
     let index_of = |id: BlockId| -> Option<usize> { f.blocks.iter().position(|b| b.id == id) };
@@ -1320,24 +1322,11 @@ pub fn generate_ir(module: &ir::Module, cfg: CodegenConfig) -> Result<String, Ve
             error.span.unwrap_or_else(|| Span::new(1, 1)),
         )]);
     }
-    let mut last = Vec::new();
-    for &(int_cap, vec_cap) in CAP_SCHEDULE {
-        match emit_module_with_caps(&module, &cfg, int_cap, vec_cap) {
-            Ok(asm) => return Ok(asm),
-            Err(errors) => {
-                let exhausted = errors.iter().any(|e| {
-                    e.details.get("reason").map(String::as_str) == Some("scratch_exhausted")
-                });
-                last = errors;
-                if !exhausted {
-                    return Err(last);
-                }
-            }
-        }
-    }
-    Err(last)
+    emit_ra::emit_module_ra(&module, &cfg)
 }
 
+/// Прежний кодоген по расписанию продвижения (E61-04b удалит его).
+#[allow(dead_code)]
 fn emit_module_with_caps(
     module: &ir::Module,
     cfg: &CodegenConfig,
@@ -1394,12 +1383,7 @@ fn emit_module_with_caps(
 
     cg.emit_header_for(module.fns.iter().any(|f| f.name == "_start"));
     for (index, f) in module.fns.iter().enumerate() {
-        if let Err(mut e) = cg.gen_fn_ir(f, index, int_cap, vec_cap) {
-            if e.details.get("reason").map(String::as_str) == Some("scratch_exhausted") {
-                e = e
-                    .with_detail("function", f.name.clone())
-                    .with_detail("live", cg.exhausted_live.to_string());
-            }
+        if let Err(e) = cg.gen_fn_ir(f, index, int_cap, vec_cap) {
             errs.push(e);
         }
     }
@@ -1423,6 +1407,7 @@ impl Codegen {
             .ok_or_else(|| codegen_error_reason("bad_slot", format!("нет слота ${}", id.0), span))
     }
 
+    #[allow(dead_code)]
     fn gen_fn_ir(
         &mut self,
         f: &ir::Func,

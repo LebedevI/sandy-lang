@@ -65,7 +65,7 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
 
 Машинные источники истины (дешевле и надёжнее чтения прозы):
 - `./target/release/sandyc --dump-spec` — манифест схемы 3: версия, target и
-  запрещённые наборы инструкций, типы, 176 операций с категориями, 23 кода и
+  запрещённые наборы инструкций, типы, 176 операций с категориями, 22 кода и
   каталог диагностик (со `stages`), каталоги оптимизаций, `grammar`,
   `semantics`, `memory`, `limits`, `vectorization`, `unsupported`,
   `capabilities`;
@@ -316,23 +316,23 @@ cargo build --release
   Поля верхнего уровня в фиксированном порядке: `schema_version`, `status`
   (`ok`/`error`), `file`, `artifact` (путь к `.asm`/ELF или `null`),
   `diagnostics`, `optimizations`.
-- Каждая диагностика: `code` (стабильный `E_*`), `kind` (19 семантических
+- Каждая диагностика: `code` (стабильный `E_*`), `kind` (18 семантических
   типов), `severity` (`error`), `stage` (`cli`, `io`, `lex`, `parse`, `sema`,
   `codegen`, `assemble`, `link`), `message`, `span` (`{line, column}` 1-based
   или `null`), `details` (строковые значения, ключи отсортированы; в v3
-  непустые у всех 23 кодов), `recommendation` (детерминированная подсказка
+  непустые у всех 22 кодов), `recommendation` (детерминированная подсказка
   из `code`+`details`), `suggestions` (1–3 структурированных предложения:
   `kind`/`description`/`safe`/`certainty`/`example`, 21 вид, только
   рекомендательные — исходник не меняется, `--fix` нет).
   **Текст `message` не парсить** — используй `code`, `kind`, `details`,
   `recommendation`, `suggestions`; полный каталог кодов, `kind`, `details`,
   отображение `code → kind`/`suggestions` и все возможные стадии `stages` —
-  `SPEC.md` §9.1–§9.2 и `--dump-spec` → `diagnostic_catalog` (23 кода).
+  `SPEC.md` §9.1–§9.2 и `--dump-spec` → `diagnostic_catalog` (22 кода).
   Машинные правила языка/лимиты/память — разделы
   `grammar`/`semantics`/`memory`/`limits` манифеста схемы 3.
 - Полезные ключи `details`: `did_you_mean` (единственный ближайший кандидат
   по Левенштейну ≤ 2 — для неизвестных типов/имён/операций), `reason`
-  (причина в `E_SEMA_INVALID_INLINE`/`E_SEMA_INVALID_DECLARATION`/`E_CODEGEN`/
+  (причина в `E_SEMA_INVALID_INLINE`/`E_SEMA_INVALID_DECLARATION`/
   `E_TOOL_FAILED`), `after_line`/`after_column` (недостижимый код),
   `first_line`/`first_column` (дубликат имени), `expected`/`found_kind`/
   `found` (синтаксис), `flag`/`conflicts_with` (CLI-конфликт),
@@ -350,7 +350,7 @@ cargo build --release
   `arity_mismatch`; `unknown_operation` — сверь имя и сигнатуру с
   `--dump-spec`; `unsupported_instruction` — операция требует запрещённой для
   Sandy Bridge ISA, нужен другой алгоритм; `invalid_control_flow`,
-  `invalid_inline`, `invalid_declaration`, `invalid_argument`), `E_CODEGEN`,
+  `invalid_inline`, `invalid_declaration`, `invalid_argument`),
   `E_TOOL_NOT_FOUND`/`E_TOOL_FAILED` (проверь `nasm`/`ld` и их stderr в
   `message`; `stage` будет `assemble`/`link`).
 - `optimizations` — не ошибки, а объяснение судьбы автовекторизации цикла:

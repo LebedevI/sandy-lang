@@ -32,7 +32,7 @@ MCP-путь (JSON-RPC 2.0 stdio, те же JSON без изменений):
 | [`language-spec.json`](language-spec.json) | побайтовая копия `sandyc --dump-spec` (схема 5); генерируется `scripts/ai-docs.py --write` |
 | [`capabilities.json`](capabilities.json) | побайтовая копия `sandyc --dump-capabilities` (схема 1); генерируется `scripts/ai-docs.py --write` |
 | [`generation-guide.md`](generation-guide.md) | рецепты генерации: корректные и некорректные примеры, типовые ошибки, конверсии, память, SIMD, syscall'ы |
-| [`diagnostics.md`](diagnostics.md) | отчёт схемы 3, все 23 кода диагностик, `details`, `recommendation`, `suggestions` |
+| [`diagnostics.md`](diagnostics.md) | отчёт схемы 3, все 22 кода диагностик, `details`, `recommendation`, `suggestions` |
 | [`verification.md`](verification.md) | `--llm --verify`: контракт схемы 1, статусы, политика `--allow-exec`, лимиты, `slref`/`sldiff` |
 | [`optimization.md`](optimization.md) | `--llm --explain` и `--llm --opt-report`, 7 IR-проходов, причины автовекторизации, `scripts/opt-loop.sh` |
 | [`agent-integration.md`](agent-integration.md) | MCP-сервер `mcp/sandy-mcp`: запуск, `mcpServers`-конфигурация, инструменты, ошибки, лимиты |

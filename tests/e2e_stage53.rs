@@ -573,7 +573,7 @@ fn ai_docs_match_compiler() {
         .iter()
         .map(Json::string)
         .collect();
-    assert_eq!(codes.len(), 23);
+    assert_eq!(codes.len(), 22);
     let diagnostics = read("docs/ai/diagnostics.md");
     for code in &codes {
         assert!(

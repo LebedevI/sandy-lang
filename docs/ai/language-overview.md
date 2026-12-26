@@ -123,8 +123,8 @@
   не более 5 ошибок парсера за прогон; коды возврата компилятора: 0 успех
   (для `--verify` — только `verified`), 1 ошибка исходника/IO/кодогена/
   инструмента, 2 ошибка CLI; `-h`/`--help` — всегда stdout и код 0.
-* Ошибки: 23 кода (`E_CLI_*`, `E_IO`, `E_LEX_*`, `E_PARSE_*`, `E_SEMA_*`,
-  `E_CODEGEN`, `E_TOOL_*`), поля диагностики и `suggestions` —
+* Ошибки: 22 кода (`E_CLI_*`, `E_IO`, `E_LEX_*`, `E_PARSE_*`, `E_SEMA_*`,
+  `E_TOOL_*`), поля диагностики и `suggestions` —
   [`diagnostics.md`](diagnostics.md) и `--dump-spec.diagnostic_catalog`.
 * Эталонная модель семантики — L1–L5 (`slref`, `slgen` L1–L6, `sldiff`);
   см. [`verification.md`](verification.md) и `SPEC.md` §13.

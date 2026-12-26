@@ -484,8 +484,8 @@ fn dump_spec_is_complete_sorted_and_deterministic() {
         json.get("target").get("microarchitecture").string(),
         "sandybridge"
     );
-    assert_eq!(json.get("diagnostic_codes").array().len(), 23);
-    assert_eq!(json.get("diagnostic_catalog").array().len(), 23);
+    assert_eq!(json.get("diagnostic_codes").array().len(), 22);
+    assert_eq!(json.get("diagnostic_catalog").array().len(), 22);
     assert_eq!(json.get("optimization_categories").array().len(), 4);
     assert_eq!(json.get("optimization_reasons").array().len(), 12);
     assert_eq!(json.get("optimization_catalog").array().len(), 12);

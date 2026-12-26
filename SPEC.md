@@ -41,8 +41,9 @@ ir::inline → ir::loops → ir::opt::optimize → lowering (src/backend/x86_64/
 → NASM`. Типизированное промежуточное представление `src/ir/` (этап 58):
 явное присваивание без SSA, базовые блоки и CFG, верификация типов,
 определённости, достижимости, арности и запрещённых целью операций;
-нарушение инварианта IR даёт `E_CODEGEN` с `details.reason`
-(`ir_build_failed`/`ir_verify_failed`). В `src/ir/opt.rs` живут проходы
+нарушение инварианта IR даёт внутреннюю ошибку кодогенерации с
+`details.reason` (`ir_build_failed`/`ir_verify_failed`), не входящую в
+каталог кодов диагностик. В `src/ir/opt.rs` живут проходы
 `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms`
 (`Rvalue::Select`, `Rvalue::MulAddConst`, подъём инвариантов цикла); встраивание —
 `src/ir/inline.rs`; анализ циклов и выбор стратегии — `src/ir/loops.rs` +
@@ -1142,13 +1143,13 @@ XMM/YMM; callee-saved GPR сохраняет вызываемый (`__rt_*` в `
 * Диагностика v3 — поля в фиксированном порядке: `code`, `kind`, `severity`,
   `stage`, `message`, `span`, `details`, `recommendation`, `suggestions`.
   * `code` — стабильный код из §9.2; `kind` — семантический тип из закрытого
-    перечисления (19 значений, таблица ниже); `severity` — перечисление,
+    перечисления (18 значений, таблица ниже); `severity` — перечисление,
     пока единственное значение `error`; `stage` — `cli`, `io`, `lex`,
     `parse`, `sema`, `codegen`, `assemble` или `link` (`E_TOOL_*` в отчёте
     имеют стадию конкретного инструмента: `assemble` для `nasm`, `link` для
     `ld`; в каталоге `--dump-spec` у них указана `assemble`).
   * `details` — объект машинного контекста; ключи отсортированы (`BTreeMap`),
-    значения — строки; минимальный набор ключей — в §9.2 (в v3 у всех 23
+    значения — строки; минимальный набор ключей — в §9.2 (в v3 у всех 22
     кодов он непустой). Извлекать значения из `message` запрещено.
     `did_you_mean` (необязательный ключ у `E_PARSE_UNKNOWN_TYPE`,
     `E_SEMA_UNKNOWN_NAME`, `E_SEMA_UNKNOWN_OPERATION`) — единственный
@@ -1160,7 +1161,7 @@ XMM/YMM; callee-saved GPR сохраняет вызываемый (`__rt_*` в `
     `operation`/`function`, `argument`, `expected`, `actual`; для пустых
     `details` совпадает с `recommendation` записи `diagnostic_catalog` в
     `--dump-spec`.
-  * `suggestions` — непустой массив (1–3 элемента, в v3 — для всех 23 кодов)
+  * `suggestions` — непустой массив (1–3 элемента, в v3 — для всех 22 кодов)
     структурированных предложений исправления. Поля элемента и их порядок:
     `kind`, `description`, `safe`, `certainty`, `example`.
     - `kind` — стабильный идентификатор из закрытого перечня (21 значение):
@@ -1184,8 +1185,8 @@ XMM/YMM; callee-saved GPR сохраняет вызываемый (`__rt_*` в `
       `E_SEMA_INVALID_INLINE` → `fix_inline_function` (при
       `reason=reserved_function_name` → `rename_name`);
       `E_SEMA_INVALID_DECLARATION` → `fix_declaration`;
-      `E_SEMA_INVALID_ARGUMENT` → `fix_argument`; `E_CODEGEN` →
-      `inspect_internal_error`; `E_TOOL_*` → `check_toolchain`.
+      `E_SEMA_INVALID_ARGUMENT` → `fix_argument`; внутренняя ошибка
+      кодогенерации → `inspect_internal_error`; `E_TOOL_*` → `check_toolchain`.
     - `description` — непустая строка (≤ 300 байт), вычисляемая только из
       `code` и `details` (`suggestions_for`); `message` и `span` не читаются.
     - `safe` — `true` только для правки, не меняющей наблюдаемую семантику и
@@ -1258,19 +1259,16 @@ XMM/YMM; callee-saved GPR сохраняет вызываемый (`__rt_*` в `
 | `E_SEMA_INVALID_INLINE` | `invalid_inline` | нарушение правил `inline fn` | `function`, `reason` (`start_inline`/`reserved_function_name`/`worker_inline`/`while_condition`/`multiple_returns`/`uses_alloc_aligned`/`recursive`) |
 | `E_SEMA_INVALID_DECLARATION` | `invalid_declaration` | недопустимое объявление или ABI | `reason` (`start_params`/`void_variable`/`reserved_variable_name`/`param_void_type`/`too_many_params`/`empty_function_body`/`missing_return`/`empty_if`/`empty_while`/`call_without_name`/`spawn_without_name`/`spawn_bad_worker`), `function`/`name` (субъект), `expected`/`actual`/`limit` где применимо |
 | `E_SEMA_INVALID_ARGUMENT` | `invalid_argument` | недопустимая форма/константа аргумента | `operation`, `argument`, `expected`, при необходимости `value` |
-| `E_CODEGEN` | `codegen` | ошибка генерации ассемблера | `reason` (`scratch_exhausted`/`no_slot`/`string_literal_required`/`unsupported_operation`/`unknown_float_op`/`unknown_vector_op`/`unknown_aes_op`/`spawn_requires_function_name`/`alloc_requires_constants`/`alloc_invalid_constants`/`call_requires_function_name`/`function_not_found`/`too_many_int_args`/`too_many_vec_args`), `operation`/`name` при наличии; для `scratch_exhausted` — `function` (имя функции) и `live` (число одновременно занятых регистров пула, целых и векторных, в точке отказа, строкой) |
 | `E_TOOL_NOT_FOUND` | `tool_not_found` | не найден `nasm` или `ld` | `tool` (`nasm`/`ld`), `env` (`SANDY_NASM`/`SANDY_LD`) |
 | `E_TOOL_FAILED` | `tool_failed` | ошибка запуска или ненулевой код инструмента | `tool`, `env`, `reason` (`nonzero_exit`/`spawn_failed`), `exit_code` при ненулевом коде |
 
-`E_CODEGEN` с `reason=scratch_exhausted` — переполнение пула скретч-регистров
-одним выражением при нулевом продвижении слотов: при исчерпании пула
-lowering повторно эмитит функцию с меньшим расписанием продвижения (слоты
-спиливаются в кадр), поэтому ошибка остаётся только для слишком глубокого
-одиночного выражения; `details.function`/`details.live` называют функцию и
-число одновременно занятых регистров пула.
+Внутренняя ошибка кодогенерации (нарушение инварианта IR, неподдерживаемая
+форма операции и т. п.) не входит в каталог кодов диагностик; глобальный
+аллокатор регистров раскладывает выражение в отдельные инструкции, поэтому
+исчерпание скретч-пула одним выражением не возникает.
 
-Отображение `code → kind` зафиксировано: каждый из 23 кодов отображается ровно
-в один из 19 типов; категорий `applied`/`unsafe`/`unsupported`/
+Отображение `code → kind` зафиксировано: каждый из 22 кодов каталога
+отображается ровно в один из 18 типов; категорий `applied`/`unsafe`/`unsupported`/
 `not_implemented` это не касается (они относятся к оптимизациям, §9.3).
 
 Поле `stage` в `diagnostic_catalog` — статическая стадия кода; полный набор
@@ -1485,7 +1483,7 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 `type_parameter: "T"` и `type_arguments: ["vec4i","vec4f","vec8f","vec4d"]`;
 у остальных операций набор полей и значения прежние.
 
-`diagnostic_codes` (23) и `diagnostic_catalog` (23, порядок
+`diagnostic_codes` (22) и `diagnostic_catalog` (22, порядок
 `DiagnosticCode::ALL`) согласованы между собой и с перечислением компилятора;
 запись каталога — `code`, `kind`, `severity`, `stage`, `recommendation`
 (базовая рекомендация совпадает с `recommendation_for(code, {})`) и
@@ -1623,7 +1621,7 @@ sha256 `3bf6c45d…`.
 5. `rules` — `{"rules": ..., "type_rules": ..., "conversions": ...}` из
    `--dump-spec.semantics` (19 правил);
 6. `memory`, `vectorization`, `unsupported` — как в `--dump-spec`;
-7. `diagnostics_catalog` — 23 записи каталога диагностик;
+7. `diagnostics_catalog` — 22 записи каталога диагностик;
 8. `operations` — операции из `--dump-spec.operations` (176, по имени);
 9. `examples` — 5 встроенных проверяемых сниппетов (`name`, `description`,
    `source`, `expected_exit`): `exit_42`, `while_sum`, `function_call`,
@@ -1913,8 +1911,8 @@ vectorize. Код 0 при `status: "ok"`, 1 при ошибке исходни�
   * `diagnostics[]` — диагностики схемы 3 (пусто при `status: "ok"`).
 * Ошибки (отсутствующий файл, лексер, парсер, sema, IR): `status: "error"`,
   `candidates: []`, `passes: []`, `summary` из нулей, `diagnostics[]` схемы 3
-  (коды `E_IO`, `E_LEX_*`, `E_PARSE_*`, `E_SEMA_*`, `E_CODEGEN` с
-  `details.reason: "ir_build_failed"`/`"ir_verify_failed"`).
+  (коды `E_IO`, `E_LEX_*`, `E_PARSE_*`, `E_SEMA_*` и внутренняя ошибка
+  кодогенерации с `details.reason: "ir_build_failed"`/`"ir_verify_failed"`).
 * В JSON только имена функций исходника, `span`, имена операций языка,
   стабильные коды и числа — без имён слотов, регистров и меток IR.
 * Правила CLI: только JSON-режим (`--llm` или `--diagnostics=json`), иначе

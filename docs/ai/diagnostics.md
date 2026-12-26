@@ -17,13 +17,13 @@
 
 | Поле | Смысл |
 |---|---|
-| `code` | стабильный `E_*`, 23 кода (таблица ниже) |
-| `kind` | 19 семантических типов (см. колонку `kind`) |
+| `code` | стабильный `E_*`, 22 кода (таблица ниже) |
+| `kind` | 18 семантических типов (см. колонку `kind`) |
 | `severity` | всегда `error` (warnings нет) |
 | `stage` | `cli`, `io`, `lex`, `parse`, `sema`, `codegen`, `assemble`, `link` |
 | `message` | человекочитаемый текст — **не парсить** |
 | `span` | `{line, column}` 1-based или `null` |
-| `details` | строковые значения, ключи отсортированы; непустые у всех 23 кодов |
+| `details` | строковые значения, ключи отсортированы; непустые у всех 22 кодов |
 | `recommendation` | детерминированная подсказка из `code` + `details` |
 | `suggestions` | 0–3 структурированных предложения: `kind`, `description`, `safe`, `certainty`, `example` (21 вид) |
 
@@ -37,7 +37,7 @@
 Тексты `message` не являются контрактом: ориентируйтесь на `code`, `kind`,
 `stage`, `details`, `recommendation`, `suggestions`.
 
-## Все 23 кода (`--dump-spec.diagnostic_codes`)
+## Все 22 кода (`--dump-spec.diagnostic_codes`)
 
 | Код | `kind` | `stage` | Типовая рекомендация |
 |---|---|---|---|
@@ -61,7 +61,6 @@
 | `E_SEMA_INVALID_INLINE` | `invalid_inline` | `sema` | правила `inline fn`: один `ret` последним, без рекурсии/`alloc_aligned`, не `_start`, не условие `while` |
 | `E_SEMA_INVALID_DECLARATION` | `invalid_declaration` | `sema` | `_start () void` без параметров; не-void функция заканчивается `ret`; ≤ 6 целых / 8 векторных параметров |
 | `E_SEMA_INVALID_ARGUMENT` | `invalid_argument` | `sema` | `alloc_aligned` — целые константы > 0 (`size >= align`, align — степень двойки); `str.*`/`print.str` — только литерал |
-| `E_CODEGEN` | `codegen` | `codegen` | исчерпан пул скретч-регистров — упростите выражение или разбейте функцию |
 | `E_TOOL_NOT_FOUND` | `tool_not_found` | `assemble`/`link` | установите `nasm`/`ld` или задайте `SANDY_NASM`/`SANDY_LD` |
 | `E_TOOL_FAILED` | `tool_failed` | `assemble`/`link` | смотрите stderr инструмента в `message` и исправьте ошибку |
 

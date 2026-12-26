@@ -158,7 +158,8 @@ pub fn analyze(func: &Func, options: LivenessOptions) -> Liveness {
     }
 
     let (live_in, live_out) = dataflow(&order, &by_id, &uses_map, &defs_map);
-    let loop_depth = loop_depths(func);
+    let loops = natural_loops(func);
+    let loop_depth = loop_depths(&func.blocks, &loops);
 
     let mut call_points: BTreeSet<ProgramPoint> = BTreeSet::new();
     for id in &order {
@@ -242,6 +243,62 @@ pub fn analyze(func: &Func, options: LivenessOptions) -> Liveness {
             if depth > *d {
                 *d = depth;
             }
+        }
+    }
+
+    // Не-SSA: значения одного слота с разных путей сходятся в блоке-join
+    // (≥2 предшественника, у обоих слот живой на выходе). Старое и новое
+    // значение могут одновременно участвовать в слиянии (ромб if/else с
+    // переопределением в ветви, обратная дуга цикла), поэтому слоту нужна
+    // одна локация на всё объединённое множество сегментов; иначе линейные
+    // сегменты дают два юнита с разными регистрами, а чтение в join читает
+    // не тот. Заполняем промежуток от первого до последнего сегмента у
+    // таких слотов (у слотов без разрыва ничего не меняется).
+    let preds = predecessors(&func.blocks);
+    let mut merged_slots: BTreeSet<SlotId> = BTreeSet::new();
+    for block in &func.blocks {
+        let Some(in_set) = live_in.get(&block.id) else {
+            continue;
+        };
+        let pred_list: Vec<BlockId> = preds
+            .get(&block.id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|p| live_out.contains_key(p))
+            .collect();
+        if pred_list.len() < 2 {
+            continue;
+        }
+        for slot in in_set {
+            let incoming = pred_list
+                .iter()
+                .filter(|p| {
+                    live_out
+                        .get(p)
+                        .map(|out| out.contains(slot))
+                        .unwrap_or(false)
+                })
+                .count();
+            if incoming >= 2 {
+                merged_slots.insert(*slot);
+            }
+        }
+    }
+    for slot in merged_slots {
+        let Some(pts) = points.get(&slot) else {
+            continue;
+        };
+        let (Some(&first), Some(&last)) = (pts.first(), pts.last()) else {
+            continue;
+        };
+        if first == last {
+            continue;
+        }
+        let mut p = first.0;
+        while p <= last.0 {
+            points.entry(slot).or_default().insert(ProgramPoint(p));
+            p += 2;
         }
     }
 
@@ -484,9 +541,9 @@ fn dataflow(
     (live_in, live_out)
 }
 
-/// Глубина вложенности блоков в естественные циклы (по доминаторам и
-/// обратным дугам).
-fn loop_depths(func: &Func) -> BTreeMap<BlockId, u32> {
+/// Естественные циклы: заголовок → множество блоков тела (включая заголовок
+/// и замыкающие блоки), по доминаторам и обратным дугам.
+fn natural_loops(func: &Func) -> BTreeMap<BlockId, BTreeSet<BlockId>> {
     let n = func.blocks.len();
     let reach = reachable(&func.blocks, func.entry);
     let preds = predecessors(&func.blocks);
@@ -562,8 +619,16 @@ fn loop_depths(func: &Func) -> BTreeMap<BlockId, u32> {
             loops.entry(succ).or_default().extend(body);
         }
     }
+    loops
+}
 
-    let mut depth: BTreeMap<BlockId, u32> = func.blocks.iter().map(|block| (block.id, 0)).collect();
+/// Глубина вложенности блоков в естественные циклы (по доминаторам и
+/// обратным дугам).
+fn loop_depths(
+    blocks: &[Block],
+    loops: &BTreeMap<BlockId, BTreeSet<BlockId>>,
+) -> BTreeMap<BlockId, u32> {
+    let mut depth: BTreeMap<BlockId, u32> = blocks.iter().map(|block| (block.id, 0)).collect();
     for body in loops.values() {
         for id in body {
             if let Some(d) = depth.get_mut(id) {
@@ -644,6 +709,7 @@ fn is_clobber(value: &Rvalue, bounds_check: bool) -> bool {
                 || op.starts_with("print.")
                 || op.starts_with("atomic.")
                 || op == "thread.spawn"
+                || op == "time.now_ns"
                 || op.contains("futex")
                 || op.contains("mmap")
                 || op.contains("munmap")
@@ -653,8 +719,19 @@ fn is_clobber(value: &Rvalue, bounds_check: bool) -> bool {
             bounds_check
                 && (op.starts_with("load.")
                     || op.starts_with("store.")
-                    || op == "vec.load"
-                    || op == "vec.store")
+                    || matches!(
+                        op.as_str(),
+                        "vec.load"
+                            | "vec.store"
+                            | "avx.load_ps"
+                            | "avx.load_pd"
+                            | "avx.store_ps"
+                            | "avx.store_pd"
+                            | "sse.load_ps"
+                            | "sse.load_epi32"
+                            | "sse.store_ps"
+                            | "sse.store_epi32"
+                    ))
         }
         Rvalue::Const(_) | Rvalue::Copy(_) | Rvalue::Select { .. } | Rvalue::MulAddConst { .. } => {
             false

@@ -1,6 +1,6 @@
 //! Этап 49: расширенные диагностики и структурированные исправления (схема 3).
 //!
-//! Проверяет схему отчёта v3 (`suggestions` у всех 23 кодов, полные `details`),
+//! Проверяет схему отчёта v3 (`suggestions` у всех 22 кодов каталога, полные `details`),
 //! детерминизм и независимость от `message`, устранение каскадов без сокрытия
 //! реальных ошибок, обратную совместимость и закрытие этапа в документации.
 
@@ -423,7 +423,7 @@ fn canonical_details(code: DiagnosticCode) -> (BTreeMap<&'static str, String>, &
             "fix_argument"
         }
         DiagnosticCode::Codegen => {
-            d.insert("reason", "scratch_exhausted".into());
+            d.insert("reason", "unsupported_operation".into());
             "inspect_internal_error"
         }
         DiagnosticCode::ToolNotFound => {
@@ -563,8 +563,8 @@ fn report_schema_v3_shape_and_determinism() {
 }
 
 #[test]
-fn suggestions_schema_for_all_23_codes() {
-    assert_eq!(DiagnosticCode::ALL.len(), 23);
+fn suggestions_schema_for_all_22_codes() {
+    assert_eq!(DiagnosticCode::ALL.len(), 22);
     let mut seen_kinds = std::collections::BTreeSet::new();
     for code in DiagnosticCode::ALL {
         let (details, expected_kind) = canonical_details(*code);
@@ -655,6 +655,15 @@ fn suggestions_schema_for_all_23_codes() {
             suggestions.len()
         );
     }
+
+    // Внутренняя ошибка кодогенерации (вне каталога) сохраняет отдельный вид
+    // suggestions `inspect_internal_error`; проверяем его напрямую.
+    let (cg_details, cg_kind) = canonical_details(DiagnosticCode::Codegen);
+    let cg_suggestions = suggestions_for(DiagnosticCode::Codegen, &cg_details);
+    assert_eq!(cg_suggestions.len(), 1);
+    assert_eq!(cg_suggestions[0].kind.as_str(), cg_kind);
+    assert!(!cg_suggestions[0].description.is_empty());
+    seen_kinds.insert("inspect_internal_error");
 
     // declare_name (отсутствует _start) — 21-й вид перечня; пример компилируется.
     let mut details = BTreeMap::new();
@@ -1239,8 +1248,8 @@ fn schema_v3_backward_compat_and_registry() {
     );
     assert_eq!(json.get("spec_version").number(), u64::from(SPEC_VERSION));
     assert_eq!(json.get("operations").array().len(), 176);
-    assert_eq!(json.get("diagnostic_codes").array().len(), 23);
-    assert_eq!(json.get("diagnostic_catalog").array().len(), 23);
+    assert_eq!(json.get("diagnostic_codes").array().len(), 22);
+    assert_eq!(json.get("diagnostic_catalog").array().len(), 22);
     assert_eq!(
         json.get("capabilities")
             .get("report_schema_version")

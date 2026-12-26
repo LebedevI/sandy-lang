@@ -270,7 +270,7 @@ fn json_number_field(json: &str, key: &str) -> String {
 }
 
 /// 10 локальных переменных в функции (проба `pool.sl` из stage-54.md):
-/// раньше это была фатальная ошибка `scratch_exhausted`, теперь функция
+/// раньше это была фатальная ошибка исчерпания скретч-пула, теперь функция
 /// компилируется (часть переменных продвигается в регистры, остальные живут
 /// в слотах кадра; перебор по расписанию — спил продвинутых слотов назад в
 /// слоты).
@@ -322,7 +322,7 @@ fn register_pool_locals_spill_and_sum_matches_model() {
 /// Горячие локальные переменные (продвигаются в регистры) плюс глубокое
 /// выражение, которому нужно больше скретч-регистров, чем осталось: сборка
 /// обязана откатиться на меньшее продвижение (спил локальных в слоты), а не
-/// упасть с `E_CODEGEN`.
+/// упасть с внутренней ошибкой кодогенерации.
 const PROMOTED_PLUS_DEEP: &str = r#"
 (fn f ((p ptr)) i64
   (let (v0 i64) (load.i64 p 0))
@@ -452,89 +452,45 @@ fn snake_projects_compile_and_self_test_in_both_modes() {
 }
 
 #[test]
-fn too_deep_single_expression_reports_function_and_live() {
+fn deep_single_expression_compiles_and_matches_model() {
+    // Много вложенных одноразовых временных: глобальный аллокатор раскладывает
+    // выражение в отдельные инструкции, поэтому исчерпание скретч-пула
+    // невозможно — глубокая программа обязана собираться и совпадать с
+    // эталонной моделью (бывшая ошибка исчерпания скретч-пула).
     let mut deep = String::from("1");
     for _ in 0..16 {
         deep = format!("(i64.shl 1 {deep})");
     }
     let src = format!(
-        "(fn heavy () i64\n  (let (x i64) {deep})\n  (ret x))\n(fn _start () void\n  (sys.exit (call heavy)))\n"
+        "(fn heavy () i64\n  (let (x i64) {deep})\n  (ret (i64.rem x 255)))\n(fn _start () void\n  (sys.exit (call heavy)))\n"
     );
-    let dir = workdir("too_deep");
+    let dir = workdir("deep_expr");
     let file = dir.join("prog.sl");
     std::fs::write(&file, &src).unwrap();
-    // --check кодоген не запускает — ошибка только на генерации.
-    let check = Command::new(BIN)
-        .arg(&file)
-        .arg("--llm")
-        .arg("--check")
-        .output()
-        .unwrap();
-    assert!(
-        check.status.success(),
-        "{}",
-        String::from_utf8_lossy(&check.stdout)
-    );
-    // Без `--no-inline` маленькая `heavy` встраивается в `_start` — тогда
-    // `details.function` честно называет `_start`; с `--no-inline` — `heavy`.
-    let inlined = Command::new(BIN)
-        .arg(&file)
-        .arg("--llm")
-        .arg("-S")
-        .output()
-        .unwrap();
-    assert_eq!(
-        inlined.status.code(),
-        Some(1),
-        "{}",
-        String::from_utf8_lossy(&inlined.stdout)
-    );
-    let inlined_json = String::from_utf8_lossy(&inlined.stdout).to_string();
-    assert_eq!(
-        json_string_field(&inlined_json, "function"),
-        "_start",
-        "{inlined_json}"
-    );
-    let out = Command::new(BIN)
-        .arg(&file)
-        .arg("--llm")
-        .arg("--no-inline")
-        .arg("-S")
-        .output()
-        .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let json = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(json.contains("\"code\":\"E_CODEGEN\""), "{json}");
-    assert!(json.contains("\"reason\":\"scratch_exhausted\""), "{json}");
-    assert_eq!(json_string_field(&json, "function"), "heavy", "{json}");
-    let live: usize = json_string_field(&json, "live")
-        .parse()
-        .expect("live не число");
-    assert_eq!(live, 9, "заняты все 9 целых регистров: {json}");
-    assert!(
-        json.contains("\"kind\":\"inspect_internal_error\""),
-        "{json}"
-    );
-    let rec = json_string_field(&json, "recommendation");
-    assert!(rec.contains("спилинга"), "{rec}");
-    assert!(rec.contains("уменьшите глубину одного выражения"), "{rec}");
-    // Та же функция с умеренной глубиной (8) собирается и исполняется:
-    // ошибка не «залипает» на модуле.
-    let mut ok_expr = String::from("1");
-    for _ in 0..8 {
-        ok_expr = format!("(i64.shl 1 {ok_expr})");
+    // --check (только фронтенд) и --llm -S (кодоген без ELF) успешны.
+    for extra in [&["--llm", "--check"][..], &["--llm", "-S"][..]] {
+        let out = Command::new(BIN).arg(&file).args(extra).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{extra:?}: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
-    let ok_src = format!(
-        "(fn heavy () i64\n  (let (x i64) {ok_expr})\n  (ret x))\n(fn _start () void\n  (sys.exit (call heavy)))\n"
-    );
-    let (ok_dir, _) = compile("too_deep_ok", &ok_src, &[]);
-    let (code, _, stderr) = run(&ok_dir.join("prog"), &[]);
-    assert_eq!(code, 16, "stderr: {stderr:?}");
+    for extra in [&[][..], &["--no-inline"][..], &["--bounds-check"][..]] {
+        let (d, f) = compile(
+            &format!("deep_{}", extra.join("_").replace('-', "")),
+            &src,
+            extra,
+        );
+        let (code, stdout, stderr) = run(&d.join("prog"), &[]);
+        assert!(stdout.is_empty(), "stdout: {stdout:?}");
+        assert!(stderr.is_empty(), "stderr: {stderr:?}");
+        let (mcode, mout) = run_model(&f);
+        assert_eq!(mcode, code, "{extra:?}: slref");
+        assert_eq!(mout, stdout, "{extra:?}: slref stdout");
+        assert_eq!(code, 2, "{extra:?}: вложенный shl даёт 2");
+    }
 }
 
 // ---------- E54-03: области видимости и дубликаты имён ----------

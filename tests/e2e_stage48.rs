@@ -444,7 +444,7 @@ fn context_global_schema_and_determinism() {
     }
     assert!(context.get("examples").array().len() <= 5);
 
-    // Полный context при большом бюджете: 176 операций, 23 каталога, без усечения.
+    // Полный context при большом бюджете: 176 операций, 22 каталога, без усечения.
     let (full, full_text) = parse_ok(&dir, &["--llm", "--context", "--token-budget", "200000"]);
     assert!(full.get("estimated_tokens").number() <= 200_000);
     assert_eq!(full.get("truncated").bool(), false);
@@ -464,7 +464,7 @@ fn context_global_schema_and_determinism() {
         full_context.get("diagnostics_catalog"),
         manifest.get("diagnostic_catalog")
     );
-    assert_eq!(full_context.get("diagnostics_catalog").array().len(), 23);
+    assert_eq!(full_context.get("diagnostics_catalog").array().len(), 22);
     assert!(full_text.contains("\"truncated\":false"));
     // При превышении бюджета разделы усечены и отмечены в фиксированном порядке.
     assert_eq!(json.get("truncated").bool(), true);

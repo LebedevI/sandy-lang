@@ -74,11 +74,11 @@ fn dump_spec_baseline_is_schema_3_and_complete() {
     // Инвариантные счётчики baseline (детали схемы 3 — в e2e_stage47).
     assert_eq!(count(&spec, "\"size\":"), 11, "types");
     assert_eq!(count(&spec, "\"params\":["), 176, "operations");
-    assert_eq!(count(&spec, "\"kind\":\""), 23, "diagnostic_catalog");
-    assert_eq!(count(&spec, "\"code\":\""), 23, "diagnostic_catalog");
+    assert_eq!(count(&spec, "\"kind\":\""), 22, "diagnostic_catalog");
+    assert_eq!(count(&spec, "\"code\":\""), 22, "diagnostic_catalog");
     assert_eq!(
         count(&spec, "\"recommendation\":\""),
-        23,
+        22,
         "diagnostic_catalog"
     );
 

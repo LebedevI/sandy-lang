@@ -140,7 +140,7 @@ pub struct Codegen {
     promoted: BTreeMap<String, (usize, Ty)>,
     /// Число одновременно занятых регистров пула (продвинутые слоты +
     /// временные) в точке последнего отказа `alloc_or` по исчерпанию пула.
-    /// Попадает в `details.live` диагностики `scratch_exhausted`.
+    /// Сохраняется для совместимости старого пути.
     exhausted_live: usize,
 }
 
@@ -568,8 +568,8 @@ impl Codegen {
             None => {
                 self.exhausted_live = self.int_next + self.vec_next;
                 Err(codegen_error_reason(
-                    "scratch_exhausted",
-                    "выражение слишком сложное: исчерпан пул скретч-регистров",
+                    "unsupported_operation",
+                    "выражение слишком сложное: исчерпан пул регистров",
                     span,
                 ))
             }
@@ -3580,3 +3580,6 @@ impl Codegen {
 
 #[path = "lower.rs"]
 pub mod lower;
+
+#[path = "emit_ra.rs"]
+pub mod emit_ra;

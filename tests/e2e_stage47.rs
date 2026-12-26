@@ -446,7 +446,7 @@ fn dump_spec_v3_schema_and_determinism() {
             .collect::<Vec<_>>()
     );
     let catalog = json.get("diagnostic_catalog").array();
-    assert_eq!(catalog.len(), 23);
+    assert_eq!(catalog.len(), 22);
     let mut kinds = BTreeSet::new();
     for (entry, code) in catalog.iter().zip(DiagnosticCode::ALL.iter()) {
         assert_eq!(entry.get("code").string(), code.as_str());
@@ -466,7 +466,7 @@ fn dump_spec_v3_schema_and_determinism() {
             assert_eq!(stages.len(), 1, "{}", code.as_str());
         }
     }
-    assert_eq!(kinds.len(), 19);
+    assert_eq!(kinds.len(), 18);
     for kind in DiagnosticKind::ALL {
         assert!(kinds.contains(kind.as_str()));
     }

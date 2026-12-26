@@ -944,7 +944,7 @@ fn dump_spec_v2_catalog() {
         .iter()
         .map(Json::string)
         .collect();
-    assert_eq!(codes.len(), 23);
+    assert_eq!(codes.len(), 22);
     assert_eq!(
         codes,
         DiagnosticCode::ALL
@@ -953,7 +953,7 @@ fn dump_spec_v2_catalog() {
             .collect::<Vec<_>>()
     );
     let catalog = json.get("diagnostic_catalog").array();
-    assert_eq!(catalog.len(), 23);
+    assert_eq!(catalog.len(), 22);
     assert!(
         text.contains(
             "\"diagnostic_catalog\":[{\"code\":\"E_CLI_USAGE\",\"kind\":\"cli_usage\",\"severity\":\"error\",\"stage\":\"cli\",\"recommendation\":\""
@@ -974,7 +974,7 @@ fn dump_spec_v2_catalog() {
             kinds.push(entry.get("kind").string());
         }
     }
-    assert_eq!(kinds.len(), 19);
+    assert_eq!(kinds.len(), 18);
     for kind in DiagnosticKind::ALL {
         assert!(kinds.contains(&kind.as_str()), "нет kind {}", kind.as_str());
     }

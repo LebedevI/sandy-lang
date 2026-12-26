@@ -91,7 +91,6 @@ impl DiagnosticKind {
         DiagnosticKind::InvalidInline,
         DiagnosticKind::InvalidDeclaration,
         DiagnosticKind::InvalidArgument,
-        DiagnosticKind::Codegen,
         DiagnosticKind::ToolNotFound,
         DiagnosticKind::ToolFailed,
     ];
@@ -170,7 +169,6 @@ impl DiagnosticCode {
         DiagnosticCode::SemaInvalidInline,
         DiagnosticCode::SemaInvalidDeclaration,
         DiagnosticCode::SemaInvalidArgument,
-        DiagnosticCode::Codegen,
         DiagnosticCode::ToolNotFound,
         DiagnosticCode::ToolFailed,
     ];
@@ -460,7 +458,7 @@ pub fn recommendation_for(
             None => "Проверьте аргументы операции: `alloc_aligned` принимает только целые константы > 0 (размер >= выравнивания, выравнивание — степень двойки), `str.*` и `print.str` — только строковый литерал.".into(),
         },
         DiagnosticCode::Codegen => {
-            "Упростите выражение или разбейте функцию на несколько: исчерпан пул скретч-регистров (одновременно живых переменных и временных слишком много); режим спилинга включён — уменьшите глубину одного выражения.".into()
+            "Ошибка генерации ассемблера (внутренняя ошибка компилятора): проверьте исходник и details.reason в диагностике.".into()
         }
         DiagnosticCode::ToolNotFound => match detail(details, "tool") {
             Some(tool) => {
@@ -686,8 +684,8 @@ mod tests {
 
     #[test]
     fn every_code_has_kind_severity_and_recommendation() {
-        assert_eq!(DiagnosticCode::ALL.len(), 23);
-        assert_eq!(DiagnosticKind::ALL.len(), 19);
+        assert_eq!(DiagnosticCode::ALL.len(), 22);
+        assert_eq!(DiagnosticKind::ALL.len(), 18);
         assert_eq!(Severity::ALL, &[Severity::Error]);
         let empty = BTreeMap::new();
         for code in DiagnosticCode::ALL {
@@ -702,7 +700,7 @@ mod tests {
             );
             assert_eq!(code.kind().as_str().is_empty(), false);
         }
-        // Все 19 семантических типов достижимы ровно одним или более кодом.
+        // Все 18 семантических типов каталога достижимы ровно одним или более кодом.
         for kind in DiagnosticKind::ALL {
             assert!(
                 DiagnosticCode::ALL.iter().any(|code| code.kind() == *kind),

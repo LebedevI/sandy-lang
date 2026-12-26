@@ -19,11 +19,11 @@ use sandyc::{lexer, parser, sema, target};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 const ASM_02_WHILE_SUM_SHA256: &str =
-    "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
+    "fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba";
 const ASM_03_VEC8F_SHA256: &str =
-    "304c14eda2c6dca3f85c5d55e2a3003827b18479a3e818d18b189a53edd7a95b";
-const SPEC_BYTES: usize = 39_299;
-const SPEC_SHA256: &str = "3bf6c45d573c47c49ba24864787bb2b3393c5abdc5c4e7af6dd5fcd0d7317b9a";
+    "e00e84580123e3724fa76ca9bc1173da73586e5d0cee1f8ab7ed331b4a2343af";
+const SPEC_BYTES: usize = 38_792;
+const SPEC_SHA256: &str = "c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -675,9 +675,9 @@ fn stage58_e58_01_closed_in_docs() {
 
 /// Golden `.asm` пути по умолчанию (E58-07: IR-lowering — единственный путь).
 const ASM_IR_02_WHILE_SUM_SHA256: &str =
-    "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
+    "fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba";
 const ASM_IR_03_VEC8F_SHA256: &str =
-    "304c14eda2c6dca3f85c5d55e2a3003827b18479a3e818d18b189a53edd7a95b";
+    "e00e84580123e3724fa76ca9bc1173da73586e5d0cee1f8ab7ed331b4a2343af";
 
 /// Скомпилировать и запустить программу; вернуть (stdout, stderr, код).
 fn compile_and_run(
@@ -804,7 +804,7 @@ fn ir_lowering_asm_golden_and_deterministic() {
     // docs/results.md (E58-07, IR-lowering) и повторяется при каждом прогоне.
     assert_eq!(
         sha256_hex(&combined),
-        "662202899e99e7b07c1ca4aed51456978bf087d06a0eea6c49095ca664fc834f",
+        "87c5f7ed75163475e299323be9a5871ad41a2bd79146542bcc4319fefce8cd38",
         "сводный sha256 `.asm` по умолчанию изменился"
     );
 

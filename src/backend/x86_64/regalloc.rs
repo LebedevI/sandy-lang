@@ -794,11 +794,8 @@ impl RegAllocMap {
     }
 
     fn check_transfer(&self, t: &Transfer, offsets: &BTreeMap<i32, u32>) -> Result<(), String> {
-        // Приёмник — всегда регистр; скретч-регистр допустим: это либо шаг
-        // разрешения цикла, либо фиксированный регистр инструкции.
-        if !matches!(t.to, Location::Reg(_)) {
-            return Err("назначение пересылки не регистр".to_string());
-        }
+        // Приёмник — регистр либо слот кадра (сохранение результата
+        // фиксированной инструкции/входа в домашний слот кадра).
         if let Source::Location(Location::Frame(off)) = t.from {
             if !offsets.contains_key(&off) {
                 return Err(format!("пересылка из несуществующего кадра {off}"));

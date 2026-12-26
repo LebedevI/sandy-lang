@@ -1531,7 +1531,7 @@ fn verify_spec_capabilities_and_context_updated() {
     assert_eq!(spec.get("spec_version").number(), 5);
     assert_eq!(spec.get("report_schema_version").number(), 3);
     assert_eq!(spec.get("operations").array().len(), 176);
-    assert_eq!(spec.get("diagnostic_catalog").array().len(), 23);
+    assert_eq!(spec.get("diagnostic_catalog").array().len(), 22);
 
     let limits = spec.get("limits");
     assert_eq!(limits.keys().len(), 5);

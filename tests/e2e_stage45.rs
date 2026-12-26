@@ -142,8 +142,8 @@ fn status_facts_match_live_truth() {
     for (key, expected) in [
         ("types", "11"),
         ("operations", "176"),
-        ("diagnostic_codes", "23"),
-        ("diagnostic_catalog", "23"),
+        ("diagnostic_codes", "22"),
+        ("diagnostic_catalog", "22"),
         ("optimization_categories", "4"),
         ("optimization_reasons", "12"),
         ("optimization_catalog", "12"),

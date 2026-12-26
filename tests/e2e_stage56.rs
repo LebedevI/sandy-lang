@@ -16,9 +16,9 @@ use sandyc::{codegen, ir, lexer, parser, platform, sema, target};
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 /// Golden `.asm` пути по умолчанию (E58-07: единственный путь — IR-lowering).
 const ASM_02_WHILE_SUM_SHA256: &str =
-    "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
+    "fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba";
 const ASM_03_VEC8F_SHA256: &str =
-    "304c14eda2c6dca3f85c5d55e2a3003827b18479a3e818d18b189a53edd7a95b";
+    "e00e84580123e3724fa76ca9bc1173da73586e5d0cee1f8ab7ed331b4a2343af";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

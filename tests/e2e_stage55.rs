@@ -21,11 +21,11 @@ const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 
 /// Baseline `--dump-spec` (схема 3) после этапа 57: к `HEAD 0fc8a02` (37 371 Б,
 /// `8a546eb9…`) добавлено ровно поле `capabilities.opt_report: true`.
-const SPEC_BYTES: usize = 39_299;
-const SPEC_SHA256: &str = "3bf6c45d573c47c49ba24864787bb2b3393c5abdc5c4e7af6dd5fcd0d7317b9a";
+const SPEC_BYTES: usize = 38_792;
+const SPEC_SHA256: &str = "c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec";
 /// Baseline `.asm` для `examples/02_while_sum.sl` (кодоген не менялся).
 const ASM_02_WHILE_SUM_SHA256: &str =
-    "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
+    "fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
