@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 519 (integration: 474, unit: 45)
+- tests: 524 (integration: 474, unit: 50)
 - test_files: 64
 - examples: 6
 - projects: 16
 - benchmarks: 7
 - src_files: 45
-- src_loc: 30233
+- src_loc: 30826
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -200,6 +200,18 @@
   типа); golden `.asm`/ELF прежних программ не изменены. Тесты:
   `tests/e2e_stage59b.rs` (10 тестов) + unit-тесты `vec.rs`/`ir::types`;
   519 тестов, 70 suites.
+* Журналы объяснений оптимизаций (E51-01, 26.12.2026): additive-API без
+  изменения поведения/IR/`.asm` — `ir::loops::{analyze_explained,
+  run_explained}` → `LoopExplanation { note, affected, target_forms, alias,
+  alias_checked }`, `Plan.alias_checked`; `ir::inline::run_logged` →
+  `(usize, Vec<InlineSite>)` (`function`, `span`, `callee`,
+  `kind: explicit|auto`); `ir::opt::optimize_logged` → `(Stats, Vec<PassSite>)`
+  с 6 стабильными id проходов (`commutative_canonicalization`,
+  `mul_add_fusion`, `left_spine_coalescing`, `select_diamond`,
+  `loop_invariant_hoisting`, `latch_increment_deferral`), `sites.len()` ==
+  сумме `Stats`; `analyze`/`run`/`optimize`/`optimize_opts` сохраняют
+  сигнатуры; 5 unit-тестов (`opt` 2, `inline` 1, `loops` 2); 524 теста, 70
+  suites; `.asm` 29/29 и `--dump-spec` побайтово совпали.
 * IR-путь по умолчанию (E58-07, 25.12.2026): удалены `src/inline.rs`,
   `src/vectorize.rs`, `src/backend/x86_64/peephole.rs` и AST-кодоген в
   `codegen.rs`; флаг `--ir` убран из CLI (неизвестная опция, код 2);

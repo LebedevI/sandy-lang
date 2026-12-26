@@ -44,10 +44,35 @@ pub struct Options {
     pub auto_inline: bool,
 }
 
+/// Стабильный идентификатор прохода инлайна в объяснениях (этап 51, E51-01).
+pub const PASS_INLINE: &str = "inline";
+
+/// Сайт встраивания (этап 51, E51-01): вызывающая функция, `span` вызова в
+/// исходнике, имя встраиваемой функции и вид встраивания (`explicit`/`auto`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineSite {
+    pub function: String,
+    pub span: crate::ast::Span,
+    pub callee: String,
+    pub kind: &'static str,
+}
+
 /// Раскрыть встраиваемые вызовы в модуле; возвращает число раскрытий.
 pub fn run(module: &mut Module, opts: Options) -> usize {
+    run_impl(module, opts, false).0
+}
+
+/// То же, что [`run`], плюс журнал сайтов встраивания в порядке обхода
+/// (этап 51, E51-01): `sites.len()` равен возвращаемому числу раскрытий.
+/// При `log = false` журнал не собирается (никаких лишних аллокаций).
+pub fn run_logged(module: &mut Module, opts: Options) -> (usize, Vec<InlineSite>) {
+    run_impl(module, opts, true)
+}
+
+fn run_impl(module: &mut Module, opts: Options, log: bool) -> (usize, Vec<InlineSite>) {
     let mut counter = 0usize;
     let mut expanded = 0usize;
+    let mut sites: Vec<InlineSite> = Vec::new();
 
     // Фаза 1: явные `inline fn`. Вложенные вызовы раскрываются за несколько
     // проходов; рекурсия запрещена sema.
@@ -67,6 +92,8 @@ pub fn run(module: &mut Module, opts: Options) -> usize {
             cur_fn: String::new(),
             counter,
             changed: false,
+            log_sites: log,
+            sites: Vec::new(),
         };
         let max_passes = n_explicit + 2;
         for f in module.fns.iter_mut() {
@@ -82,11 +109,14 @@ pub fn run(module: &mut Module, opts: Options) -> usize {
         }
         expanded += inl.counter;
         counter = inl.counter;
+        if log {
+            sites.append(&mut inl.sites);
+        }
         module.fns.retain(|f| !f.inline);
     }
 
     if !opts.auto_inline || module.fns.len() < 2 {
-        return expanded;
+        return (expanded, sites);
     }
 
     // Фаза 2: автоинлайнинг малых функций.
@@ -119,6 +149,8 @@ pub fn run(module: &mut Module, opts: Options) -> usize {
             cur_fn: String::new(),
             counter,
             changed: false,
+            log_sites: log,
+            sites: Vec::new(),
         };
         let max_passes = inl.auto.len() + 2;
         for f in module.fns.iter_mut() {
@@ -135,6 +167,9 @@ pub fn run(module: &mut Module, opts: Options) -> usize {
         counter = inl.counter;
         auto_expanded = inl.auto_expanded;
         expanded += counter - before;
+        if log {
+            sites.append(&mut inl.sites);
+        }
     }
 
     // Удаляем тела автоинлайннутых функций, у которых не осталось вызовов.
@@ -143,7 +178,7 @@ pub fn run(module: &mut Module, opts: Options) -> usize {
         .fns
         .retain(|f| !auto_expanded.contains(&f.name) || called.contains(&f.name));
 
-    expanded
+    (expanded, sites)
 }
 
 struct Inliner {
@@ -154,6 +189,8 @@ struct Inliner {
     cur_fn: String,
     counter: usize,
     changed: bool,
+    log_sites: bool,
+    sites: Vec<InlineSite>,
 }
 
 impl Inliner {
@@ -201,11 +238,20 @@ impl Inliner {
                     ii += 1;
                     continue;
                 };
+                let explicit = self.explicit.contains_key(&name);
                 let Some(callee) = self.callee(&name) else {
                     ii += 1;
                     continue;
                 };
                 self.inline_call(f, bi, ii, &callee, dst, &args, span);
+                if self.log_sites {
+                    self.sites.push(InlineSite {
+                        function: self.cur_fn.clone(),
+                        span,
+                        callee: name,
+                        kind: if explicit { "explicit" } else { "auto" },
+                    });
+                }
                 self.changed = true;
                 // Блок разрезан: префикс завершается переходом в копию
                 // вызываемой функции, хвост ушёл в блок продолжения.
@@ -639,6 +685,43 @@ mod tests {
         assert!(!text.contains("call sq"), "{text}");
         assert!(text.contains("__inl_0_"), "{text}");
         assert!(text.contains("__inl_1_"), "{text}");
+    }
+
+    #[test]
+    fn run_logged_records_sites_matching_count() {
+        let mut logged = build_module(SAMPLE);
+        let mut plain = build_module(SAMPLE);
+        let (n, sites) = run_logged(&mut logged, Options { auto_inline: true });
+        let plain_n = run(&mut plain, Options { auto_inline: true });
+        assert_eq!(n, plain_n, "число раскрытий не изменилось");
+        assert_eq!(n, 2, "add3 + sq");
+        assert_eq!(sites.len(), n, "один сайт на раскрытие");
+        assert_eq!(dump(&logged), dump(&plain), "журнал не меняет IR");
+        // Фаза 1 (явный inline fn) идёт раньше фазы 2 (автоинлайн).
+        assert_eq!(sites[0].callee, "sq");
+        assert_eq!(sites[0].kind, "explicit");
+        assert_eq!(sites[0].function, "_start");
+        assert_eq!(
+            sites[0].span.line, 6,
+            "строка (call sq 7): {:?}",
+            sites[0].span
+        );
+        assert_eq!(sites[1].callee, "add3");
+        assert_eq!(sites[1].kind, "auto");
+        assert_eq!(sites[1].function, "_start");
+        assert_eq!(
+            sites[1].span.line, 5,
+            "строка (call add3 1 2 3): {:?}",
+            sites[1].span
+        );
+        assert!(sites[0].span.col >= 1 && sites[1].span.col >= 1);
+
+        let mut logged = build_module(SAMPLE);
+        let (n, sites) = run_logged(&mut logged, Options { auto_inline: false });
+        assert_eq!(n, 1, "только явный inline fn");
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].kind, "explicit");
+        assert_eq!(sites[0].callee, "sq");
     }
 
     #[test]

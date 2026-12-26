@@ -47,12 +47,51 @@ pub struct Stats {
     pub latch_defer: usize,
 }
 
+/// Стабильные идентификаторы проходов в объяснениях (этап 51, E51-01).
+pub const PASS_COMMUTATIVE: &str = "commutative_canonicalization";
+pub const PASS_MUL_ADD: &str = "mul_add_fusion";
+pub const PASS_LEFT_SPINE: &str = "left_spine_coalescing";
+pub const PASS_SELECT_DIAMOND: &str = "select_diamond";
+pub const PASS_HOIST: &str = "loop_invariant_hoisting";
+pub const PASS_LATCH: &str = "latch_increment_deferral";
+
+/// Сайт применённого IR-прохода (этап 51, E51-01): функция, стабильный id
+/// прохода и точная позиция операции в исходнике.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassSite {
+    pub function: String,
+    pub pass: &'static str,
+    pub span: crate::ast::Span,
+}
+
 /// Настройки проходов IR, зависящие от режима сборки.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OptOptions {
     /// С `--bounds-check` ромбы `if/else` не сворачиваются в `Select`
     /// (как и в прежнем AST-кодогене: под флагом остаются обычные переходы).
     pub bounds_check: bool,
+}
+
+/// Журнал сайтов IR-проходов (этап 51, E51-01). Когда журнал не запрошен
+/// (`sites: None`), проходы не делают лишних аллокаций и клонов.
+struct PassLog<'a> {
+    sites: Option<&'a mut Vec<PassSite>>,
+}
+
+impl PassLog<'_> {
+    fn enabled(&self) -> bool {
+        self.sites.is_some()
+    }
+
+    fn record(&mut self, function: &str, pass: &'static str, span: crate::ast::Span) {
+        if let Some(sites) = self.sites.as_deref_mut() {
+            sites.push(PassSite {
+                function: function.to_string(),
+                pass,
+                span,
+            });
+        }
+    }
 }
 
 /// Применить все проходы оптимизации ко всем функциям модуля.
@@ -62,22 +101,40 @@ pub fn optimize(module: &mut Module) -> Stats {
 
 /// То же с настройками режима сборки (`--bounds-check`).
 pub fn optimize_opts(module: &mut Module, opts: OptOptions) -> Stats {
+    optimize_impl(module, opts, None)
+}
+
+/// То же, что [`optimize_opts`], плюс журнал применённых сайтов в порядке
+/// выполнения проходов (этап 51, E51-01): `sites.len()` равен сумме счётчиков
+/// `Stats`; решения и IR совпадают с проходами без журнала.
+pub fn optimize_logged(module: &mut Module, opts: OptOptions) -> (Stats, Vec<PassSite>) {
+    let mut sites: Vec<PassSite> = Vec::new();
+    let stats = optimize_impl(module, opts, Some(&mut sites));
+    (stats, sites)
+}
+
+fn optimize_impl(
+    module: &mut Module,
+    opts: OptOptions,
+    sites: Option<&mut Vec<PassSite>>,
+) -> Stats {
     let mut stats = Stats::default();
+    let mut log = PassLog { sites };
     for f in &mut module.fns {
-        optimize_fn(f, opts, &mut stats);
+        optimize_fn(f, opts, &mut stats, &mut log);
     }
     stats
 }
 
-fn optimize_fn(f: &mut Func, opts: OptOptions, stats: &mut Stats) {
-    canonicalize_commutative(f, stats);
-    fuse_mul_add(f, stats);
-    coalesce_left_spine(f, stats);
+fn optimize_fn(f: &mut Func, opts: OptOptions, stats: &mut Stats, log: &mut PassLog<'_>) {
+    canonicalize_commutative(f, stats, log);
+    fuse_mul_add(f, stats, log);
+    coalesce_left_spine(f, stats, log);
     if !opts.bounds_check {
-        select_diamonds(f, stats);
+        select_diamonds(f, stats, log);
     }
-    hoist_loop_invariants(f, stats);
-    defer_latch_increment(f, stats);
+    hoist_loop_invariants(f, stats, log);
+    defer_latch_increment(f, stats, log);
 }
 
 // ---------- общие помощники над IR ----------
@@ -277,7 +334,8 @@ fn is_pure_nontrapping_op(op: &str) -> bool {
 
 // ---------- vec_swap → canonicalize_commutative ----------
 
-fn canonicalize_commutative(f: &mut Func, stats: &mut Stats) {
+fn canonicalize_commutative(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
+    let function = log.enabled().then(|| f.name.clone());
     for block in &mut f.blocks {
         for inst in &mut block.insts {
             if let InstKind::Assign {
@@ -291,6 +349,10 @@ fn canonicalize_commutative(f: &mut Func, stats: &mut Stats) {
                     if right_is_dst && !left_is_dst {
                         args.swap(0, 1);
                         stats.vec_swap += 1;
+                        let span = inst.span;
+                        if let Some(function) = &function {
+                            log.record(function, PASS_COMMUTATIVE, span);
+                        }
                     }
                 }
             }
@@ -316,7 +378,8 @@ fn mul_const_operand(args: &[Operand]) -> Option<(Operand, i64)> {
     }
 }
 
-fn fuse_mul_add(f: &mut Func, stats: &mut Stats) {
+fn fuse_mul_add(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
+    let function = log.enabled().then(|| f.name.clone());
     let uses = use_map(f);
     let kinds = slot_kinds(f);
     for block in &mut f.blocks {
@@ -361,12 +424,16 @@ fn fuse_mul_add(f: &mut Func, stats: &mut Stats) {
                 }
             }
             if let Some((dst, x, mul, add)) = matched {
+                let span = block.insts[i + 1].span;
                 block.insts[i + 1].kind = InstKind::Assign {
                     dst,
                     value: Rvalue::MulAddConst { x, mul, add },
                 };
                 block.insts.remove(i);
                 stats.mul_scale += 1;
+                if let Some(function) = &function {
+                    log.record(function, PASS_MUL_ADD, span);
+                }
             } else {
                 i += 1;
             }
@@ -376,7 +443,8 @@ fn fuse_mul_add(f: &mut Func, stats: &mut Stats) {
 
 // ---------- left_spine_only → coalesce_left_spine ----------
 
-fn coalesce_left_spine(f: &mut Func, stats: &mut Stats) {
+fn coalesce_left_spine(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
+    let function = log.enabled().then(|| f.name.clone());
     let uses = use_map(f);
     let kinds = slot_kinds(f);
     for block in &mut f.blocks {
@@ -427,6 +495,7 @@ fn coalesce_left_spine(f: &mut Func, stats: &mut Stats) {
                 }
             }
             if let Some((_t, v)) = matched {
+                let span = block.insts[i + 1].span;
                 if let InstKind::Assign { dst, .. } = &mut block.insts[i].kind {
                     *dst = v;
                 }
@@ -438,6 +507,9 @@ fn coalesce_left_spine(f: &mut Func, stats: &mut Stats) {
                     args[0] = Operand::Slot(v);
                 }
                 stats.left_spine += 1;
+                if let Some(function) = &function {
+                    log.record(function, PASS_LEFT_SPINE, span);
+                }
             }
             i += 1;
         }
@@ -725,13 +797,15 @@ fn renumber_blocks(f: &mut Func) {
     f.entry = map[&f.entry];
 }
 
-fn select_diamonds(f: &mut Func, stats: &mut Stats) {
+fn select_diamonds(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
+    let function = log.enabled().then(|| f.name.clone());
     loop {
         let uses = use_map(f);
         let assigns = assign_counts(f);
         let Some(plan) = find_diamond(f, &uses, &assigns) else {
             break;
         };
+        let span = plan.span;
         let ty = slot_ty(f, plan.x).unwrap_or(Ty::I64);
         let then_temp = new_temp_slot(f, ty, plan.span);
         let else_temp = new_temp_slot(f, ty, plan.span);
@@ -795,6 +869,9 @@ fn select_diamonds(f: &mut Func, stats: &mut Stats) {
             .retain(|b| b.id != plan.then_bb && b.id != plan.else_bb);
         renumber_blocks(f);
         stats.cmov_rombus += 1;
+        if let Some(function) = &function {
+            log.record(function, PASS_SELECT_DIAMOND, span);
+        }
     }
 }
 
@@ -824,7 +901,8 @@ fn rvalue_is_invariant(
     }
 }
 
-fn hoist_loop_invariants(f: &mut Func, stats: &mut Stats) {
+fn hoist_loop_invariants(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
+    let function = log.enabled().then(|| f.name.clone());
     let dom = dominators(f);
     let preds = predecessors(&f.blocks);
     let reach = reachable(&f.blocks, f.entry);
@@ -962,6 +1040,11 @@ fn hoist_loop_invariants(f: &mut Func, stats: &mut Stats) {
                 block.insts.extend(hoisted.iter().cloned());
                 stats.zero_hoist += hoisted.len();
             }
+            if let Some(function) = &function {
+                for inst in &hoisted {
+                    log.record(function, PASS_HOIST, inst.span);
+                }
+            }
         }
     }
 }
@@ -976,7 +1059,8 @@ fn hoist_loop_invariants(f: &mut Func, stats: &mut Stats) {
 /// меняет семантику (между старой и новой позицией `c` никто не читает и не
 /// пишет), но снимает ожидание результата выражения цикла перед `cmp`
 /// условия: на Sandy Bridge `b1_int` это даёт ~20 % тактов.
-fn defer_latch_increment(f: &mut Func, stats: &mut Stats) {
+fn defer_latch_increment(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
+    let function = log.enabled().then(|| f.name.clone());
     let dom = dominators(f);
     let reach = reachable(&f.blocks, f.entry);
     let mut latches: BTreeSet<BlockId> = BTreeSet::new();
@@ -1096,8 +1180,12 @@ fn defer_latch_increment(f: &mut Func, stats: &mut Stats) {
         }
         let block = &mut f.blocks[bi];
         let inc = block.insts.remove(last_index);
+        let span = inc.span;
         block.insts.insert(pos, inc);
         stats.latch_defer += 1;
+        if let Some(function) = &function {
+            log.record(function, PASS_LATCH, span);
+        }
     }
 }
 
@@ -1123,9 +1211,19 @@ fn term_mentions_slot(term: &Term, slot: SlotId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::Span;
     use crate::ir::{build, dump, verify};
     use crate::target;
     use crate::{lexer, parser, sema};
+
+    fn module_raw(src: &str) -> Module {
+        let tokens = lexer::tokenize(src).expect("лексер");
+        let prog = parser::parse(&tokens).expect("парсер");
+        sema::check(&prog).expect("sema");
+        let module = build(&prog).expect("build");
+        verify(&module, target::active()).expect("verify до оптимизации");
+        module
+    }
 
     fn module(src: &str) -> (Module, Stats) {
         let tokens = lexer::tokenize(src).expect("лексер");
@@ -1210,5 +1308,114 @@ mod tests {
                (sys.exit 0))",
         );
         assert!(stats.zero_hoist >= 1, "{}", dump(&module));
+    }
+
+    #[test]
+    fn optimize_logged_fuse_mul_add_site_has_source_span() {
+        let src = "(fn f ((n i64)) i64 (ret (i64.add (i64.mul n 3) 1)))\n\
+                   (fn _start () void (sys.exit (call f 7)))";
+        let mut m = module_raw(src);
+        let (stats, sites) = optimize_logged(&mut m, OptOptions::default());
+        assert_eq!(stats.mul_scale, 1, "{}", dump(&m));
+        assert_eq!(sites.len(), 1, "{sites:?}");
+        assert_eq!(sites[0].function, "f");
+        assert_eq!(sites[0].pass, PASS_MUL_ADD);
+        assert_eq!(sites[0].span.line, 1, "span исходника: {:?}", sites[0].span);
+        assert!(sites[0].span.col >= 1);
+        assert!(sites[0].span != Span::default());
+    }
+
+    #[test]
+    fn optimize_logged_matches_stats_and_plain_optimize() {
+        let sources = [
+            "(fn _start () void\n\
+               (let (p ptr) (alloc_aligned 64 64))\n\
+               (let (a vec8f) (avx.broadcast_ss (i64.to_f32 1)))\n\
+               (set a (avx.add_ps a a))\n\
+               (let (b vec8f) (avx.broadcast_ss (i64.to_f32 2)))\n\
+               (set a (avx.mul_ps b a))\n\
+               (avx.store_ps p 0 a)\n\
+               (sys.exit 0))",
+            "(fn f ((n i64)) i64 (ret (i64.add (i64.mul n 3) 1)))\n\
+             (fn _start () void (sys.exit (call f 7)))",
+            "(fn _start () void\n\
+               (let (p ptr) (alloc_aligned 64 64))\n\
+               (let (a vec8f) (avx.load_ps p 0))\n\
+               (let (b vec8f) (avx.broadcast_ss (i64.to_f32 1)))\n\
+               (set a (avx.add_ps (avx.mul_ps a b) b))\n\
+               (avx.store_ps p 0 a)\n\
+               (sys.exit 0))",
+            "(fn f ((n i64)) i64\n\
+               (if (i64.eq (i64.and n 1) 0)\n\
+                 (set n (i64.shr n 1))\n\
+                 (else (set n (i64.add (i64.mul n 3) 1))))\n\
+               (ret n))\n\
+             (fn _start () void (sys.exit (call f 3)))",
+            "(fn _start () void\n\
+               (let (p ptr) (alloc_aligned 64 64))\n\
+               (let (i i64) 0)\n\
+               (while (i64.lt i 4)\n\
+                 (let (acc vec8f) (avx.broadcast_ss (i64.to_f32 0)))\n\
+                 (set acc (avx.add_ps acc (avx.load_ps p 0)))\n\
+                 (avx.store_ps p 0 acc)\n\
+                 (set i (i64.add i 1)))\n\
+               (sys.exit 0))",
+            "(fn _start () void\n\
+               (let (i i64) 0)\n\
+               (let (a i64) 0)\n\
+               (let (b i64) 1)\n\
+               (while (i64.lt i 10)\n\
+                 (set a (i64.add a i))\n\
+                 (set b (i64.mul b 3))\n\
+                 (set i (i64.add i 1)))\n\
+               (sys.exit b))",
+        ];
+        let allowed = [
+            PASS_COMMUTATIVE,
+            PASS_MUL_ADD,
+            PASS_LEFT_SPINE,
+            PASS_SELECT_DIAMOND,
+            PASS_HOIST,
+            PASS_LATCH,
+        ];
+        let mut seen = BTreeSet::new();
+        let mut total_sites = 0usize;
+        for src in sources {
+            let mut logged = module_raw(src);
+            let mut plain = module_raw(src);
+            let (stats, sites) = optimize_logged(&mut logged, OptOptions::default());
+            let plain_stats = optimize_opts(&mut plain, OptOptions::default());
+            assert_eq!(stats, plain_stats, "журнал изменил счётчики");
+            assert_eq!(dump(&logged), dump(&plain), "журнал изменил IR");
+            let sum = stats.vec_swap
+                + stats.mul_scale
+                + stats.left_spine
+                + stats.cmov_rombus
+                + stats.zero_hoist
+                + stats.latch_defer;
+            assert_eq!(sites.len(), sum, "sites.len() != сумма счётчиков");
+            total_sites += sites.len();
+            for site in &sites {
+                assert!(
+                    allowed.contains(&site.pass),
+                    "неизвестный pass {}",
+                    site.pass
+                );
+                assert!(!site.function.is_empty());
+                assert!(site.span.line >= 1 && site.span.col >= 1, "{site:?}");
+                seen.insert(site.pass);
+            }
+        }
+        assert!(total_sites > 0);
+        for pass in [
+            PASS_COMMUTATIVE,
+            PASS_MUL_ADD,
+            PASS_LEFT_SPINE,
+            PASS_SELECT_DIAMOND,
+            PASS_HOIST,
+            PASS_LATCH,
+        ] {
+            assert!(seen.contains(pass), "проход {pass} не встретился");
+        }
     }
 }

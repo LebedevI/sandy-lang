@@ -1,6 +1,6 @@
 # Этап 51. Объяснимость оптимизаций
 
-Статус: **запланирован (не начат)**.
+Статус: **в работе (E51-01 закрыт 26.12.2026; E51-02…E51-05 запланированы)**.
 Основание: [`docs/plans/ROADMAP-AI.md`](ROADMAP-AI.md) (этап 51),
 [`docs/audit-stage-46.md`](../audit-stage-46.md) (пробел `A46-06`),
 [`ARCH.md`](../../ARCH.md) §9; предшественники — этап 57 (`--llm --opt-report`,
@@ -125,7 +125,7 @@
 
 ## Объём и порядок работ
 
-### E51-01. Сбор объяснений в проходах (additive, без изменения поведения)
+### E51-01. Сбор объяснений в проходах (additive, без изменения поведения) — [x] закрыт 26.12.2026
 
 * `src/ir/plan.rs`:
   - в `Plan` добавить `pub alias_checked: bool` (заполняется после цикла
@@ -138,12 +138,16 @@
     pub affected: Vec<(String, Span)>, pub target_forms: Vec<String>,
     pub alias: &'static str, pub alias_checked: bool }`;
   - `pub fn analyze_explained(module: &Module, target, opts) ->
-    Vec<LoopExplanation>` — анализ без изменения модуля;
+    Vec<LoopExplanation>` — анализ без изменения модуля (понижение на
+    внутренней копии, `target_forms` заполнены) и `pub fn run_explained(module:
+    &mut Module, target, opts) -> Vec<LoopExplanation>` — то же изменение
+    модуля, что у `run`, плюс объяснения;
   - `run` при `apply = true` записывает для каждого применённого кандидата
     `target_forms` — имена операций `avx.*`/`sse.*`, реально созданных
     `lower_plan` в блоках этого цикла (сканирование блоков, затронутых
-    понижением кандидата, в порядке появления, без дублей); `run` сохраняет
-    текущую сигнатуру (`Vec<OptimizationNote>`) и поведение;
+    понижением кандидата: добавленные инструкции preheader и новые блоки,
+    в порядке появления, без дублей); `run` сохраняет текущую сигнатуру
+    (`Vec<OptimizationNote>`) и поведение;
   - `affected` — операции языка тела цикла в порядке IR: инструкции
     `Rvalue::Builtin` с `span` из блоков natural loop, кроме каркаса
     индукции (условие `i64.lt` и инкремент `i64.add i 1`), типов
@@ -171,6 +175,17 @@
 * Unit-тесты в `opt.rs`/`inline.rs`/`loops.rs`: счётчики `Stats` и число
   `run_logged` совпадают со старым поведением; сайты несут `span` исходника;
   `target_forms` непусты у applied и пусты у rejected.
+
+**Результат E51-01 (26.12.2026):** `src/ir/plan.rs` (`Plan.alias_checked`),
+`src/ir/loops.rs` (`LoopExplanation`, `analyze_explained`, `run_explained`,
+`affected`/`target_forms`/`alias`/`alias_checked`, 2 unit-теста),
+`src/ir/inline.rs` (`PASS_INLINE`, `InlineSite`, `run_logged` + 1 unit-тест),
+`src/ir/opt.rs` (`PassSite`, 6 констант `PASS_*`, `optimize_logged` + 2
+unit-теста); `run`/`analyze`/`optimize`/`optimize_opts` делегируют и сохраняют
+сигнатуры; `.asm` 29/29 и `--dump-spec` побайтово совпали с HEAD `d7ee9bf`;
+`cargo test` — 524 теста (474 интеграционных + 50 unit), 70 suites;
+`scripts/ci.sh` — `CI OK`; GitHub Actions run дополняется в `docs/results.md`
+после push.
 
 ### E51-02. Модуль `src/explain.rs` и команда `--llm --explain [<файл.sl>]`
 

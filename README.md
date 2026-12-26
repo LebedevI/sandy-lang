@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **519 тестами**: 474 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 45 — unit-теста.
+закреплена **524 тестами**: 474 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 50 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -61,7 +61,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/vec.rs` | 162 | переносимые операции `vec.*` (E59-02, ADR-001): имена, арность, `ELEM_TYPES`, `concrete_sig`, схема `params`/`result`, `elem(T)` |
 | `src/spec.rs` | 901 | versioned JSON-манифест схемы 4: типы, операции с категориями (у `vec.*` — параметрический вид `T`/`elem(T)`, `type_parameter`/`type_arguments`), каталоги, грамматика, семантика, память, лимиты (включая `verification`), автовекторизация, неподдерживаемое, `capabilities`; `pub(crate)`-построители секций |
 | `src/context.rs` | 735 | контекстная помощь LLM (этап 48): глобальный и локальный контекст `--context` (схема 1), 5 проверяемых примеров (пример `vec8f_loop` — на переносимых `vec.*`), бюджет токенов `ceil(len/4)` и усечение, `--dump-capabilities` |
-| `src/ir/` | 8 340 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла, `defer_latch_increment`); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями |
+| `src/ir/` | 8 892 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла, `defer_latch_increment`); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями; журналы объяснений (E51-01): `loops::analyze_explained`/`run_explained` (`LoopExplanation`: `affected`/`target_forms`/`alias`/`alias_checked`), `inline::run_logged` (`InlineSite`), `opt::optimize_logged` (`PassSite`, 6 стабильных id проходов) |
 | `src/backend/mod.rs` | 58 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`, `emit_ir`), `Artifact`, `EmitOptions`, `active()` |
 | `src/backend/x86_64/mod.rs` | 46 | backend `x86_64` (этап 56): `X86_64Backend`/`X86_64`, делегация в `codegen::lower::generate_ir` (единственный путь кодогена, E58-07) |
 | `src/backend/x86_64/codegen.rs` | 3 558 | эмиссия операций/регистров/рантайма для IR-lowering (после E58-07 AST-кодоген удалён): `eval_op` (171 архитектурная операция + понижение 5 переносимых `vec.*` в sse/avx), VEX/SSE/AES, рантайм-хелперы, `reason`-теги ошибок кодогенерации |
@@ -84,7 +84,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/slgen.rs` | 1 481 | генератор типизированных случайных программ (L1–L6; L4 включает переносимые `vec.*`) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–50, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**474** интеграционных + 45 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–50, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**474** интеграционных + 50 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -640,6 +640,22 @@ requires_split`; golden `.asm` и ELF прежних программ не из�
 (474 интеграционных + 45 unit), 70 suites, `src` — 45 файлов, 30 233 строки,
 CI OK.
 
+Этап 51, E51-01 (закрыт 26.12.2026): additive-журналы объяснений оптимизаций
+(без изменения `.asm`/ELF и поведения) — `ir::loops::{analyze_explained,
+run_explained}` возвращают `LoopExplanation` (заметка + `affected` — операции
+тела цикла с точными `span` без каркаса индукции, `target_forms` — реально
+созданные `avx.*`/`sse.*`-операции понижения, `alias`/`alias_checked` —
+результат проверки независимости load/store, `Plan.alias_checked`);
+`ir::inline::run_logged` — `InlineSite { function, span, callee, kind ∈
+explicit|auto }`; `ir::opt::optimize_logged` — `PassSite { function, pass,
+span }` с 6 стабильными id (`commutative_canonicalization`, `mul_add_fusion`,
+`left_spine_coalescing`, `select_diamond`, `loop_invariant_hoisting`,
+`latch_increment_deferral`), `sites.len()` равен сумме `Stats`; `run`,
+`analyze`, `optimize`, `optimize_opts` делегируют и сохраняют сигнатуры.
+5 unit-тестов (`opt` 2, `inline` 1, `loops` 2); всего 524 теста (474
+интеграционных + 50 unit), 70 suites, `src` — 45 файлов, 30 826 строк,
+`.asm` 29/29 побайтово совпали с HEAD `d7ee9bf`.
+
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
 "optimization_report"` (`src/optreport.rs`): `target` из профиля, `options`
@@ -717,7 +733,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 519 теста: 474 интеграционных (ELF, differential, модель L1–L5, стенд) + 45 unit
+cargo test    # 524 теста: 474 интеграционных (ELF, differential, модель L1–L5, стенд) + 50 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -918,7 +934,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 519 тестами, включая 474 проверок
+зависимостей, с детерминированной сборкой, обязательным CI и 524 тестами, включая 474 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

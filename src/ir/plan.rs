@@ -191,6 +191,9 @@ pub struct Plan {
     pub aff: Affine,
     pub temps: BTreeSet<SlotId>,
     pub scope: BTreeMap<SlotId, Ty>,
+    /// Проверялись ли пары load/store на независимость (`independent_access`):
+    /// `true`, если в теле есть и загрузки, и записи (этап 51, E51-01).
+    pub alias_checked: bool,
 }
 
 /// Итог планирования одного цикла.
@@ -1572,6 +1575,7 @@ pub fn plan_loop(
     }
 
     let has_store = ops.iter().any(|o| matches!(o, BodyOp::Store { .. }));
+    let alias_checked = !parser.loads.is_empty() && !parser.store_offsets.is_empty();
     let reduce_acc = parser.found_reduce;
     let aff = parser.aff.clone();
     let temps = parser.temps.clone();
@@ -1607,6 +1611,7 @@ pub fn plan_loop(
         aff,
         temps,
         scope: info.scope.clone(),
+        alias_checked,
     })
 }
 

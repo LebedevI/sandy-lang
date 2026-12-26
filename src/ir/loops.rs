@@ -758,6 +758,63 @@ struct Accepted {
     plan: Plan,
 }
 
+/// Полное объяснение кандидата автовекторизации (этап 51, E51-01): заметка
+/// `OptimizationNote` плюс затронутые операции исходника, фактические целевые
+/// формы (языковые `avx.*`/`sse.*` операции, созданные понижением) и
+/// результат проверки алиасинга. На компиляцию не влияет.
+#[derive(Clone, Debug)]
+pub struct LoopExplanation {
+    pub note: OptimizationNote,
+    /// Операции языка тела цикла в порядке IR (пары `(операция, span)` без
+    /// дублей; без каркаса индукции — см. [`collect_affected`]).
+    pub affected: Vec<(String, Span)>,
+    /// Имена операций `avx.*`/`sse.*`, реально созданных `lower_plan` для
+    /// этого кандидата (в порядке появления, без дублей); у отклонённых — пусто.
+    pub target_forms: Vec<String>,
+    /// `proven_independent` | `may_alias` | `not_applicable` | `not_evaluated`.
+    pub alias: &'static str,
+    /// Выполнялась ли проверка независимости пар load/store.
+    pub alias_checked: bool,
+}
+
+/// Белый список затронутых операций (этап 51, E51-01): память любого типа,
+/// арифметика/сравнения/конверсии `f32.*`/`f64.*` и конверсии `i64 → f32/f64`.
+/// Каркас индукции (`i64.lt`, `i64.add i 1`) в него не входит.
+fn is_affected_op(op: &str) -> bool {
+    op.starts_with("load.")
+        || op.starts_with("store.")
+        || op.starts_with("f32.")
+        || op.starts_with("f64.")
+        || op == "i64.to_f32"
+        || op == "i64.to_f64"
+}
+
+/// Затронутые операции тела цикла: инструкции `Rvalue::Builtin` из блоков
+/// natural loop с точными `span` исходника; пары `(операция, span)`
+/// дедуплицируются в порядке появления.
+fn collect_affected(f: &Func, blocks: &BTreeSet<BlockId>) -> Vec<(String, Span)> {
+    let mut out: Vec<(String, Span)> = Vec::new();
+    for block in &f.blocks {
+        if !blocks.contains(&block.id) {
+            continue;
+        }
+        for inst in &block.insts {
+            let value = match &inst.kind {
+                InstKind::Assign { value, .. } | InstKind::Eval { value } => value,
+            };
+            if let Rvalue::Builtin { op, .. } = value {
+                if is_affected_op(op) {
+                    let pair = (op.clone(), inst.span);
+                    if !out.contains(&pair) {
+                        out.push(pair);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Только анализ: заметки оптимизаций без изменения модуля.
 pub fn analyze(
     module: &Module,
@@ -765,7 +822,22 @@ pub fn analyze(
     opts: Options,
 ) -> Vec<OptimizationNote> {
     let mut copy = module.clone();
-    analyze_module(&mut copy, target, opts, false)
+    analyze_module(&mut copy, target, opts, false, false)
+        .into_iter()
+        .map(|explanation| explanation.note)
+        .collect()
+}
+
+/// Анализ с полными объяснениями (этап 51, E51-01). Модуль вызывающего не
+/// изменяется: понижение выполняется на внутренней копии, поэтому
+/// `target_forms` заполнены и у применённых кандидатов.
+pub fn analyze_explained(
+    module: &Module,
+    target: &TargetDescription,
+    opts: Options,
+) -> Vec<LoopExplanation> {
+    let mut copy = module.clone();
+    analyze_module(&mut copy, target, opts, true, true)
 }
 
 /// Анализ и векторизация IR-циклов; возвращает заметки в порядке обхода.
@@ -774,7 +846,20 @@ pub fn run(
     target: &TargetDescription,
     opts: Options,
 ) -> Vec<OptimizationNote> {
-    analyze_module(module, target, opts, true)
+    analyze_module(module, target, opts, true, false)
+        .into_iter()
+        .map(|explanation| explanation.note)
+        .collect()
+}
+
+/// Анализ и векторизация с полными объяснениями (этап 51, E51-01): то же
+/// изменение модуля, что у [`run`], плюс `affected`/`target_forms`/`alias`.
+pub fn run_explained(
+    module: &mut Module,
+    target: &TargetDescription,
+    opts: Options,
+) -> Vec<LoopExplanation> {
+    analyze_module(module, target, opts, true, true)
 }
 
 fn analyze_module(
@@ -782,65 +867,106 @@ fn analyze_module(
     target: &TargetDescription,
     opts: Options,
     apply: bool,
-) -> Vec<OptimizationNote> {
-    let mut notes = Vec::new();
+    explain: bool,
+) -> Vec<LoopExplanation> {
+    let mut explanations: Vec<LoopExplanation> = Vec::new();
     for f in module.fns.iter_mut() {
         let loops = natural_loops(f);
         let loops_map: BTreeMap<BlockId, NaturalLoop> =
             loops.iter().cloned().map(|l| (l.header, l)).collect();
-        let mut accepted: Vec<Accepted> = Vec::new();
+        let mut accepted: Vec<(usize, Accepted)> = Vec::new();
         for nl in &loops {
+            let affected = if explain {
+                collect_affected(f, &nl.blocks)
+            } else {
+                Vec::new()
+            };
             let Some(info) = build_loop_info(f, nl) else {
                 // Цикл не разобран как канонический while-регион (ret в теле,
                 // неизвестная форма и т. п.) — как и AST-векторизатор,
                 // фиксируем машинный отказ, а не молчим.
-                notes.push(OptimizationNote {
-                    function: f.name.clone(),
-                    span: nl.span,
-                    loop_span: nl.span,
-                    pass: "vectorize",
-                    status: OptimizationStatus::Rejected,
-                    reason: OptimizationReason::UnsupportedExpression,
+                explanations.push(LoopExplanation {
+                    note: OptimizationNote {
+                        function: f.name.clone(),
+                        span: nl.span,
+                        loop_span: nl.span,
+                        pass: "vectorize",
+                        status: OptimizationStatus::Rejected,
+                        reason: OptimizationReason::UnsupportedExpression,
+                    },
+                    affected,
+                    target_forms: Vec::new(),
+                    alias: "not_evaluated",
+                    alias_checked: false,
                 });
                 continue;
             };
             let _ = &loops_map;
             match plan::plan_loop(f, &info, target, opts.vec_reduce) {
                 PlanOutcome::Applied(plan) => {
-                    notes.push(OptimizationNote {
-                        function: f.name.clone(),
-                        span: plan.applied_span,
-                        loop_span: info.loop_span,
-                        pass: "vectorize",
-                        status: OptimizationStatus::Applied,
-                        reason: plan.strategy.reason(),
+                    let alias_checked = plan.alias_checked;
+                    let alias = if alias_checked {
+                        "proven_independent"
+                    } else {
+                        "not_applicable"
+                    };
+                    explanations.push(LoopExplanation {
+                        note: OptimizationNote {
+                            function: f.name.clone(),
+                            span: plan.applied_span,
+                            loop_span: info.loop_span,
+                            pass: "vectorize",
+                            status: OptimizationStatus::Applied,
+                            reason: plan.strategy.reason(),
+                        },
+                        affected,
+                        target_forms: Vec::new(),
+                        alias,
+                        alias_checked,
                     });
-                    accepted.push(Accepted {
-                        header: nl.header,
-                        preheader: info.preheader,
-                        plan,
-                    });
+                    accepted.push((
+                        explanations.len() - 1,
+                        Accepted {
+                            header: nl.header,
+                            preheader: info.preheader,
+                            plan,
+                        },
+                    ));
                 }
                 PlanOutcome::Rejected(rej) => {
-                    notes.push(OptimizationNote {
-                        function: f.name.clone(),
-                        span: rej.span,
-                        loop_span: info.loop_span,
-                        pass: "vectorize",
-                        status: OptimizationStatus::Rejected,
-                        reason: rej.reason,
+                    let alias_checked = rej.reason == OptimizationReason::PossibleAlias;
+                    explanations.push(LoopExplanation {
+                        note: OptimizationNote {
+                            function: f.name.clone(),
+                            span: rej.span,
+                            loop_span: info.loop_span,
+                            pass: "vectorize",
+                            status: OptimizationStatus::Rejected,
+                            reason: rej.reason,
+                        },
+                        affected,
+                        target_forms: Vec::new(),
+                        alias: if alias_checked {
+                            "may_alias"
+                        } else {
+                            "not_evaluated"
+                        },
+                        alias_checked,
                     });
                 }
                 PlanOutcome::Ignored => {}
             }
         }
         if apply {
-            for acc in accepted {
-                lower_plan(f, &acc);
+            for (index, acc) in accepted {
+                let forms = lower_plan(f, &acc, explain);
+                if explain {
+                    explanations[index].target_forms = forms;
+                }
             }
         }
     }
-    notes
+    explanations
 }
 
 // ---------- понижение плана обратно в IR ----------
@@ -1424,10 +1550,20 @@ fn parse_widening_i64(val: &Val) -> Option<i64> {
 }
 
 /// Разложить успешный план обратно в IR-блоки (нижний уровень E58-05).
-fn lower_plan(f: &mut Func, acc: &Accepted) {
+fn lower_plan(f: &mut Func, acc: &Accepted, collect_forms: bool) -> Vec<String> {
     let plan = &acc.plan;
     let elem = plan.elem;
     let loop_span = plan.loop_span;
+    // Границы изменений preheader и новых блоков: по ним collect_vector_forms
+    // находит операции, созданные именно этим понижением (этап 51, E51-01).
+    let pre_start = if collect_forms {
+        f.blocks
+            .get(acc.preheader.0)
+            .map(|b| b.insts.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
 
     // Предварительно распределяем слоты, которые нужны ссылками в теле.
     let all_ones_slot = if plan.needs_all_ones {
@@ -1722,6 +1858,49 @@ fn lower_plan(f: &mut Func, acc: &Accepted) {
         });
     }
     func.blocks.extend(new_blocks);
+    let mut forms = Vec::new();
+    if collect_forms {
+        collect_vector_forms(f, acc.preheader, pre_start, base_blocks, &mut forms);
+    }
+    forms
+}
+
+/// Имена операций `avx.*`/`sse.*`, реально созданных понижением плана:
+/// добавленные инструкции preheader и новые блоки (с `base_blocks`), в
+/// порядке появления, без дублей.
+fn collect_vector_forms(
+    f: &Func,
+    preheader: BlockId,
+    pre_start: usize,
+    base_blocks: usize,
+    out: &mut Vec<String>,
+) {
+    let mut record = |op: &str| {
+        if (op.starts_with("avx.") || op.starts_with("sse.")) && !out.iter().any(|seen| seen == op)
+        {
+            out.push(op.to_string());
+        }
+    };
+    if let Some(block) = f.blocks.get(preheader.0) {
+        for inst in block.insts.iter().skip(pre_start) {
+            if let Rvalue::Builtin { op, .. } = inst_value(inst) {
+                record(op);
+            }
+        }
+    }
+    for block in f.blocks.iter().skip(base_blocks) {
+        for inst in &block.insts {
+            if let Rvalue::Builtin { op, .. } = inst_value(inst) {
+                record(op);
+            }
+        }
+    }
+}
+
+fn inst_value(inst: &Inst) -> &Rvalue {
+    match &inst.kind {
+        InstKind::Assign { value, .. } | InstKind::Eval { value } => value,
+    }
 }
 
 fn tree_sum(names: &[SlotId], sfx: &str, span: Span) -> Val {
@@ -1860,5 +2039,124 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].reason, OptimizationReason::PossibleAlias);
         assert_eq!(before, crate::ir::dump(&m));
+    }
+
+    #[test]
+    fn run_explained_reports_forms_affected_and_alias() {
+        let m = module(ELEMENTWISE);
+        let before = crate::ir::dump(&m);
+        let explained = analyze_explained(&m, target::active(), Options::default());
+        assert_eq!(
+            before,
+            crate::ir::dump(&m),
+            "analyze_explained не меняет модуль"
+        );
+        assert_eq!(explained.len(), 1);
+        let e = &explained[0];
+        assert_eq!(e.note.status, OptimizationStatus::Applied);
+        assert_eq!(e.alias, "proven_independent");
+        assert!(e.alias_checked);
+        let ops: Vec<&str> = e.affected.iter().map(|(op, _)| op.as_str()).collect();
+        for expected in ["load.f64", "f64.add", "store.f64"] {
+            assert!(ops.contains(&expected), "нет {expected} в {ops:?}");
+        }
+        assert!(
+            !ops.iter().any(|op| *op == "i64.lt" || *op == "i64.add"),
+            "каркас индукции не должен попадать в affected: {ops:?}"
+        );
+        for (op, span) in &e.affected {
+            assert!(span.line >= 1 && span.col >= 1, "{op}: {span:?}");
+        }
+        for form in ["avx.load_pd", "avx.add_pd", "avx.store_pd"] {
+            assert!(
+                e.target_forms.iter().any(|f| f == form),
+                "нет {form}: {:?}",
+                e.target_forms
+            );
+        }
+        let forms = e.target_forms.clone();
+        let mut m1 = module(ELEMENTWISE);
+        let mut m2 = module(ELEMENTWISE);
+        let ex = run_explained(&mut m1, target::active(), Options::default());
+        let notes = run(&mut m2, target::active(), Options::default());
+        assert_eq!(ex.len(), notes.len());
+        assert_eq!(ex[0].note.span, notes[0].span);
+        assert_eq!(ex[0].note.reason, notes[0].reason);
+        assert_eq!(ex[0].target_forms, forms);
+        assert_eq!(crate::ir::dump(&m1), crate::ir::dump(&m2));
+    }
+
+    #[test]
+    fn explained_rejections_have_alias_and_empty_forms() {
+        let alias = "(fn _start () void\n\
+          (let (x ptr) (alloc_aligned 64 64))\n\
+          (let (i i64) 0)\n\
+          (while (i64.lt i 8)\n\
+            (store.f64 x (i64.mul i 8)\n\
+              (load.f64 x (i64.mul (i64.sub i 1) 8)))\n\
+            (set i (i64.add i 1)))\n\
+          (sys.exit 0))\n";
+        let explained = analyze_explained(&module(alias), target::active(), Options::default());
+        assert_eq!(explained.len(), 1);
+        assert_eq!(explained[0].note.reason, OptimizationReason::PossibleAlias);
+        assert_eq!(explained[0].alias, "may_alias");
+        assert!(explained[0].alias_checked);
+        assert!(explained[0].target_forms.is_empty());
+        assert!(!explained[0].affected.is_empty());
+
+        let reduction = "(fn _start () void\n\
+          (let (x ptr) (alloc_aligned 64 64))\n\
+          (let (acc f64) 0.0)\n\
+          (let (i i64) 0)\n\
+          (while (i64.lt i 8)\n\
+            (set acc (f64.add acc (load.f64 x (i64.mul i 8))))\n\
+            (set i (i64.add i 1)))\n\
+          (sys.exit 0))\n";
+        let explained = analyze_explained(&module(reduction), target::active(), Options::default());
+        assert_eq!(
+            explained[0].note.reason,
+            OptimizationReason::FloatReassociationDisabled
+        );
+        assert_eq!(explained[0].alias, "not_evaluated");
+        assert!(!explained[0].alias_checked);
+        assert!(explained[0].target_forms.is_empty());
+
+        let explained = analyze_explained(
+            &module(reduction),
+            target::active(),
+            Options { vec_reduce: true },
+        );
+        assert_eq!(explained[0].note.status, OptimizationStatus::Applied);
+        assert_eq!(explained[0].alias, "not_applicable");
+        assert!(!explained[0].alias_checked);
+        assert!(
+            explained[0]
+                .target_forms
+                .iter()
+                .any(|f| f == "avx.reduce_add_pd"),
+            "{:?}",
+            explained[0].target_forms
+        );
+
+        let masked = "(fn _start () void\n\
+          (let (x ptr) (alloc_aligned 64 64))\n\
+          (let (i i64) 0)\n\
+          (while (i64.lt i 8)\n\
+            (let (v f64) (load.f64 x (i64.mul i 8)))\n\
+            (let (r f64) 0.0)\n\
+            (if (f64.gt v 0.0) (set r v))\n\
+            (store.f64 x (i64.mul i 8) r)\n\
+            (set i (i64.add i 1)))\n\
+          (sys.exit 0))\n";
+        let explained = analyze_explained(&module(masked), target::active(), Options::default());
+        assert_eq!(explained[0].note.reason, OptimizationReason::AppliedMasked);
+        assert_eq!(explained[0].alias, "proven_independent");
+        for form in ["avx.cmp_gt_pd", "avx.blendv_pd"] {
+            assert!(
+                explained[0].target_forms.iter().any(|f| f == form),
+                "нет {form}: {:?}",
+                explained[0].target_forms
+            );
+        }
     }
 }

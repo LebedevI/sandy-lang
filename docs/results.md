@@ -1968,3 +1968,49 @@ ELF/ISA 0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`).
   `docs/architecture/multi-target-design.md`; `docs/README.md`; `README.md`;
   `STATUS.md`; `docs/plans/stage-59.md`, `docs/plans/README.md`;
   `docs/ci.md`.
+
+## Этап 51, подэтап E51-01 — журналы объяснений оптимизаций в проходах — 26.12.2026
+
+GitHub Actions: run дополняется после push; локально `CI OK`.
+
+* **Код** (additive, поведение/IR/`.asm` не меняются):
+  * `src/ir/plan.rs` — `Plan.alias_checked` (есть и загрузки, и записи —
+    проверка `independent_access` выполнялась);
+  * `src/ir/loops.rs` — `LoopExplanation { note, affected, target_forms, alias,
+    alias_checked }`, `analyze_explained` (модуль не меняется, понижение на
+    внутренней копии), `run_explained`; `run`/`analyze` делегируют и
+    возвращают прежние `Vec<OptimizationNote>`; `affected` — операции тела
+    цикла (`load.*`/`store.*`, `f32.*`/`f64.*`, `i64.to_f32`/`i64.to_f64`,
+    без каркаса индукции; пары `(операция, span)` без дублей); `target_forms`
+    — фактические `avx.*`/`sse.*`-операции, созданные `lower_plan` (новые
+    блоки + добавленные инструкции preheader), в порядке появления;
+    `alias`: `proven_independent` (`alias_checked`), `not_applicable`
+    (например редукция без store), `may_alias` (`possible_alias`),
+    `not_evaluated`;
+  * `src/ir/inline.rs` — `PASS_INLINE`, `InlineSite { function, span, callee,
+    kind: explicit|auto }`, `run_logged` (`sites.len() == числу раскрытий`);
+    `run` делегирует;
+  * `src/ir/opt.rs` — `PassSite { function, pass, span }`, константы
+    `PASS_COMMUTATIVE`/`PASS_MUL_ADD`/`PASS_LEFT_SPINE`/`PASS_SELECT_DIAMOND`/
+    `PASS_HOIST`/`PASS_LATCH` (`commutative_canonicalization`, `mul_add_fusion`,
+    `left_spine_coalescing`, `select_diamond`, `loop_invariant_hoisting`,
+    `latch_increment_deferral`), `optimize_logged -> (Stats, Vec<PassSite>)`;
+    `optimize`/`optimize_opts` делегируют; `sites.len()` равен сумме счётчиков
+    `Stats` (hoist — каждая поднятая инструкция, select — ромб, latch — латч).
+* **Инварианты**: `.asm` 29 исходников побайтово совпали со сборкой HEAD
+  `d7ee9bf` (`git worktree`; `02_while_sum` `a2c910f1…`, `03_vec8f`
+  `304c14ed…`); `--dump-spec` без изменений (38 126 Б, sha256 `c4f54d7f…`);
+  `--opt-report` схема 1 и отчёт сборки схемы 3 не тронуты; `dump`
+  журнального и обычного пути совпадает.
+* **Тесты**: 5 unit-тестов (`ir::opt` 2 — `sites.len() == ΣStats` на 6
+  программах и точный `span` строки 1 у `mul_add_fusion`; `ir::inline` 1 —
+  `explicit`/`auto`, `callee`, строки вызовов 5/6, `--no-inline`; `ir::loops`
+  2 — `affected`/`target_forms`/`alias` для elementwise/masked/reduction и
+  `possible_alias`); всего **524 теста, 70 suites** (474 интеграционных + 50
+  unit); `status.py --write` (`tests: 524`, `src_loc: 30 826`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`,
+  `cargo test --no-fail-fast` — 0 failed; `env -u DISPLAY ./scripts/ci.sh` —
+  `CI OK`.
+* **Документы**: `README.md` (счётчики, таблица модулей `src/ir/`, абзац
+  E51-01), `STATUS.md`, `docs/ci.md`, `docs/plans/stage-51.md` (E51-01
+  закрыт), `docs/plans/README.md`, `docs/plans/ROADMAP-AI.md`.
