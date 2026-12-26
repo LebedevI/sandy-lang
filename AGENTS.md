@@ -57,7 +57,9 @@ RTK (Rust Token Killer) is a CLI proxy that filters command output to save token
    §7 память и `--bounds-check`, §8 ABI и автовекторизация, §9 диагностика,
    §10 CLI, `--dump-spec`, `--context`/`--dump-capabilities` и `--llm --verify`
    (§10.1–10.4), §12 чек-лист генератора кода, §13 эталонная модель
-   (`slref`/`slgen`/`sldiff`).
+   (`slref`/`slgen`/`sldiff`), §14 стандартная библиотека `lib/std.sl`
+   (константы syscall, память/строки/`pnum`/`pfx`/`write_all`, ГПСЧ, futex;
+   файл без `_start`, подключается `(import "../lib/std.sl")`).
 5. `ARCH.md` — только как контекст задачи; актуальное поведение сверяй с
    компилятором.
 

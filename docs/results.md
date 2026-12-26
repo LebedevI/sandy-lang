@@ -2552,3 +2552,36 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`, MCP, AI-документация);
   ручная проверка `--llm --verify --allow-exec` на `main.sl` с импортом —
   `status: verified`; GitHub Actions run 51936164584 (`9538dd7`) — success.
+
+## Этап 54, пункт E54-06 — стандартная библиотека `lib/std.sl` — 26.12.2026
+
+* **Что сделано**: новый `lib/std.sl` — обычная программа на SandyLang без
+  `_start` (подключается относительным импортом, проверяется в составе
+  программы с точкой входа). Состав: 12 констант (`O_RDONLY 0`, `O_WRONLY 1`,
+  `O_RDWR 2`, `O_CREAT 64`, `O_TRUNC 512`, `O_APPEND 1024`, `FILE_MODE 420`,
+  `SOCK_STREAM 1`, `SOCK_NONBLOCK 2049`, `MAP_PRIVATE 2`, `MAP_ANONYMOUS 32`,
+  `PROT_RW 3`); `memzero`, `memcpy`, `memeq`; `strlen_c`, `strcmp_c`,
+  `strtol`; `write_all` (цикл по частичным записям, `0` или `-errno`),
+  `pdec_at`/`pnum` (включая `0`, отрицательные и `i64::MIN`), `pfx`
+  (6 цифр дробной части, усечение); `rng_next` (Xorshift64, маска
+  `0x7FFFFFFFFFFFFFFF`), `rng_f32`; `wait_ne` (`atomic.load_i64` +
+  `sys.futex_wait`), `wake_all`. Новых операций/рантайма/ABI нет; `src/` не
+  менялся.
+* **Спецификация/документация**: новый SPEC §14 (таблица констант и функций,
+  пример импорта), чек-лист п.27, раздел «Стандартная библиотека» и пример
+  импорта в `README.md`, `§14` в `AGENTS.md`; `docs/plans/*`, `STATUS.md`.
+* **Тесты**: `tests/fixtures/std_use.sl` проверяет все константы и каждый
+  хелпер с границами (`0`, отрицательные, `memcpy`/`memeq` 0 байт, `strtol`
+  без цифр, `pnum` для `i64::MIN`, `pfx` 0/1.5/-2.25/0.125, `write_all` на
+  файле и `-9` на плохом fd, детерминизм и диапазон ГПСЧ, futex-ожидание с
+  воркером) и печатает ожидаемый stdout. +1 e2e в `tests/e2e_stage54.rs`
+  (всего 30): default/`--bounds-check`/`--strip` дают одинаковый stdout и код
+  0, `--bounds-check` без PANIC, `--llm --check` — `status: ok`, `std_use.tmp`
+  содержит `hello world`. Итого **586 тестов (525 интеграционных + 61 unit),
+  73 suites, 67 тест-файлов**; `src_loc` 32 525, `examples` 6 (без пополнения).
+* **Инварианты**: компилятор не менялся — baseline `.asm` 29/29 прежний
+  (сводный sha256
+  `d47f103b4ef038f580e4c2547c9845797e1de7479a53b139487bb5a1c4803e1f`),
+  `--dump-spec` 38 939 Б sha
+  `826b33898d16fed70f63e64d864a84ebdbf433343bbce2a385dff0cb98a2e431`;
+  `operations` 176, `types` 11, `spec_version` 4 не менялись.

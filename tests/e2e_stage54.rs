@@ -1317,3 +1317,85 @@ fn dump_spec_lists_import_form() {
         "grammar.program не упоминает импорт"
     );
 }
+
+// ---------- E54-06: стандартная библиотека lib/std.sl ----------
+
+const STDLIB_STDOUT: &str = "\
+const=ok
+mem=ok
+str=ok
+0|-42|123456789|-9223372036854775808
+-987
+0.000000|1.500000|-2.250000|0.125000
+io=ok
+rng=ok
+futex=ok
+std ok
+";
+
+/// lib/std.sl: тестовая программа tests/fixtures/std_use.sl импортирует его,
+/// проверяет каждый хелпер и границы; натив в default/--bounds-check/--strip
+/// даёт один и тот же stdout, код 0, --bounds-check без PANIC; --strip не
+/// меняет результат; --llm --check — status ok.
+#[test]
+fn std_library_helpers_work_in_all_modes() {
+    let dir = workdir("e54_06_std");
+    let tree = dir.join("tree");
+    std::fs::create_dir_all(tree.join("tests/fixtures")).unwrap();
+    std::fs::create_dir_all(tree.join("lib")).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("lib/std.sl"),
+        tree.join("lib/std.sl"),
+    )
+    .unwrap();
+    let entry = tree.join("tests/fixtures/std_use.sl");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/std_use.sl"),
+        &entry,
+    )
+    .unwrap();
+
+    let out = Command::new(BIN)
+        .arg(&entry)
+        .args(["--llm", "--check"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let check = String::from_utf8_lossy(&out.stdout);
+    assert!(check.contains("\"status\":\"ok\""), "{check}");
+
+    for (label, extra) in [
+        ("default", Vec::<&str>::new()),
+        ("bounds", vec!["--bounds-check"]),
+        ("strip", vec!["--strip"]),
+    ] {
+        let exe = dir.join(format!("std_use_{label}"));
+        let out = Command::new(BIN)
+            .arg(&entry)
+            .args(&extra)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("компилятор");
+        assert!(
+            out.status.success(),
+            "{label}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let run_out = Command::new(&exe).current_dir(&dir).output().expect("ELF");
+        let code = run_out.status.code().expect("сигнал");
+        let stdout = String::from_utf8_lossy(&run_out.stdout);
+        let stderr = String::from_utf8_lossy(&run_out.stderr);
+        assert_eq!(code, 0, "{label}: stderr={stderr:?} stdout={stdout:?}");
+        assert_eq!(stdout, STDLIB_STDOUT, "{label}");
+        assert!(stderr.is_empty(), "{label}: stderr={stderr:?}");
+        let written = std::fs::read_to_string(dir.join("std_use.tmp")).unwrap();
+        assert_eq!(written, "hello world", "{label}");
+        std::fs::remove_file(dir.join("std_use.tmp")).unwrap();
+    }
+}
