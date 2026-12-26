@@ -1922,7 +1922,7 @@ GitHub Actions: run 51826059693 — success (`87efd04`).
 
 ## Этап 59, подэтап E59-02 (59б) — ADR-001 и переносимые операции `vec.*` — 25.12.2026
 
-GitHub Actions: run дополняется после push; локально `CI OK` (44/44 сборок,
+GitHub Actions: run 51896489426 — success (`35d18d8`); локально `CI OK` (44/44 сборок,
 ELF/ISA 0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`).
 
 * **ADR-001**: [`docs/architecture/adr-001-vec-types-and-128bit-target.md`](../architecture/adr-001-vec-types-and-128bit-target.md)

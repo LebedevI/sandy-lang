@@ -77,5 +77,4 @@ IR-билдер/верификатор (переносимая операция 
 изменились; тесты — `tests/e2e_stage59b.rs` (10 тестов) + unit-тесты `vec.rs`
 и `ir::types`; всего 519 тестов (474 интеграционных + 45 unit), 70 suites;
 `scripts/ci.sh` — `CI OK` (44/44 сборок, ELF/ISA 0, детерминизм, `sldiff`
-L1–L6 `ok=4 fail=0`); GitHub Actions run дополняется в `docs/results.md`
-после push.
+L1–L6 `ok=4 fail=0`); GitHub Actions run 51896489426 — success (`35d18d8`).
