@@ -2381,3 +2381,8 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   `README.md`, `STATUS.md` (`status.py --write`), `docs/ci.md`,
   `docs/ai/language-spec.json` (`ai-docs.py --write`), `tests/e2e_stage55/58`
   (константы `--dump-spec` 38 153 Б / `059bf1a6…`).
+* **Проверки**: `cargo fmt --check`, `cargo build --release`, `env -u DISPLAY
+  cargo test` — 564 passed / 0 failed / 73 suites; `env -u DISPLAY
+  ./scripts/ci.sh` — `CI OK` (44/44 сборок, `check-elf` 44/0, детерминизм,
+  `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`, MCP, AI-документация);
+  GitHub Actions run 51925280051 (`2f62b4f`) — success.
