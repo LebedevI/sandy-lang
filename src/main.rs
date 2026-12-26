@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use sandyc::diagnostic::{Diagnostic, DiagnosticCode, Stage, render_report};
 use sandyc::optnote::OptimizationNote;
 use sandyc::{
-    backend, context, ir, lexer, limits, optreport, parser, platform, sema, spec, target, verify,
+    backend, context, explain, ir, lexer, limits, optreport, parser, platform, sema, spec, target,
+    verify,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,7 @@ struct Options {
     strip: bool,
     verify: bool,
     opt_report: bool,
+    explain: bool,
     allow_exec: bool,
     compile_timeout_ms: Option<u64>,
     compile_memory_bytes: Option<u64>,
@@ -83,6 +85,7 @@ const USAGE_BODY: &str = "\
   sandyc <файл.sl> --llm --opt-report
          [--compile-timeout-ms N] [--compile-memory-bytes N]
          [--timeout-ms N] [--memory-bytes N] [--max-steps N] [--max-output-bytes N]
+  sandyc [<файл.sl>] --llm --explain
   sandyc --dump-spec
   sandyc --llm --context [<файл.sl>] [--token-budget N]
   sandyc [--llm] --dump-capabilities
@@ -116,6 +119,17 @@ const USAGE_BODY: &str = "\
                   null; артефакты не создаются, nasm/ld не запускаются; несовместим
                   с -o, -S, --check, --dump-spec, --context, --dump-capabilities,
                   --bounds-check, --strip, --verify и -v
+  --explain       объяснение оптимизаций (схема 1, kind: explain, только с
+                  --llm/--diagnostics=json): без файла — каталог видов
+                  оптимизаций, 12 причин и 6 ограничений цели; с файлом —
+                  кандидаты автовекторизации (status/reason/category/strategy/
+                  span/loop_span/affected/target_forms/alias/constraints,
+                  estimated_speedup: null) и применённые сайты проходов
+                  инлайна/IR; артефакты не создаются, nasm/ld не запускаются;
+                  несовместим с -o, -S, --check, --dump-spec, --context,
+                  --dump-capabilities, --token-budget, -v, --bounds-check,
+                  --strip, --verify, --opt-report; без файла несовместим с
+                  --no-inline, --no-vec, --vec-reduce
   --verify        верификация программы (только в JSON-режиме --llm или
                   --diagnostics=json): сборка ELF, сравнение с эталонной
                   моделью L1–L5 по exit_status/stdout/stderr; отчёт схемы 1
@@ -228,6 +242,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
     let mut strip = false;
     let mut verify = false;
     let mut opt_report = false;
+    let mut explain = false;
     let mut allow_exec = false;
     let mut compile_timeout_ms: Option<u64> = None;
     let mut compile_memory_bytes: Option<u64> = None;
@@ -321,6 +336,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--strip" => strip = true,
             "--verify" => verify = true,
             "--opt-report" => opt_report = true,
+            "--explain" => explain = true,
             "--allow-exec" => allow_exec = true,
             "--compile-timeout-ms" => {
                 index += 1;
@@ -476,6 +492,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             Some("--vec-reduce")
         } else if strip {
             Some("--strip")
+        } else if explain {
+            Some("--explain")
         } else {
             None
         };
@@ -554,6 +572,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             Some("--strip")
         } else if verify {
             Some("--verify")
+        } else if explain {
+            Some("--explain")
         } else {
             None
         };
@@ -578,6 +598,73 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             ));
         }
     }
+    if explain {
+        let json_mode = llm || diagnostics == DiagnosticsMode::Json;
+        let conflict = if output.is_some() {
+            Some("-o")
+        } else if asm_only {
+            Some("-S")
+        } else if check {
+            Some("--check")
+        } else if dump_spec {
+            Some("--dump-spec")
+        } else if context {
+            Some("--context")
+        } else if dump_capabilities {
+            Some("--dump-capabilities")
+        } else if token_budget.is_some() {
+            Some("--token-budget")
+        } else if verbose {
+            Some("-v")
+        } else if bounds_check {
+            Some("--bounds-check")
+        } else if strip {
+            Some("--strip")
+        } else if verify {
+            Some("--verify")
+        } else if opt_report {
+            Some("--opt-report")
+        } else {
+            None
+        };
+        if let Some(other) = conflict {
+            return Err(cli_diagnostic_details(
+                DiagnosticCode::CliConflict,
+                format!("`--explain` несовместим с `{other}`"),
+                &[
+                    ("flag", "--explain".to_string()),
+                    ("conflicts_with", other.to_string()),
+                ],
+            ));
+        }
+        if input.is_none() && (no_inline || no_vec || vec_reduce) {
+            let other = if no_inline {
+                "--no-inline"
+            } else if no_vec {
+                "--no-vec"
+            } else {
+                "--vec-reduce"
+            };
+            return Err(cli_diagnostic_details(
+                DiagnosticCode::CliConflict,
+                format!("`--explain` без входного файла несовместим с `{other}`"),
+                &[
+                    ("flag", "--explain".to_string()),
+                    ("conflicts_with", "input".to_string()),
+                ],
+            ));
+        }
+        if !json_mode {
+            return Err(cli_diagnostic_details(
+                DiagnosticCode::CliUsage,
+                "`--explain` допустим только в JSON-режиме (`--llm` или `--diagnostics=json`)",
+                &[
+                    ("reason", "explain_requires_json_mode".to_string()),
+                    ("option", "--explain".to_string()),
+                ],
+            ));
+        }
+    }
     if dump_spec
         && (input.is_some()
             || output.is_some()
@@ -589,7 +676,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || vec_reduce
             || strip
             || context
-            || dump_capabilities)
+            || dump_capabilities
+            || explain)
     {
         let conflicts_with = if input.is_some() {
             "input"
@@ -611,6 +699,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--strip"
         } else if context {
             "--context"
+        } else if explain {
+            "--explain"
         } else {
             "--dump-capabilities"
         };
@@ -633,7 +723,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || no_vec
             || vec_reduce
             || strip
-            || context)
+            || context
+            || explain)
     {
         let conflicts_with = if input.is_some() {
             "input"
@@ -653,6 +744,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--vec-reduce"
         } else if strip {
             "--strip"
+        } else if explain {
+            "--explain"
         } else {
             "--context"
         };
@@ -673,7 +766,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             || no_inline
             || no_vec
             || vec_reduce
-            || strip)
+            || strip
+            || explain)
     {
         let conflicts_with = if output.is_some() {
             "-o"
@@ -689,6 +783,8 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--no-vec"
         } else if vec_reduce {
             "--vec-reduce"
+        } else if explain {
+            "--explain"
         } else {
             "--strip"
         };
@@ -711,7 +807,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             ],
         ));
     }
-    if !dump_spec && !dump_capabilities && !context && input.is_none() {
+    if !dump_spec && !dump_capabilities && !context && !explain && input.is_none() {
         return Err(cli_diagnostic_details(
             DiagnosticCode::CliUsage,
             "не указан входной файл `.sl`",
@@ -761,6 +857,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         strip,
         verify,
         opt_report,
+        explain,
         allow_exec,
         compile_timeout_ms,
         compile_memory_bytes,
@@ -863,6 +960,27 @@ fn main() {
                 vec_reduce: opts.vec_reduce,
             },
         );
+        println!("{}", report.json);
+        if !report.ok {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if opts.explain {
+        let report = match opts.input.as_deref() {
+            None => explain::ExplainReport {
+                json: explain::catalog(),
+                ok: true,
+            },
+            Some(input) => explain::build(
+                input,
+                explain::Options {
+                    auto_inline: !opts.no_inline,
+                    vectorize: !opts.no_vec,
+                    vec_reduce: opts.vec_reduce,
+                },
+            ),
+        };
         println!("{}", report.json);
         if !report.ok {
             std::process::exit(1);

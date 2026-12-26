@@ -737,7 +737,7 @@ fn opt_report_cli_conflicts_and_capability() {
     let caps =
         parse_json(&String::from_utf8(run(&["--dump-capabilities"], &repo()).stdout).unwrap());
     assert!(caps.get("capabilities").get("opt_report").bool());
-    assert!(!caps.get("capabilities").get("explain").bool());
+    assert!(caps.get("capabilities").get("explain").bool());
 }
 
 fn run_loop(args: &[&str]) -> Output {

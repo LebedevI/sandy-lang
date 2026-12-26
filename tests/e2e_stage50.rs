@@ -1560,7 +1560,12 @@ fn verify_spec_capabilities_and_context_updated() {
     assert_eq!(capabilities.get("verify").bool(), true);
     let ai_commands = spec.get("unsupported").get("ai_commands").strings();
     assert!(!ai_commands.iter().any(|cmd| cmd.starts_with("--verify")));
-    assert!(ai_commands.iter().any(|cmd| cmd.starts_with("--explain")));
+    assert!(
+        !ai_commands.iter().any(|cmd| cmd.starts_with("--explain")),
+        "этап 51 реализовал --explain: {ai_commands:?}"
+    );
+    assert!(ai_commands.iter().any(|cmd| cmd.starts_with("MCP")));
+    assert!(ai_commands.iter().any(|cmd| cmd.starts_with("docs/ai/*")));
 
     let out = invoke(&dir, &["--dump-capabilities"]);
     assert_eq!(out.status.code(), Some(0));

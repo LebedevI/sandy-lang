@@ -59,7 +59,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/suggestions.rs` | 792 | структурированные исправления (этап 49): `SuggestionKind` (21 вид), `suggestions_for(code, details)`, `nearest`/`did_you_mean`, примеры конверсий из `BUILTIN_OPS` |
 | `src/sema.rs` | 2 185 | отсортированная `BUILTIN_OPS`: **176** операций (171 архитектурная + 5 переносимых `vec.*`), бинарный поиск в `builtin_sig()`; `expr_ty_hint`/вывод `T` для `vec.*` (E59-02); лимиты ABI `MAX_INT_PARAMS`/`MAX_VEC_PARAMS`; полные `details` и устранение каскадов |
 | `src/vec.rs` | 162 | переносимые операции `vec.*` (E59-02, ADR-001): имена, арность, `ELEM_TYPES`, `concrete_sig`, схема `params`/`result`, `elem(T)` |
-| `src/spec.rs` | 901 | versioned JSON-манифест схемы 4: типы, операции с категориями (у `vec.*` — параметрический вид `T`/`elem(T)`, `type_parameter`/`type_arguments`), каталоги, грамматика, семантика, память, лимиты (включая `verification`), автовекторизация, неподдерживаемое, `capabilities`; `pub(crate)`-построители секций |
+| `src/spec.rs` | 897 | versioned JSON-манифест схемы 4: типы, операции с категориями (у `vec.*` — параметрический вид `T`/`elem(T)`, `type_parameter`/`type_arguments`), каталоги, грамматика, семантика, память, лимиты (включая `verification`), автовекторизация, неподдерживаемое, `capabilities`; `pub(crate)`-построители секций |
 | `src/context.rs` | 735 | контекстная помощь LLM (этап 48): глобальный и локальный контекст `--context` (схема 1), 5 проверяемых примеров (пример `vec8f_loop` — на переносимых `vec.*`), бюджет токенов `ceil(len/4)` и усечение, `--dump-capabilities` |
 | `src/ir/` | 8 892 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла, `defer_latch_increment`); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями; журналы объяснений (E51-01): `loops::analyze_explained`/`run_explained` (`LoopExplanation`: `affected`/`target_forms`/`alias`/`alias_checked`), `inline::run_logged` (`InlineSite`), `opt::optimize_logged` (`PassSite`, 6 стабильных id проходов) |
 | `src/backend/mod.rs` | 58 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`, `emit_ir`), `Artifact`, `EmitOptions`, `active()` |
@@ -72,8 +72,8 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/platform/mod.rs` | 9 | платформенный слой (этап 56): ОС/ABI-зависимые части отдельно от backend |
 | `src/platform/linux_x86_64.rs` | 118 | тулчейн linux/x86-64: `find_assembler`/`find_linker` (`SANDY_NASM`/`SANDY_LD`), `assemble` (`nasm -f elf64`), `link` (`ld`, `--strip`), `ToolRun` |
 | `src/codegen.rs` | 10 | совместимый реэкспорт `backend::x86_64::codegen` (этап 56) |
-| `src/main.rs` | 1 232 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`, `--verify`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL; конвейер `sema → ir::build → ir::inline → ir::loops → backend::active().emit_ir` (флаг `--ir` удалён в E58-07), тулчейн — `platform::linux_x86_64` |
-| `src/lib.rs` | 34 | библиотека компилятора: общие модули для CLI и эталонной модели |
+| `src/main.rs` | 1 350 | CLI (`--llm`, `--context`, `--dump-capabilities`, `--diagnostics=json`, `--strip`, `--verify`), справка в stdout, единый text/JSON-отчёт, `details` CLI/IO/TOOL; конвейер `sema → ir::build → ir::inline → ir::loops → backend::active().emit_ir` (флаг `--ir` удалён в E58-07), тулчейн — `platform::linux_x86_64` |
+| `src/lib.rs` | 36 | библиотека компилятора: общие модули для CLI и эталонной модели |
 | `src/interp.rs` | 1 388 | эталонная модель семантики: L1 (`eval`) и интерпретатор AST L2–L5 (`run_program`, `eval_hint` для `vec.*`, лимиты шагов и вывода) |
 | `src/memory.rs` | 165 | модель памяти L3: регионы, `alloc_aligned` по месту вызова, read-only литералы, `MAX_MEMORY` |
 | `src/simd.rs` | 769 | модель SIMD L4: `vec*` (включая `eval_vec` для слоя 1 `vec.*`), `sse.*`/`avx.*`/`aes.*`/`sse4.crc32_u64` |
@@ -671,6 +671,23 @@ sema → ir::build → verify → inline::run_logged → verify → loops::run_e
 исчерпывающий `match` по 12 причинам; 5 unit-тестов; поведение, `.asm` 29/29
 и `--dump-spec` (38 126 Б, `c4f54d7f…`) не изменились; всего 529 тестов (474
 интеграционных + 55 unit), 70 suites, `src` — 46 файлов, 31 376 строк.
+
+Этап 51, E51-03 (закрыт 26.12.2026): CLI-флаг `--explain` (`Options::explain`)
+— только в JSON-режиме (`--llm` или `--diagnostics=json`); конфликты
+`E_CLI_CONFLICT` с `-o`, `-S`, `--check`, `--dump-spec`, `--context`,
+`--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`,
+`--verify`, `--opt-report` и без файла с `--no-inline`/`--no-vec`/
+`--vec-reduce` (`conflicts_with: "input"`); место проверки — после
+`--opt-report` и до `--dump-spec`; без файла печатается `explain::catalog()`,
+с файлом — `explain::build(...)`, один JSON-объект в stdout, код 0/1,
+артефактов нет; справка (`USAGE_BODY`) дополнена `sandyc [<файл.sl>] --llm
+--explain` и описанием опции. `src/spec.rs`: `capabilities.explain: true`
+(по-прежнему 19 полей), `unsupported.ai_commands` — `MCP-сервер (этап 52)` и
+`docs/ai/* (этап 53)`; `--dump-spec` — 38 099 Б, sha256 `b235aa4b…` (новые
+`SPEC_BYTES`/`SPEC_SHA256` в `e2e_stage55`/`e2e_stage58`); `SPEC_VERSION` 4 и
+`REPORT_SCHEMA_VERSION` 3 не менялись; `e2e_stage46` — A46-06 (`--explain`
+реализован); всего 529 тестов (474 интеграционных +
+55 unit), 70 suites, `src` — 46 файлов, 31 490 строк.
 
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:

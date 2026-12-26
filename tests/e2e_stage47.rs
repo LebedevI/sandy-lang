@@ -755,7 +755,18 @@ fn dump_spec_v3_sections_complete() {
             .any(|cmd| cmd.starts_with("--dump-capabilities")),
         "этап 48 реализовал --dump-capabilities: {ai_commands:?}"
     );
-    assert!(ai_commands.iter().any(|cmd| cmd.starts_with("--explain")));
+    assert!(
+        !ai_commands.iter().any(|cmd| cmd.starts_with("--explain")),
+        "этап 51 реализовал --explain: {ai_commands:?}"
+    );
+    assert!(
+        ai_commands.iter().any(|cmd| cmd.starts_with("MCP")),
+        "MCP (этап 52) должен остаться в ai_commands: {ai_commands:?}"
+    );
+    assert!(
+        ai_commands.iter().any(|cmd| cmd.starts_with("docs/ai/*")),
+        "docs/ai/* (этап 53) должен остаться в ai_commands: {ai_commands:?}"
+    );
 
     // capabilities
     let capabilities = json.get("capabilities");
@@ -771,13 +782,14 @@ fn dump_spec_v3_sections_complete() {
         "inline",
         "context",
         "dump_capabilities",
+        "explain",
     ] {
         assert!(
             capabilities.get(key).bool(),
             "capabilities.{key} должен быть true"
         );
     }
-    for key in ["explain", "mcp", "docs_ai"] {
+    for key in ["mcp", "docs_ai"] {
         assert!(
             !capabilities.get(key).bool(),
             "capabilities.{key} должен быть false"

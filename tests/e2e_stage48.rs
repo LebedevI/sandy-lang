@@ -929,13 +929,14 @@ fn dump_capabilities_matches_spec() {
         "bounds_check",
         "auto_vectorization",
         "inline",
+        "explain",
     ] {
         assert!(
             capabilities.get(key).bool(),
             "capabilities.{key} должен быть true"
         );
     }
-    for key in ["explain", "mcp", "docs_ai"] {
+    for key in ["mcp", "docs_ai"] {
         assert!(
             !capabilities.get(key).bool(),
             "capabilities.{key} должен быть false"
@@ -965,7 +966,7 @@ fn dump_capabilities_matches_spec() {
             "\"context\":true",
             "\"verify\":true",
             "\"opt_report\":true",
-            "\"explain\":false",
+            "\"explain\":true",
             "\"dump_capabilities\":true",
             "\"mcp\":false",
             "\"docs_ai\":false",
@@ -979,7 +980,7 @@ fn dump_capabilities_matches_spec() {
     assert_eq!(
         capabilities.keys().len(),
         19,
-        "неожиданное число полей capabilities (этап 57 добавил opt_report)"
+        "неожиданное число полей capabilities (этап 51 добавил explain — значение, не поле)"
     );
 }
 

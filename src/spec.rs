@@ -772,11 +772,7 @@ pub(crate) fn unsupported_json() -> String {
             "alloc_aligned в inline fn",
             "вызов inline fn в условии while"
         ]),
-        json_str_array(&[
-            "--explain (этап 51)",
-            "MCP-сервер (этап 52)",
-            "docs/ai/* (этап 53)"
-        ])
+        json_str_array(&["MCP-сервер (этап 52)", "docs/ai/* (этап 53)"])
     );
     out.push('}');
     out
@@ -794,7 +790,7 @@ pub(crate) fn capabilities_json() -> String {
     );
     let _ = write!(
         out,
-        "\"context\":true,\"verify\":true,\"opt_report\":true,\"explain\":false,\"dump_capabilities\":true,\"mcp\":false,\"docs_ai\":false,"
+        "\"context\":true,\"verify\":true,\"opt_report\":true,\"explain\":true,\"dump_capabilities\":true,\"mcp\":false,\"docs_ai\":false,"
     );
     let _ = write!(
         out,

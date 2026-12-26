@@ -1,6 +1,6 @@
 # Этап 51. Объяснимость оптимизаций
 
-Статус: **в работе (E51-01 и E51-02 закрыты 26.12.2026; E51-03…E51-05 запланированы)**.
+Статус: **в работе (E51-01…E51-03 закрыты 26.12.2026; E51-04…E51-05 запланированы)**.
 Основание: [`docs/plans/ROADMAP-AI.md`](ROADMAP-AI.md) (этап 51),
 [`docs/audit-stage-46.md`](../audit-stage-46.md) (пробел `A46-06`),
 [`ARCH.md`](../../ARCH.md) §9; предшественники — этап 57 (`--llm --opt-report`,
@@ -281,7 +281,7 @@ explain` в `src/lib.rs`: `EXPLAIN_SCHEMA_VERSION` 1, `KIND = "explain"`,
 интеграционных + 55 unit), 70 suites; `scripts/ci.sh` — `CI OK`; GitHub
 Actions run 51901192520 — success (`750b06d`).
 
-### E51-03. CLI, `--dump-spec`/`capabilities` и справка
+### E51-03. CLI, `--dump-spec`/`capabilities` и справка — [x] закрыт 26.12.2026
 
 * `src/main.rs`: флаг `--explain` (`Options::explain: bool`), правила как у
   `--opt-report`:
@@ -315,6 +315,33 @@ Actions run 51901192520 — success (`750b06d`).
   `SPEC_SHA256`; `docs/results.md` — новый размер/sha.
 * `--context`/`--dump-capabilities`/отчёт сборки/`--opt-report`: формат не
   меняется (меняются только значения `explain` и списка `ai_commands`).
+
+**Результат E51-03 (26.12.2026):** `src/main.rs` — `Options::explain`,
+разбор `--explain`; в `parse_args` проверки идут в порядке `verify` →
+verify-only опции → `--opt-report` → `--explain` → `--dump-spec` →
+`--dump-capabilities` → `--context` → `--token-budget` → `missing_input`
+(в каждый блок добавлено `explain`); конфликты `E_CLI_CONFLICT` (`flag:
+"--explain"`, `conflicts_with`: `-o`, `-S`, `--check`, `--dump-spec`,
+`--context`, `--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`,
+`--strip`, `--verify`, `--opt-report`; без файла — `--no-inline`/`--no-vec`/
+`--vec-reduce` с `conflicts_with: "input"`); без JSON-режима — `E_CLI_USAGE`
+(`reason: "explain_requires_json_mode"`, `option: "--explain"`), код 2;
+ветка `main()`: `explain::catalog()` без файла или `explain::build(input,
+Options{…})`, один JSON-объект в stdout, код 0/1, артефактов нет; справка
+(`USAGE_BODY`) содержит строку `sandyc [<файл.sl>] --llm --explain` и
+описание `--explain`. `src/spec.rs`: `capabilities.explain: true`
+(19 полей и порядок прежние), `unsupported.ai_commands` — только
+`MCP-сервер (этап 52)` и `docs/ai/* (этап 53)`; `--dump-spec` —
+38 099 Б, sha256 `b235aa4b…`; `SPEC_VERSION` 4, `REPORT_SCHEMA_VERSION` 3
+не менялись. Тесты `e2e_stage55`/`e2e_stage58` — новые `SPEC_BYTES`/
+`SPEC_SHA256`; `e2e_stage47`/`e2e_stage48`/`e2e_stage50`/`e2e_stage57` —
+ожидания `explain: true` и нового `ai_commands`; `e2e_stage46` — проба A46-06
+убрала `--explain` из списка отсутствующих команд. Пробы: `--llm --explain` и
+`--diagnostics=json --explain` побайтово равны, повтор детерминирован,
+stderr пуст; ошибки IO/лексер/sema — `status:"error"`, пустые `candidates`/
+`passes`, код 1; `.asm` 29/29 и `--opt-report`/отчёт сборки схемы 3
+побайтово совпали с HEAD `fb0c2b0`; `cargo test` — 529 тестов, 70 suites;
+`scripts/ci.sh` — `CI OK`; GitHub Actions run дополняется после push.
 
 ### E51-04. Тесты `tests/e2e_stage51.rs` + смоук CI
 

@@ -2058,3 +2058,56 @@ GitHub Actions: run 51901192520 — success (`750b06d`); локально `CI OK
 * **Документы**: `README.md` (счётчики, таблица модулей `src/explain.rs`,
   абзац E51-02), `STATUS.md`, `docs/ci.md`, `docs/plans/stage-51.md` (E51-02
   закрыт), `docs/plans/README.md`, `docs/plans/ROADMAP-AI.md`.
+
+## Этап 51, подэтап E51-03 — CLI `--llm --explain`, capabilities и справка — 26.12.2026
+
+GitHub Actions: run дополняется после push; локально `CI OK`.
+
+* **Код**: `src/main.rs` — `Options::explain`, `--explain` в `parse_args`
+  (проверка после `--opt-report` и до `--dump-spec`; в блоки `--verify`,
+  `--opt-report`, `--dump-spec`, `--dump-capabilities`, `--context` и
+  `missing_input` добавлен `explain`), конфликты `E_CLI_CONFLICT`
+  (`flag: "--explain"`, `conflicts_with`: `-o`, `-S`, `--check`,
+  `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`,
+  `--bounds-check`, `--strip`, `--verify`, `--opt-report`; без файла —
+  `--no-inline`/`--no-vec`/`--vec-reduce` → `conflicts_with: "input"`),
+  `E_CLI_USAGE` (`reason: "explain_requires_json_mode"`, `option:
+  "--explain"`) вне JSON-режима; ветка `main()`: `explain::catalog()` при
+  `input.is_none()` или `explain::build(input, explain::Options{auto_inline:
+  !no_inline, vectorize: !no_vec, vec_reduce})`, печать одного JSON-объекта,
+  код 0 при `ok`, 1 при `status: "error"`, артефактов нет; `USAGE_BODY` —
+  строка использования и описание `--explain`.
+* **Манифест**: `src/spec.rs` — `capabilities.explain: true` (19 полей,
+  порядок прежний), `unsupported.ai_commands`: `MCP-сервер (этап 52)`,
+  `docs/ai/* (этап 53)`; `SPEC_VERSION` 4, `REPORT_SCHEMA_VERSION` 3 без
+  изменений; `--dump-spec` — **38 099 Б**, sha256
+  `b235aa4b4fa15b106a5295cccc8a85434711cb8fcb456c8f7be0a065656049cc`;
+  `/tmp/s51oldpre/target/release/sandyc --dump-capabilities` отличается
+  только значением `explain`.
+* **Тесты**: `e2e_stage55`/`e2e_stage58` — новые `SPEC_BYTES` 38 099 и
+  `SPEC_SHA256` `b235aa4b…`; `e2e_stage47` (`ai_commands`: нет `--explain`,
+  есть MCP/`docs/ai/*`; `capabilities.explain` true), `e2e_stage48` (порядок
+  `"explain":true`, 19 полей), `e2e_stage50` (`ai_commands`),
+  `e2e_stage57` (`explain` true); `e2e_stage46` (проба A46-06: `--explain`
+больше не в списке отсутствующих команд); `e2e_stage45` — `src_loc` 31 490, строки
+  `src/spec.rs` 897, `src/main.rs` 1 350, `src/lib.rs` 36. Всего **529
+  тестов, 70 suites** (474 интеграционных + 55 unit).
+* **Пробы**: `--llm --explain` == `--diagnostics=json --explain` (побайтово),
+  повтор детерминирован, stderr пуст, код 0; `--llm --explain
+  examples/03_vec8f.sl` — `status:"ok"`, `scope:"file"`; `b4_axpy_f64.sl` —
+  `candidates:3, applied:1` с `target_forms: ["avx.broadcast_sd",
+  "avx.load_pd", "avx.mul_pd", "avx.add_pd", "avx.store_pd"]`, `alias:
+  "proven_independent"`, `constraints: ["avx_256_vectors"]`; ошибки
+  (отсутствующий файл, лексер, sema) — `schema_version:1, kind:"explain",
+  status:"error"`, `candidates:[]`, `passes:[]`, `diagnostics` схемы 3,
+  код 1, stderr пуст; `--explain` без JSON-режима — код 2, `E_CLI_USAGE`;
+  `--explain --no-inline` без файла — `E_CLI_CONFLICT`, `conflicts_with:
+  "input"`; `-h` содержит `--explain` (2 вхождения).
+* **Инварианты**: `.asm` 29/29 побайтово совпали с HEAD `fb0c2b0`;
+  `--opt-report` и отчёт сборки `--llm` (с `--no-vec`/`--vec-reduce`/
+  `--no-inline`) побайтово совпали со старым бинарником (`/tmp/s51oldpre`).
+* **Проверки**: `cargo fmt`, `cargo build --release`, `cargo test
+  --no-fail-fast` — 0 failed; `env -u DISPLAY ./scripts/ci.sh` — `CI OK`.
+* **Документы**: `README.md`, `STATUS.md`, `docs/ci.md`,
+  `docs/plans/stage-51.md` (E51-03 закрыт), `docs/plans/README.md`,
+  `docs/plans/ROADMAP-AI.md`.

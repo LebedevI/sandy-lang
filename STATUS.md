@@ -28,7 +28,7 @@
 - projects: 16
 - benchmarks: 7
 - src_files: 46
-- src_loc: 31376
+- src_loc: 31490
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -224,6 +224,20 @@
   inline::run_logged → verify → loops::run_explained → verify →
   opt::optimize_logged → verify`; 5 unit-тестов; CLI-флаг `--explain` —
   E51-03; 529 тестов, 70 suites.
+* CLI `--llm --explain` (E51-03, 26.12.2026): `--explain` в `parse_args`
+  (`verify` → verify-only → `--opt-report` → `--explain` → `--dump-spec` →
+  `--dump-capabilities` → `--context` → `--token-budget` → `missing_input`),
+  конфликты `E_CLI_CONFLICT` с `-o`/`-S`/`--check`/`--dump-spec`/`--context`/
+  `--dump-capabilities`/`--token-budget`/`-v`/`--bounds-check`/`--strip`/
+  `--verify`/`--opt-report` и с `--no-inline`/`--no-vec`/`--vec-reduce` без
+  файла (`conflicts_with:"input"`), вне JSON-режима — `E_CLI_USAGE`
+  `explain_requires_json_mode`; `main()` печатает `explain::catalog()` или
+  `explain::build(...)`, код 0/1, артефактов нет; справка обновлена;
+  `capabilities.explain: true` (19 полей), `ai_commands` без `--explain`
+  (MCP и `docs/ai/*`); `--dump-spec` 38 099 Б sha256 `b235aa4b…`;
+  `e2e_stage55`/`e2e_stage58`/`e2e_stage47`/`e2e_stage48`/`e2e_stage50`/
+  `e2e_stage57` обновлены, `e2e_stage46` (A46-06: `--explain` убран из
+проб-пробелов); 529 тестов, 70 suites.
 * IR-путь по умолчанию (E58-07, 25.12.2026): удалены `src/inline.rs`,
   `src/vectorize.rs`, `src/backend/x86_64/peephole.rs` и AST-кодоген в
   `codegen.rs`; флаг `--ir` убран из CLI (неизвестная опция, код 2);
@@ -276,8 +290,8 @@
   точность редукций с `--vec-reduce` не гарантируется (меняется порядок
   округления float).
 * **Диагностика и AI-интерфейс:** предупреждений (warnings) нет — только
-  ошибки; команды `--llm --explain` и MCP не реализованы
-  (этапы 51/52), каталог `docs/ai/*` не создан (этап 53); `--context`
+  ошибки; команда `--llm --explain` реализована (этап 51), MCP не
+  реализован (этап 52), каталог `docs/ai/*` не создан (этап 53); `--context`
   возвращает срез по бюджету токенов (при 4000 по умолчанию полный
   `operations`/`diagnostics_catalog`/`examples` усекаются, полный набор —
   `--token-budget 200000`); у компилятора нет таймаута и лимита памяти

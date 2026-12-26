@@ -18,8 +18,8 @@ const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 
 /// Baseline `--dump-spec` (схема 3) после этапа 57: к `HEAD 0fc8a02` (37 371 Б,
 /// `8a546eb9…`) добавлено ровно поле `capabilities.opt_report: true`.
-const SPEC_BYTES: usize = 38_126;
-const SPEC_SHA256: &str = "c4f54d7f79ea41ba9ab2d0e36974c2aecdf84dff5c47042001cef08ed6c93e42";
+const SPEC_BYTES: usize = 38_099;
+const SPEC_SHA256: &str = "b235aa4b4fa15b106a5295cccc8a85434711cb8fcb456c8f7be0a065656049cc";
 /// Baseline `.asm` для `examples/02_while_sum.sl` (кодоген не менялся).
 const ASM_02_WHILE_SUM_SHA256: &str =
     "a2c910f102db71d9629187a94087302698930ecb5b5572f0bea90b8f33a3ef0e";
