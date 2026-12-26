@@ -22,7 +22,7 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 590 (integration: 529, unit: 61)
+- tests: 591 (integration: 530, unit: 61)
 - test_files: 67
 - examples: 6
 - projects: 16
@@ -465,13 +465,12 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
    [`docs/audit-stage-46.md`](docs/audit-stage-46.md)); `A46-08` закрыт,
    `A46-10`/`A46-12` закрыты в объёме машинных контрактов и приёмки
    (формальных JSON Schema-файлов нет).
-3. Этап 54 (E54-08) по [`docs/plans/stage-54.md`](docs/plans/stage-54.md) —
-   эргономика языка (документация ловушек; E54-01…E54-07 закрыты; E54-02
-   сверен с IR-lowering, E54-03 — области видимости и переименование
-   `имя#<id>` в `src/scope.rs`, E54-04 — целочисленные `const` и подстановка
-   до sema в `src/consts.rs`, E54-05 — импорт файлов и общий
-   `src/frontend.rs`, E54-06 — стандартная библиотека `lib/std.sl`, E54-07 —
-   f32-литералы с точными битами).
+3. Этап 54 **завершён 26.12.2026** (E54-01…E54-08 закрыты, план —
+   [`docs/plans/stage-54.md`](docs/plans/stage-54.md)): информативный
+   `--bounds-check` PANIC, спил/liveness, области видимости (`src/scope.rs`),
+   `const` (`src/consts.rs`), `import` (`src/frontend.rs`), `lib/std.sl`,
+   f32-литералы с точными битами, документация ловушек `(if c a b)` и
+   `alloc_aligned` в воркере. Следующий этап не назначен.
 4. `A36-07` — явная модель эффектов инструкций только при появлении
    подтверждённого класса ошибок, который точечные исправления не закрывают.
 5. Новые виды автовекторизации (целочисленные циклы, float→int) — только

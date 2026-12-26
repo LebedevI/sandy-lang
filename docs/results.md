@@ -2634,3 +2634,29 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   ./scripts/ci.sh` — `CI OK` (44/44 сборок, `check-elf` 44/0, детерминизм,
   `sldiff` L1–L6 `ok=4 fail=0`, `status.py --check`, MCP, AI-документация);
   GitHub Actions run 51940575166 (`cb34c93`) — success.
+
+## Этап 54, пункт E54-08 — документация ловушек — 26.12.2026
+
+* **Что сделано**: в `SPEC.md` §7 добавлено предупреждение «Ловушка:
+  `alloc_aligned` в воркере — один буфер на все потоки» (общий статический
+  буфер в `.bss` на место вызова, все воркеры получают тот же адрес;
+  паттерн — общий `base` + `ws = base + tid * stride` при `stride ≥ 64` Б,
+  `tid` аргументом/дескриптором, стек ≥ 64 КБ на поток, futex-барьер
+  `wait_ne`/`wake_all` из `lib/std.sl` §14). В `SPEC.md` §4 (`if`) —
+  предупреждение «Ловушка `(if c a b)`»: `then` — все формы до `(else ...)`,
+  правильно `(if c a (else b))`, пустая ветка — `(if c (else ...))`. В
+  `AGENTS.md` §4 добавлены оба предупреждения (if и потоки/`alloc_aligned`).
+  `docs/ai/generation-guide.md` дополнен ссылками `SPEC.md` §4/§7/§14,
+  `AGENTS.md` §4 и паттерном `ws = base + tid * stride`.
+* **Тест**: +1 e2e в `tests/e2e_stage54.rs` (всего 35) —
+  `trap_docs_warn_about_if_and_worker_alloc_aligned` проверяет наличие
+  предупреждений и перекрёстных ссылок в SPEC/AGENTS/docs/ai. `src/` не
+  менялся: `--dump-spec` 39 043 Б sha
+  `65a9e3aa00c32795f8f83368c88abb501d554d626d4dc69f0b4fcbf346c2569e`
+  прежний; baseline `.asm` 29/29 совпал с `HEAD b0fad95` (сводный sha256
+  `d47f103b4ef038f580e4c2547c9845797e1de7479a53b139487bb5a1c4803e1f`);
+  счётчики: **591 тест (530 интеграционных + 61 unit), 73 suites, 67
+  тест-файлов**, `src_loc` 32 647.
+* **Этап 54 завершён**: E54-01…E54-08 закрыты 23–26.12.2026; все критерии
+  приёмки проверены (`cargo test`, `scripts/ci.sh` — `CI OK`, baseline
+  `.asm`, GitHub Actions), следующий этап не назначен.

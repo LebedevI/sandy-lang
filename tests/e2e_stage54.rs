@@ -1591,3 +1591,67 @@ fn f32_literals_in_dump_spec_and_tools() {
     assert_eq!(code, 0, "{json}");
     assert!(json.contains("\"status\":\"ok\""), "{json}");
 }
+
+// ---------- E54-08: документация ловушек ----------
+
+/// SPEC.md (§4/§7), AGENTS.md (§4) и docs/ai/generation-guide.md содержат
+/// явные предупреждения про `(if c a b)` и `alloc_aligned` в воркере со
+/// ссылками друг на друга и на futex-барьер `lib/std.sl`.
+#[test]
+fn trap_docs_warn_about_if_and_worker_alloc_aligned() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let spec = std::fs::read_to_string(root.join("SPEC.md")).unwrap();
+    assert!(
+        spec.contains("Ловушка `(if c a b)`"),
+        "SPEC §4: нет ловушки if"
+    );
+    assert!(
+        spec.contains("Альтернатива пишется только как `(if c a (else b))`"),
+        "SPEC §4: нет правильной формы (else ...)"
+    );
+    assert!(
+        spec.contains("пустая ветка `then` — `(if c (else ...))`"),
+        "SPEC §4: нет пустой ветки"
+    );
+    assert!(
+        spec.contains("Ловушка: `alloc_aligned` в воркере — один буфер на все потоки."),
+        "SPEC §7: нет предупреждения alloc_aligned в воркере"
+    );
+    assert!(
+        spec.contains("**тот же адрес**") && spec.contains("ws = base + tid * stride"),
+        "SPEC §7: нет паттерна base + tid*stride"
+    );
+    assert!(
+        spec.contains("стек") && spec.contains("64 КБ") && spec.contains("`lib/std.sl` (§14)"),
+        "SPEC §7: нет стека/ссылки на lib/std.sl"
+    );
+
+    let agents = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(
+        agents.contains("Ловушка `(if c a b)`"),
+        "AGENTS: нет ловушки if"
+    );
+    assert!(
+        agents.contains("`(if c a (else b))`") && agents.contains("`(if c (else ...))`"),
+        "AGENTS: нет правильных форм if"
+    );
+    assert!(
+        agents.contains("Потоки и `alloc_aligned`") && agents.contains("ws = base + tid * stride"),
+        "AGENTS: нет предупреждения про воркер и alloc_aligned"
+    );
+    assert!(
+        agents.contains("`lib/std.sl`") && agents.contains("`SPEC.md` §7, §14"),
+        "AGENTS: нет ссылки на SPEC §7/§14 и stdlib"
+    );
+
+    let guide = std::fs::read_to_string(root.join("docs/ai/generation-guide.md")).unwrap();
+    assert!(
+        guide.contains("Ловушка:** `(if c a b)`") && guide.contains("`SPEC.md` §4, `AGENTS.md` §4"),
+        "docs/ai: гайд не ссылается на предупреждение про if"
+    );
+    assert!(
+        guide.contains("`SPEC.md` §7, §14, `AGENTS.md` §4")
+            && guide.contains("ws = base + tid * stride"),
+        "docs/ai: гайд не ссылается на предупреждение про alloc_aligned/потоки"
+    );
+}
