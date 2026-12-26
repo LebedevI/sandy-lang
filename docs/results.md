@@ -2017,7 +2017,7 @@ GitHub Actions: run 51899789768 — success (`250e182`); локально `CI OK
 
 ## Этап 51, подэтап E51-02 — модуль `src/explain.rs` — 26.12.2026
 
-GitHub Actions: run дополняется после push; локально `CI OK`.
+GitHub Actions: run 51901192520 — success (`750b06d`); локально `CI OK`.
 
 * **Код**: `src/explain.rs` (548 строк) + `pub mod explain;` в `src/lib.rs`:
   `EXPLAIN_SCHEMA_VERSION` 1, `KIND = "explain"`, `OPTIMIZATION =
