@@ -1971,7 +1971,7 @@ ELF/ISA 0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`).
 
 ## Этап 51, подэтап E51-01 — журналы объяснений оптимизаций в проходах — 26.12.2026
 
-GitHub Actions: run дополняется после push; локально `CI OK`.
+GitHub Actions: run 51899789768 — success (`250e182`); локально `CI OK`.
 
 * **Код** (additive, поведение/IR/`.asm` не меняются):
   * `src/ir/plan.rs` — `Plan.alias_checked` (есть и загрузки, и записи —

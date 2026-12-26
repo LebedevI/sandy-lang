@@ -184,8 +184,7 @@
 unit-теста); `run`/`analyze`/`optimize`/`optimize_opts` делегируют и сохраняют
 сигнатуры; `.asm` 29/29 и `--dump-spec` побайтово совпали с HEAD `d7ee9bf`;
 `cargo test` — 524 теста (474 интеграционных + 50 unit), 70 suites;
-`scripts/ci.sh` — `CI OK`; GitHub Actions run дополняется в `docs/results.md`
-после push.
+`scripts/ci.sh` — `CI OK`; GitHub Actions run 51899789768 — success (`250e182`).
 
 ### E51-02. Модуль `src/explain.rs` и команда `--llm --explain [<файл.sl>]`
 
