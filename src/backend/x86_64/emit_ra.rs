@@ -117,20 +117,6 @@ pub(crate) fn emit_module_ra(
     module: &crate::ir::Module,
     cfg: &CodegenConfig,
 ) -> Result<String, Vec<CodegenError>> {
-    let fns = module
-        .fns
-        .iter()
-        .map(|f| {
-            (
-                f.name.clone(),
-                (
-                    f.params.iter().map(|p| f.slots[p.0].ty).collect::<Vec<_>>(),
-                    f.ret,
-                ),
-            )
-        })
-        .collect();
-
     let mut cg = Codegen {
         out: String::new(),
         slots: std::collections::BTreeMap::new(),
@@ -155,13 +141,6 @@ pub(crate) fn emit_module_ra(
         need_print_hex64: false,
         need_print_f64: false,
         depth: 0,
-        fns,
-        int_next: 0,
-        vec_next: 0,
-        int_ty: [Ty::I64; 9],
-        vec_ty: [Ty::Void; crate::target::VEC_POOL],
-        promoted: std::collections::BTreeMap::new(),
-        exhausted_live: 0,
     };
 
     cg.emit_header_for(module.fns.iter().any(|f| f.name == "_start"));
@@ -2313,10 +2292,6 @@ impl Emit<'_> {
 
     fn run(&mut self) -> Result<(), CodegenError> {
         self.cg.slots.clear();
-        self.cg.promoted.clear();
-        self.cg.exhausted_live = 0;
-        self.cg.int_next = 0;
-        self.cg.vec_next = 0;
         self.cg.depth = 0;
         self.prepare_analysis()?;
         self.prepare_fold();

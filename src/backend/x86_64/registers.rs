@@ -50,29 +50,3 @@ pub(super) fn vec_mnemonic(op: &str, ty: Ty) -> Option<&'static str> {
         })
     }
 }
-
-/// Коммутативные операции: `(set v (op w v))` эквивалентно `(op v w)`,
-/// поэтому переменную можно оставить приёмником. `hadd` сюда НЕ входит:
-/// `vhaddps` складывает соседние пары внутри каждого операнда, порядок важен.
-pub(super) fn vec_commutative(op: &str) -> bool {
-    matches!(
-        op.split('.').nth(1).unwrap_or(""),
-        "add_ps"
-            | "mul_ps"
-            | "min_ps"
-            | "max_ps"
-            | "and_ps"
-            | "or_ps"
-            | "xor_ps"
-            | "add_pd"
-            | "mul_pd"
-            | "max_pd"
-            | "min_pd"
-            | "and_pd"
-            | "or_pd"
-            | "xor_pd"
-            | "add_epi32"
-            | "mul_epi32"
-            | "xor_si128"
-    )
-}
