@@ -2111,3 +2111,56 @@ GitHub Actions: run 51902864215 — success (`26ede89`); локально `CI OK
 * **Документы**: `README.md`, `STATUS.md`, `docs/ci.md`,
   `docs/plans/stage-51.md` (E51-03 закрыт), `docs/plans/README.md`,
   `docs/plans/ROADMAP-AI.md`.
+
+## Этап 51, подэтап E51-04 — тесты `tests/e2e_stage51.rs` и смоук CI — 26.12.2026
+
+GitHub Actions: run дополняется после push; локально `CI OK`.
+
+* **Код**: `tests/e2e_stage51.rs` — 9 тестов:
+  `explain_catalog_schema_and_determinism` (каталог: ключи/порядок, 8 видов,
+  12 причин, 6 ограничений, 4 стратегии, `target` == `--dump-spec.target`,
+  `--llm` == `--diagnostics=json`, повтор детерминирован);
+  `explain_applied_strategies_and_forms` (elementwise f64 load/mul/add/store,
+  masked, reduction с `--vec-reduce`: 13 полей кандидата, точные
+  `span`/`loop_span`/`affected`, `target_forms`, `alias`, `constraints`,
+  `estimated_speedup: null`, `summary`); `explain_all_twelve_reasons` (12
+  фикстур: статус, причина, категория, стратегия, alias, constraints, span,
+  loop_span, полный affected; `--no-vec` → пустые `candidates`; `--no-inline`
+  → `inline.applied == 0` для автоинлайна); `explain_ir_passes_and_inline_sites`
+  (7 проходов в порядке каталога, `applied == sites.len()`, 9 сайтов:
+  `twice` explicit (35,57), `step` auto (26,23), `sq` auto (35,48), по
+  одному IR-сайту на проход; `summary.passes_applied` == сумме);
+  `explain_real_programs_and_l6` (6 примеров, 6 проектов, 7 бенчмарков,
+  slgen L6 seeds 1..3: инварианты схемы, детерминизм, без артефактов);
+  `explain_errors_and_no_artifacts` (missing/`E_IO`, `E_LEX_INVALID_CHAR`,
+  `E_SEMA_UNKNOWN_NAME`: `status: "error"`, пустые `candidates`/`passes`,
+  диагностика схемы 3 (9 полей), код 1, каталог не изменился);
+  `explain_cli_rules_and_capabilities` (12 конфликтов → код 2,
+  `E_CLI_CONFLICT`, `details.flag`/`conflicts_with`, включая `--verify`/
+  `--opt-report` с первым флагом; `--explain` без JSON-режима → код 2,
+  stderr; `--no-inline`/`--no-vec`/`--vec-reduce` без файла →
+  `conflicts_with: "input"`, с файлом — ок; `-h` содержит `--explain`;
+  `capabilities.explain == true`, 19 полей, `ai_commands` = MCP + `docs/ai/*`,
+  `spec_version` 4; эталоны sha256 `--opt-report` `f25dbe9c…` и отчёта сборки
+  `--llm --check` `09503ae1…` на `prog.sl`, совпадают с HEAD `d7ee9bf`);
+  `explain_matches_lowering` (каждый `target_forms` встречается в `.asm` как
+  инструкция: `vmovups`, `vaddpd`, `vmulpd`, `vcmppd`, `vblendvpd`,
+  `vbroadcastsd`/`vxorpd`, `vextractf128`/`vhaddpd`; свёрнутый `avx.load_pd`
+  — операнд памяти `[...]`); `explain_docs_and_spec` (SPEC §9.3 и §10.6,
+  README/STATUS/ci.md/results упоминают `--explain`, `scripts/ci.sh` —
+  шаг «Объяснение оптимизаций»).
+* **CI-смоук**: `scripts/ci.sh` — шаг «Объяснение оптимизаций» (`$WORK/
+  explain-src`, копия `examples/03_vec8f.sl`, `--llm --explain`: один JSON
+  схемы 1, `kind: "explain"`, `status: "ok"`, `scope: "file"`, `options`,
+  согласованные `summary`/`candidates`/`passes`, 7 проходов, `applied ==
+  sites.len()`, `estimated_speedup: null`, stderr пуст, код 0, без
+  артефактов) + строка в `docs/ci.md`.
+* **Документация**: `SPEC.md` — §10 (использование, опция `--explain`,
+  конфликты, коды), §9.3 (ссылка и таблица «причина → alias/constraints/
+  target_forms»), новый §10.6 (оба `scope`, порядок полей, словари, ошибки,
+  CLI-правила), §10.1/§10.3/§10.5; `README.md` (счётчики, абзац E51-04),
+  `STATUS.md`, `docs/ci.md`, `docs/plans/stage-51.md` (E51-04 закрыт),
+  `docs/plans/README.md`, `docs/plans/ROADMAP-AI.md`.
+* **Тесты**: **538 тестов, 71 suites** (483 интеграционных + 55 unit),
+  `test_files` 65; `status.py --write`.
+* **Проверки**: `cargo fmt`, `env -u DISPLAY ./scripts/ci.sh` — `CI OK`.

@@ -1,6 +1,6 @@
 # Этап 51. Объяснимость оптимизаций
 
-Статус: **в работе (E51-01…E51-03 закрыты 26.12.2026; E51-04…E51-05 запланированы)**.
+Статус: **в работе (E51-01…E51-04 закрыты 26.12.2026; E51-05 запланирован)**.
 Основание: [`docs/plans/ROADMAP-AI.md`](ROADMAP-AI.md) (этап 51),
 [`docs/audit-stage-46.md`](../audit-stage-46.md) (пробел `A46-06`),
 [`ARCH.md`](../../ARCH.md) §9; предшественники — этап 57 (`--llm --opt-report`,
@@ -343,7 +343,7 @@ stderr пуст; ошибки IO/лексер/sema — `status:"error"`, пус�
 побайтово совпали с HEAD `fb0c2b0`; `cargo test` — 529 тестов, 70 suites;
 `scripts/ci.sh` — `CI OK`; GitHub Actions run 51902864215 — success (`26ede89`).
 
-### E51-04. Тесты `tests/e2e_stage51.rs` + смоук CI
+### E51-04. Тесты `tests/e2e_stage51.rs` + смоук CI — [x] закрыт 26.12.2026
 
 1. `explain_catalog_schema_and_determinism` — без файла: JSON сх. 1, порядок
    полей, `scope: "catalog"`, 8 оптимизаций, 12 причин, 6 ограничений,
@@ -407,6 +407,30 @@ stderr пуст; ошибки IO/лексер/sema — `status:"error"`, пус�
   `e2e_stage50` (ai_commands), `e2e_stage57` (`explain` true),
   `e2e_stage55`/`e2e_stage58` (новые `SPEC_BYTES`/`SPEC_SHA256`),
   `e2e_stage45` (счётчики README/STATUS, ссылки).
+
+**Результат E51-04 (26.12.2026):** `tests/e2e_stage51.rs` (9 тестов):
+`explain_catalog_schema_and_determinism`, `explain_applied_strategies_and_forms`,
+`explain_all_twelve_reasons`, `explain_ir_passes_and_inline_sites`,
+`explain_real_programs_and_l6`, `explain_errors_and_no_artifacts`,
+`explain_cli_rules_and_capabilities`, `explain_matches_lowering`,
+`explain_docs_and_spec`; фикстуры с точными `span`/`loop_span`/`affected`/
+`target_forms`/`alias`/`constraints` для всех 12 причин, `PASSES_SRC` на 7
+проходов (9 сайтов: `twice` explicit, `step`/`sq` auto + 6 IR-сайтов),
+эталоны sha256 `--opt-report` (`f25dbe9c…`) и отчёта сборки `--llm --check`
+(`09503ae1…`) на фикстуре `prog.sl` (HEAD `d7ee9bf`), маппинг
+`avx.* → vmovups/vaddpd/vmulpd/vcmppd/vblendvpd/vhaddpd/...` для сверки с
+`.asm`. `scripts/ci.sh`: шаг «Объяснение оптимизаций» на копии
+`examples/03_vec8f.sl` в `$WORK/explain-src` (один JSON схемы 1, `kind:
+"explain"`, `status: "ok"`, 7 проходов, `applied == sites.len()`, без
+артефактов) + строка в `docs/ci.md`. `SPEC.md`: §10 (использование, опция
+`--explain`, конфликты), §9.3 (ссылка на `--explain` и таблица «причина →
+alias/constraints/target_forms»), новый §10.6 (оба `scope`, порядок полей,
+словари, ошибки, CLI-правила), §10.1/§10.3/§10.5 (`explain: true`,
+`ai_commands`, взаимосвязь с `--opt-report`). Обновлены `README.md`,
+`STATUS.md`, `docs/ci.md`, `docs/plans/README.md`, `ROADMAP-AI.md`,
+`docs/results.md`. `cargo test` — **538 тестов, 71 suites** (483
+интеграционных + 55 unit), `test_files` 65; `scripts/ci.sh` — `CI OK`;
+GitHub Actions run дополняется после push.
 
 ### E51-05. Документация и закрытие
 

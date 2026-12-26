@@ -22,8 +22,8 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 529 (integration: 474, unit: 55)
-- test_files: 64
+- tests: 538 (integration: 483, unit: 55)
+- test_files: 65
 - examples: 6
 - projects: 16
 - benchmarks: 7
@@ -238,6 +238,14 @@
   `e2e_stage55`/`e2e_stage58`/`e2e_stage47`/`e2e_stage48`/`e2e_stage50`/
   `e2e_stage57` обновлены, `e2e_stage46` (A46-06: `--explain` убран из
 проб-пробелов); 529 тестов, 70 suites.
+* Тесты этапа 51 и смоук CI (E51-04, 26.12.2026): `tests/e2e_stage51.rs`
+  (9 тестов — каталог/детерминизм, применённые стратегии и формы, все 12
+  причин с точными span/affected/alias/constraints, 7 проходов и сайты
+  инлайна, реальные программы и slgen L6 seed 1..3, ошибки без артефактов,
+  CLI-конфликты/capabilities/эталоны sha256 `--opt-report` и отчёта сборки,
+  сверка `target_forms` с `.asm`, SPEC/README/STATUS/ci.md/ci.sh);
+  `scripts/ci.sh` — шаг «Объяснение оптимизаций» (`explain-src`); SPEC §9.3/
+  §10/§10.6; 538 тестов, 71 suites, 65 тест-файлов.
 * IR-путь по умолчанию (E58-07, 25.12.2026): удалены `src/inline.rs`,
   `src/vectorize.rs`, `src/backend/x86_64/peephole.rs` и AST-кодоген в
   `codegen.rs`; флаг `--ir` убран из CLI (неизвестная опция, код 2);

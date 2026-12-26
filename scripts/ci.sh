@@ -177,4 +177,60 @@ if [ "$(ls -A "$OPT_SRC")" != "03_vec8f.sl" ]; then
 fi
 echo "отчёт об оптимизациях: схема 1, kind=optimization_report, без артефактов"
 
+say "Объяснение оптимизаций (--llm --explain)"
+EXPLAIN_SRC="$WORK/explain-src"
+rm -rf "$EXPLAIN_SRC"
+mkdir -p "$EXPLAIN_SRC"
+cp examples/03_vec8f.sl "$EXPLAIN_SRC/03_vec8f.sl"
+explain_out="$WORK/explain.json"
+if ! "$SANDYC" "$EXPLAIN_SRC/03_vec8f.sl" --llm --explain >"$explain_out" 2>"$WORK/explain.err"; then
+  echo "ci: --llm --explain завершился с ошибкой" >&2
+  cat "$WORK/explain.err" >&2 || true
+  exit 1
+fi
+if [ -s "$WORK/explain.err" ]; then
+  echo "ci: --llm --explain написал в stderr" >&2
+  exit 1
+fi
+python3 - "$explain_out" <<'PY'
+import json
+import sys
+
+raw = open(sys.argv[1], "rb").read()
+assert raw.endswith(b"\n") and raw.count(b"\n") == 1, "ожидался один JSON-объект"
+obj = json.loads(raw)
+assert obj["schema_version"] == 1, obj.get("schema_version")
+assert obj["kind"] == "explain", obj.get("kind")
+assert obj["status"] == "ok", obj.get("status")
+assert obj["scope"] == "file", obj.get("scope")
+assert obj["options"] == {"inline": True, "vectorize": True, "vec_reduce": False}
+summary = obj["summary"]
+candidates = obj["candidates"]
+passes = obj["passes"]
+assert summary["candidates"] == len(candidates)
+assert summary["applied"] + summary["rejected"] == len(candidates)
+assert [p["id"] for p in passes] == [
+    "inline",
+    "commutative_canonicalization",
+    "mul_add_fusion",
+    "left_spine_coalescing",
+    "select_diamond",
+    "loop_invariant_hoisting",
+    "latch_increment_deferral",
+]
+for p in passes:
+    assert p["applied"] == len(p["sites"])
+assert summary["passes_applied"] == sum(p["applied"] for p in passes)
+for c in candidates:
+    assert c["optimization"] == "auto_vectorization"
+    assert c["estimated_speedup"] is None
+    assert (c["status"] == "applied") == bool(c["target_forms"])
+assert obj["diagnostics"] == []
+PY
+if [ "$(ls -A "$EXPLAIN_SRC")" != "03_vec8f.sl" ]; then
+  echo "ci: --llm --explain создал артефакты: $(ls -A "$EXPLAIN_SRC")" >&2
+  exit 1
+fi
+echo "объяснение оптимизаций: схема 1, kind=explain, scope=file, без артефактов"
+
 say "CI OK"

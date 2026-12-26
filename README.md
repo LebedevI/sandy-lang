@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **529 тестами**: 474 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 55 — unit-теста.
+закреплена **538 тестами**: 483 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 55 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -85,7 +85,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/slgen.rs` | 1 481 | генератор типизированных случайных программ (L1–L6; L4 включает переносимые `vec.*`) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
-| `tests/` | — | e2e по этапам 2–50, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**474** интеграционных + 55 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–51, 54–59, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**483** интеграционных + 55 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -689,6 +689,20 @@ sema → ir::build → verify → inline::run_logged → verify → loops::run_e
 реализован); всего 529 тестов (474 интеграционных +
 55 unit), 70 suites, `src` — 46 файлов, 31 490 строк.
 
+Этап 51, E51-04 (закрыт 26.12.2026): тесты `tests/e2e_stage51.rs` (9 тестов:
+каталог и детерминизм; применённые стратегии и `target_forms`; все 12 причин
+с точными `span`/`loop_span`/`affected`/`alias`/`constraints` и `--no-vec`/
+`--no-inline`; сайты 7 IR-проходов и инлайна с `callee`/`kind`; реальные
+программы, `bench/vs_c/b*.sl` и `slgen --level 6 --seed 1..3`; ошибки IO/
+лексер/sema без артефактов; CLI-конфликты, справка, `capabilities.explain`,
+`ai_commands` и эталоны `--opt-report`/отчёта сборки схемы 3 sha256; сверка
+`target_forms` с `.asm`; SPEC §9.3/§10.6 и смоук CI). `scripts/ci.sh` —
+шаг «Объяснение оптимизаций» (`$WORK/explain-src`, схема 1, `kind:"explain"`,
+без артефактов), отражён в `docs/ci.md`. SPEC: `--explain` в §10, §10.1/
+§10.3/§10.5, таблица «причина → alias/constraints/target_forms» в §9.3 и
+новый §10.6. Всего 538 тестов (483 интеграционных + 55 unit), 71 suites,
+65 тест-файлов, `src` — 46 файлов, 31 490 строк.
+
 Этап 57 (завершён 24.12.2026): отчёт об оптимизациях и измерительный контур
 для LLM. `sandyc <файл.sl> --llm --opt-report` — схема 1 `kind:
 "optimization_report"` (`src/optreport.rs`): `target` из профиля, `options`
@@ -766,7 +780,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 529 теста: 474 интеграционных (ELF, differential, модель L1–L5, стенд) + 55 unit
+cargo test    # 538 теста: 483 интеграционных (ELF, differential, модель L1–L5, стенд) + 55 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -967,7 +981,7 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 схемы 1 с запретительной политикой исполнения), лимитов недоверенного ввода
 и опубликованного `STATUS.md`
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
-зависимостей, с детерминированной сборкой, обязательным CI и 529 тестами, включая 474 проверок
+зависимостей, с детерминированной сборкой, обязательным CI и 538 тестами, включая 483 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

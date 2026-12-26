@@ -1205,6 +1205,36 @@ vec8f, vec4d}`; допустимые подстановки, арность и `
 записей не создают. Один цикл даёт не более одной записи, при нескольких
 причинах выбирается первая по детерминированному порядку проверок.
 
+#### Объяснение решений (`--llm --explain`, этап 51)
+
+`sandyc [<файл.sl>] --llm --explain` (§10.6) экспортирует те же 12 причин и
+4 категории в JSON схемы 1 (`kind: "explain"`). Для каждого кандидата
+указываются `affected` (операции тела цикла с координатами), `target_forms`
+(реально созданные понижением операции `avx.*`/`sse.*` или пустой массив у
+отказа), `alias` (`proven_independent`, `not_applicable`, `may_alias`,
+`not_evaluated`) и `constraints` (подмножество 6 кодов: `avx_256_vectors`,
+`wide_int_vectors_unsupported`, `float_to_int_vector_unsupported`,
+`vec_reduce_required`, `masked_memory_unavailable`, `aliasing_unproven`).
+Таблица «причина → `alias` / `constraints` / `target_forms`»:
+
+| Причина | `alias` | `constraints` | `target_forms` |
+|---|---|---|---|
+| `applied_elementwise` | `proven_independent` (есть load и store) или `not_applicable` | `["avx_256_vectors"]` | `avx.broadcast_sd`, `avx.load_pd`, арифметика (`avx.mul_pd`, `avx.add_pd`), `avx.store_pd` (для f32 — суффикс `ps`) |
+| `applied_masked` | `proven_independent` | `["avx_256_vectors"]` | всё из elementwise + `avx.all_ones_pd`, `avx.cmp_*_pd`, `avx.blendv_pd` |
+| `applied_reduction` | `not_applicable` | `["avx_256_vectors"]` | `avx.broadcast_sd`, `avx.load_pd`, `avx.add_pd`, `avx.reduce_add_pd` |
+| `unsupported_loop_form` | `not_evaluated` | `[]` | `[]` |
+| `unsupported_expression` | `not_evaluated` | `[]` | `[]` |
+| `possible_alias` | `may_alias` | `["aliasing_unproven"]` | `[]` |
+| `conditional_store` | `not_evaluated` | `["masked_memory_unavailable"]` | `[]` |
+| `conditional_load` | `not_evaluated` | `["masked_memory_unavailable"]` | `[]` |
+| `external_accumulator` | `not_evaluated` | `[]` | `[]` |
+| `float_reassociation_disabled` | `not_evaluated` | `["vec_reduce_required"]` | `[]` |
+| `not_implemented_integer_elementwise` | `not_evaluated` | `["wide_int_vectors_unsupported"]` | `[]` |
+| `not_implemented_float_to_int` | `not_evaluated` | `["float_to_int_vector_unsupported"]` | `[]` |
+
+`alias`-проверка выполняется только для кандидатов-применений и
+`possible_alias` (`alias_checked`): для остальных отказов `not_evaluated`.
+
 ---
 
 ## 10. CLI
@@ -1220,6 +1250,7 @@ sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR]
 sandyc --dump-spec
 sandyc --llm --context [<файл.sl>] [--token-budget N]
 sandyc <файл.sl> --llm --opt-report
+sandyc [<файл.sl>] --llm --explain
 sandyc [--llm] --dump-capabilities
 ```
 
@@ -1236,6 +1267,7 @@ sandyc [--llm] --dump-capabilities
 | `--dump-capabilities` | машинный ответ возможностей (схема 1, §10.3), совпадает с `capabilities` из `--dump-spec`; допустим с `--llm` и без него |
 | `--verify` | верификация программы (только в JSON-режиме: `--llm` или `--diagnostics=json`; §10.4): сборка ELF, запуск под лимитами, сравнение с эталонной моделью L1–L5 по `exit_status`/`stdout`/`stderr`; отчёт схемы 1, код 0 только при `status: "verified"`; натив не компилируется и не запускается без `--allow-exec` |
 | `--opt-report` | машинный отчёт об оптимизациях (схема 1, §10.5, `kind: "optimization_report"`): только в JSON-режиме (`--llm` или `--diagnostics=json`), несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`, `--verify`; совместим с `--no-inline`, `--no-vec`, `--vec-reduce`; артефакты не создаются, `nasm`/`ld` не запускаются, код 0 при `status: "ok"`, 1 при ошибке исходника/IO |
+| `--explain` | объяснение оптимизаций (схема 1, §10.6, `kind: "explain"`): только в JSON-режиме (`--llm` или `--diagnostics=json`); без файла — `scope: "catalog"` (8 видов оптимизаций, 12 причин, 6 ограничений цели), с файлом — `scope: "file"` (кандидаты с `affected`/`target_forms`/`alias`/`constraints`, `passes[]` со `sites` инлайна и IR-проходов); несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`, `--verify`, `--opt-report`, а без файла — также с `--no-inline`, `--no-vec`, `--vec-reduce`; артефакты не создаются, `nasm`/`ld` не запускаются |
 | `--allow-exec` | осознанное согласие компилировать и запускать нативный ELF в ограниченной среде (rlimit, таймаут, cwd — приватный временный каталог, `env_clear`, stdin null, `argv[0] = "prog"`); это не песочница ОС; без флага `status: "denied"` (только с `--verify`) |
 | `--compile-timeout-ms N` | таймаут компиляции в верификаторе: `1..=600000`, по умолчанию 10000 (только с `--verify`) |
 | `--compile-memory-bytes N` | лимит памяти компиляции в верификаторе: `1..=8589934592`, по умолчанию 536870912 |
@@ -1270,7 +1302,14 @@ JSON-режима (`--llm`/`--diagnostics=json`) — `E_CLI_USAGE`
 `--verify` (`E_CLI_CONFLICT`, `flag: "--opt-report"`,
 `conflicts_with: "<флаг>"`); без JSON-режима — `E_CLI_USAGE`
 (`option: "--opt-report"`, `reason: "opt_report_requires_json_mode"`).
-Флаги
+`--explain` несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`,
+`--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`,
+`--verify`, `--opt-report` (`E_CLI_CONFLICT`, `flag: "--explain"`,
+`conflicts_with: "<флаг>"`; при паре с `--verify`/`--opt-report` сообщение
+несёт первый по порядку проверки флаг), а без входного файла — с
+`--no-inline`, `--no-vec`, `--vec-reduce` (`conflicts_with: "input"`); без
+JSON-режима — `E_CLI_USAGE` (`option: "--explain"`, `reason:
+"explain_requires_json_mode"`). Флаги
 `--allow-exec`, лимиты верификатора и `--repro-dir` без `--verify` —
 `E_CLI_USAGE` (`option`, `reason: "requires_verify"`). Некорректное значение
 лимита — `E_CLI_USAGE` (`option`, `value`, `reason: "invalid_value"`).
@@ -1286,7 +1325,8 @@ NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без l
 CLI. В text-режиме путь
 артефакта печатается в stdout, диагностика — в stderr (отсутствие входа
 печатает справку в stderr с кодом 2). В JSON-режиме
-(`--diagnostics=json`/`--llm`/`--context`/`--dump-capabilities`/`--verify`)
+(`--diagnostics=json`/`--llm`/`--context`/`--dump-capabilities`/`--verify`/
+`--opt-report`/`--explain`)
 stdout
 содержит только один JSON-объект, stderr пуст, ошибки CLI тоже печатаются
 JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabilities`/`--verify`)
@@ -1376,12 +1416,13 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
   (замыкания, структуры, generics, массивы, GC, неявные приведения, warnings),
   `vector_types` (256-битные целочисленные векторы), `function_rules`
   (ограничения `inline fn`) и `ai_commands` — ещё не реализованные команды
-  (с этапа 50: `--explain` этап 51, MCP этап 52, `docs/ai/*` этап 53;
-  `--context`, `--dump-capabilities` и `--verify` реализованы).
+  (с этапа 51: MCP этап 52, `docs/ai/*` этап 53; `--context`,
+  `--dump-capabilities`, `--verify` и `--explain` реализованы).
 * `capabilities` — `compile`, `check`, `asm_only`, `dump_spec`, `llm_json`,
   `llm_dump_spec`, `bounds_check`, `auto_vectorization`, `inline` (все `true`),
   `context`, `dump_capabilities` (`true` с этапа 48), `verify` (`true` с этапа
-  50), `explain`, `mcp`, `docs_ai` (`false` до этапов 51–53),
+  50), `explain` (`true` с этапа 51), `mcp`, `docs_ai` (`false` до этапов
+  52–53),
   `report_schema_version` (3), `model_levels` (`L1`–`L5`) и
   `generator_levels` (`L1`–`L6`).
 
@@ -1404,7 +1445,11 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 зафиксированы в `docs/results.md`. Этап 50 также сохранил схему 3, изменив
 аддитивно значения/поля `limits` (`compiler.source_bytes`: 2097152,
 `limits.verification` — 8 ключей), `capabilities.verify` (`true`) и
-`unsupported.ai_commands` (убрана строка `--verify (этап 50)`). Этап 59б
+`unsupported.ai_commands` (убрана строка `--verify (этап 50)`). Этап 51
+(E51-03) снова сохранил схему 3/4, изменив только значения:
+`capabilities.explain` — `true`, из `unsupported.ai_commands` убрана строка
+`--explain (этап 51)` (остались MCP и `docs/ai/*`); размер и sha256 манифеста
+пересчитаны в `docs/results.md`. Этап 59б
 (E59-02) поднял `spec_version` до 4 аддитивно: добавлены пять переносимых
 операций `vec.*` (176 операций) с параметрическим видом `T`/`elem(T)`,
 `type_parameter` и `type_arguments`; `report_schema_version` остался 3.
@@ -1502,7 +1547,7 @@ JSON-объектом схемы 3 (схема 1 у `--context`/`--dump-capabili
 `bounds_check`, `auto_vectorization`, `inline`, `model_levels`,
 `generator_levels`; с этапа 48 `context` и `dump_capabilities` равны `true`,
 с этапа 50 `verify` — `true`, с этапа 57 `opt_report` — `true`,
-`explain`/`mcp`/`docs_ai` — `false`. `--dump-capabilities` несовместим с
+с этапа 51 `explain` — `true`, `mcp`/`docs_ai` — `false` (до этапов 52–53). `--dump-capabilities` несовместим с
 входным файлом, `--dump-spec`, `--context`, `-o`, `-S`, `--check`,
 `--bounds-check` и флагами оптимизаций (`E_CLI_CONFLICT`).
 
@@ -1650,6 +1695,88 @@ vectorize. Код 0 при `status: "ok"`, 1 при ошибке исходни�
   "--opt-report"`, `conflicts_with: "<флаг>"`), см. §10.
 * Новых операций и преобразований отчёт не вводит: `operations` — 176,
   причины и категории — те же 12/4, что в `optimization_catalog`.
+* Подробное объяснение решений (стратегия, `affected`, `target_forms`,
+  `alias`, `constraints`, сайты IR-проходов и инлайна) — отдельная команда
+  `--explain` (§10.6); `--opt-report` и `--explain` взаимно несовместимы, а
+  поля заметок `function`/`span`/`loop_span`/`status`/`reason`/`category`
+  совпадают.
+
+### 10.6. Объяснение оптимизаций (`--llm --explain`, схема 1, этап 51)
+
+`sandyc [<файл.sl>] --llm --explain` (или `--diagnostics=json --explain`)
+печатает один детерминированный JSON-объект схемы **1** (`schema_version: 1`,
+`kind: "explain"`), `stderr` пуст, артефакты не создаются, `nasm`/`ld` не
+запускаются; поведение компилятора, `.asm`/ELF, `--opt-report` (схема 1) и
+отчёт сборки (схема 3) не меняются. Код 0 при `status: "ok"`, 1 при ошибке
+исходника/IO (`status: "error"`), 2 при ошибке CLI.
+
+Две области (`scope`):
+
+* без файла — `scope: "catalog"`, порядок полей: `schema_version`, `kind`,
+  `status`, `scope`, `target`, `optimizations`, `constraints`, `diagnostics`.
+  `optimizations[]` — 8 видов в фиксированном порядке: `auto_vectorization`
+  (`stage: "vectorization"`, `candidates: true`, `strategies`
+  `["avx_256","masked","reduction","scalar"]`, `reasons` — 12 причин
+  §9.3 с `category`), затем `inline` (`stage: "inline"`) и шесть IR-проходов
+  (`stage: "ir_opt"`): `commutative_canonicalization`, `mul_add_fusion`,
+  `left_spine_coalescing`, `select_diamond`, `loop_invariant_hoisting`,
+  `latch_increment_deferral` (у них `candidates: false`). `constraints` —
+  6 кодов: `avx_256_vectors`, `wide_int_vectors_unsupported`,
+  `float_to_int_vector_unsupported`, `vec_reduce_required`,
+  `masked_memory_unavailable`, `aliasing_unproven`. `diagnostics` — `[]`.
+* с файлом — `scope: "file"`, порядок полей: `schema_version`, `kind`,
+  `status`, `scope`, `file`, `target`, `options`, `summary`, `candidates`,
+  `passes`, `diagnostics`.
+  * `target` — тот же объект, что `target` в `--dump-spec` (§10.1).
+  * `options` — `{"inline": bool, "vectorize": bool, "vec_reduce": bool}`
+    (отражает `--no-inline`, `--no-vec`, `--vec-reduce`; при
+    `vectorize: false` массив `candidates` пуст).
+  * `summary` — `{"candidates": N, "applied": A, "rejected": R,
+    "passes_applied": P}`; `N == candidates.len()`, `A + R == N`,
+    `P` — сумма `applied` по всем `passes[]`.
+  * `candidates[]` — по одной записи на заметку `vectorize` в порядке
+    обхода функций и циклов; поля: `function`, `optimization`
+    (`"auto_vectorization"`), `status` (`applied`/`rejected`), `reason` (12
+    кодов §9.3), `category` (`applied`/`unsafe`/`unsupported`/
+    `not_implemented`), `strategy` (`avx_256`/`masked`/`reduction`/`scalar`),
+    `span`, `loop_span`, `affected[]` (`{operation, span}` — операции тела
+    цикла: `load.*`/`store.*`, арифметика `f64.*`/`f32.*`, конверсии
+    `i64.to_f32`/`i64.to_f64`/`f64.to_i64`; каркас индукции не входит),
+    `target_forms[]` (имена операций `avx.*`/`sse.*`, реально созданных
+    понижением плана в preheader/новых блоках, в порядке появления без
+    дублей; у отказа — `[]`), `alias` (`proven_independent`,
+    `not_applicable`, `may_alias`, `not_evaluated`), `constraints` (см.
+    таблицу §9.3), `estimated_speedup: null`.
+  * Полный словарь причин кандидатов (12, §9.3): `applied_elementwise`,
+    `applied_masked`, `applied_reduction`, `unsupported_loop_form`,
+    `unsupported_expression`, `possible_alias`, `conditional_store`,
+    `conditional_load`, `external_accumulator`,
+    `float_reassociation_disabled`, `not_implemented_integer_elementwise`,
+    `not_implemented_float_to_int`; категории и `constraints` — по таблице
+    §9.3.
+  * `passes[]` — 7 записей в фиксированном порядке каталога: `{id, stage,
+    applied, sites}`, `applied == sites.len()`. Сайт — `{function, span}`;
+    у `inline` дополнительно `callee` и `kind` (`explicit` для `inline fn`,
+    `auto` для автоинлайна). `applied` у `inline` — число раскрытых вызовов,
+    у IR-проходов — число срабатываний (совпадает со счётчиками `Stats`).
+  * `diagnostics[]` — диагностики схемы 3 (пусто при `status: "ok"`).
+* Ошибки (отсутствующий файл, лексер, парсер, sema, IR): `status: "error"`,
+  `candidates: []`, `passes: []`, `summary` из нулей, `diagnostics[]` схемы 3
+  (коды `E_IO`, `E_LEX_*`, `E_PARSE_*`, `E_SEMA_*`, `E_CODEGEN` с
+  `details.reason: "ir_build_failed"`/`"ir_verify_failed"`).
+* В JSON только имена функций исходника, `span`, имена операций языка,
+  стабильные коды и числа — без имён слотов, регистров и меток IR.
+* Правила CLI: только JSON-режим (`--llm` или `--diagnostics=json`), иначе
+  `E_CLI_USAGE` (`details.reason: "explain_requires_json_mode"`, `option:
+  "--explain"`), код 2. Несовместимые флаги — `E_CLI_CONFLICT` (`flag:
+  "--explain"`, `conflicts_with: "<флаг>"`): `-o`, `-S`, `--check`,
+  `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`,
+  `--bounds-check`, `--strip`, `--verify`, `--opt-report`; без входного файла
+  несовместим также с `--no-inline`, `--no-vec`, `--vec-reduce`
+  (`conflicts_with: "input"`). Совместим с `--llm`/`--diagnostics=json`, а с
+  файлом — с `--no-inline`, `--no-vec`, `--vec-reduce`.
+* Новых операций, причин и категорий команда не вводит: `operations` — 176,
+  причины/категории — 12/4, `spec_version` — 4, `report_schema_version` — 3.
 
 ---
 
