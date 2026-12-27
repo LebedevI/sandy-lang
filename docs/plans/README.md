@@ -29,7 +29,7 @@ E62-00…E62-05; итоги — [`../results.md`](../results.md)): единый 
 `sldiff --extra-variant`, 700 тестов, pass-differential и `diff-fuzz` — 0
 расхождений, `check.py` 7/7; следующий по `ROADMAP-NEXT.md` — этап **63**
 (рекомендуемый порядок `62 → 63 → 64 → 65`, 66 можно ставить сразу после 62;
-push этапа 62 и GitHub Actions — после решения пользователя). Нумерация: этап 60 по
+этап 62 запушен в `origin/master`, GitHub Actions run `52103320632` — `success`). Нумерация: этап 60 по
 [`../architecture/multi-target-design.md`](../architecture/multi-target-design.md)
 остаётся за ARM64/NEON.
 Этап **59 «Разделение документации и универсальные `vec.*` операции» завершён
