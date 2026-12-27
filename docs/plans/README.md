@@ -28,9 +28,12 @@ E62-00…E62-05; итоги — [`../results.md`](../results.md)): единый 
 `algebraic_simplification`, `copy_propagation`, `dead_code_elimination`,
 `sldiff --extra-variant`, 700 тестов, pass-differential и `diff-fuzz` — 0
 расхождений, `check.py` 7/7; этап 62 запушен в `origin/master`, GitHub Actions
-`success` (run `52103320632` и `52103645915`); этап **63** в работе — план
-[`stage-63.md`](stage-63.md) (по `ROADMAP-NEXT.md`, порядок `62 → 63 → 64 → 65`,
-66 можно ставить сразу после 62). Нумерация: этап 60 по
+`success` (run `52103320632` и `52103645915`); этап **63** завершён 28.12.2026
+(план — [`stage-63.md`](stage-63.md); парный `slcmp`, схема 2 `opt-loop` и
+драйвер `opt-driver.sh`, 732 теста; пуш этапа 63 — после решения пользователя);
+следующий по `ROADMAP-NEXT.md` — этап **64** (бенчмарки и честный perf-гейт,
+план `stage-64.md` ещё не заведён — заводится перед стартом 64; порядок
+`62 → 63 → 64 → 65`, 66 можно ставить сразу после 62). Нумерация: этап 60 по
 [`../architecture/multi-target-design.md`](../architecture/multi-target-design.md)
 остаётся за ARM64/NEON.
 Этап **59 «Разделение документации и универсальные `vec.*` операции» завершён
@@ -213,7 +216,7 @@ benchmark-инфраструктура» завершён 21.12.2026.
 | [59](stage-59.md) | Разделение документации и универсальные `vec.*` операции | Завершён 25.12.2026; три контракта `SPEC.md`, ADR-001 и переносимые `vec.*`, схема 4, 519 тестов, 70 suites (E59-01 и E59-02) |
 | [61](stage-61.md) | Глобальный аллокатор регистров (Linear Scan) вместо продвижения слотов | Завершён 27.12.2026; E61-01…E61-05: `src/ir/liveness.rs`, пулы caller/callee-saved и клобберы, `src/backend/x86_64/regalloc.rs` (Linear Scan + spill), `emit_ra.rs` по `RegAllocMap`, удаление `CAP_SCHEDULE`/промоции/LIFO-скретч-пула; 624 теста, `--dump-spec` схема 5 (38 792 Б), `check.py` 7/7, `sldiff` 900/900; этап 60 — ARM64 по RFC |
 | [62](stage-62.md) | Скалярные оптимизации IR и единый явный конвейер пасов | Завершён 27.12.2026; E62-00…E62-05: гигиена доков и perf-гейта, явный конвейер 10 IR-проходов и `--opt-disable`, `constant_folding`, `algebraic_simplification`, `copy_propagation`, `dead_code_elimination`, `sldiff --extra-variant`, 700 тестов, pass-differential и `diff-fuzz` — 0 расхождений, bench 7/7; дорожная карта [`ROADMAP-NEXT.md`](ROADMAP-NEXT.md) (этапы 62–67) |
-| [63](stage-63.md) | Надёжный контур сравнения и отбора кандидатов для LLM (`opt-loop`) | В работе (заведён 27.12.2026): парный компаратор `slcmp` и `verify` с `argv`/`stdin` (E63-01), схема 2 `opt_loop.py` с гейтом пары и шумовым замером (E63-02), эталонный драйвер итераций (E63-03), закрытие (E63-04); задача T-02 (R-12, R-13) и T-10 |
+| [63](stage-63.md) | Надёжный контур сравнения и отбора кандидатов для LLM (`opt-loop`) | Завершён 28.12.2026; E63-01…E63-04: бинарник `slcmp` (`pair_compare` схема 1: `argv`/`stdin`/кейсы, повторяемость baseline, статический и фактический `nondeterministic`, `full_equivalence: false`) и `run_elf_io_limited`, схема 2 `opt-loop` с парным гейтом `slcmp` и шумовым замером (`--compiler-sldiff` опционально), драйвер `opt-driver.sh` (бюджеты, sha256-дедуп, единый корпус входов, защита от подмены отчёта), 732 теста (590 интегр. + 142 unit) / 77 suites, `check.py`/`run_all.py` 7/7 в допуске, кодоген/`--dump-spec` без изменений; локально закоммичено, пуш — после решения пользователя |
 
 Новые этапы добавляются по шаблону имени `stage-N.md` и регистрируются в этой
 таблице. Фактические результаты записываются в [`docs/results.md`](../results.md).
