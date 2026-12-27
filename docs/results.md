@@ -2999,3 +2999,70 @@ cmovb %rcx,%rdx; add $0x1,%rsi; cmp $0x1,%rdx; jg`) не содержит обр
   on/off на новых seed (`seed=3100000+`, `--opt-disable copy_propagation`,
   normal и `--bounds-check`, сравнение `(returncode, stdout)`) — 360 пар,
   0 расхождений; полный полный `cargo test` — 675/0 (75 suites), `scripts/ci.sh` — `CI OK`.
+
+### E62-03b — проход dead_code_elimination — 27.12.2026
+
+В рамках локального этапа, пуш по решению пользователя.
+
+* **Код**: в `src/ir/opt.rs` добавлен проход `dead_code_elimination`
+  (`PASS_DCE = "dead_code_elimination"`, поле `Stats::dce`, ветка в
+  `run_named_pass`); в `src/ir/pipeline.rs` ID добавлен в конец `PASS_ORDER`
+  после `copy_propagation` (10 IR-проходов), в `src/explain.rs` — в конец
+  `OPTIMIZATIONS` (12 видов), в справку CLI — в список `--opt-disable`, в
+  смоук `scripts/ci.sh` (`--llm --explain`) — в список `passes`. Проход
+  итеративно до неподвижной точки удаляет только `InstKind::Assign { dst,
+  value }`, у которых `dst` не читается нигде в функции (множество читаемых
+  слотов собирается по всем инструкциям `Assign`/`Eval` и терминаторам всех
+  блоков на начало раунда) и `value` побочно-свободно и не трапает: `Const`,
+  `Copy`, `MulAddConst`, `Select` и `Builtin` только по
+  `is_pure_nontrapping_op` с дополнительным запретом подстрок `div`/`rem`
+  (консервативно не удаляются никакие деления, включая `avx.div_ps`).
+  `Eval`, `Call`, `Spawn`, `load.*`, `div`/`rem` и операции с побочными
+  эффектами/трапом не удаляются никогда; CFG и терминаторы не меняются,
+  `unreachable_block` не создаётся. Один сайт `PassLog` и `+1` в `Stats::dce`
+  на удалённую инструкцию (`span` удалённой инструкции; порядок: раунды, затем
+  блоки и инструкции в блоке).
+* **Тесты**: 689 passed / 0 failed, 549 интеграционных + 140 unit, 75 suites
+  (добавлено 14 тестов к 675 предыдущего коммита: +8 unit в `opt.rs`, +2 в
+  `pipeline.rs`, +4 интеграционных в `tests/e2e_stage62.rs`: мёртвая цепочка с
+  `--opt-disable` и совпадением с моделью, IR-конвейер, сохранение trap
+  деления `x/0` и `i64::MIN / -1` под SIGFPE, сохранение побочных эффектов
+  `Call`). В существующем `tests/e2e_stage62.rs::copy_propagation_ir_operands_and_blocks`
+  для кросс-блочной проверки копий локально отключён `dead_code_elimination`
+  через `PipelineOptions.disabled` (все исходные assert'ы сохранены): DCE
+  удаляет мёртвые `Copy(a)` в ветвях, которые этот тест проверяет как
+  результат `copy_propagation`. Остальным тестам `--opt-disable` для DCE не
+  потребовался. Обновлены списки/счётчики ID в `tests/e2e_stage51.rs`,
+  `tests/e2e_stage52.rs`, `tests/e2e_stage53.rs`, `src/explain.rs`, а также
+  текущие числа в `SPEC.md` (§8, §10, §10.6), `docs/ai/*`, `README.md`,
+  `docs/ci.md` (12 видов, 10 IR-проходов, 11 записей `passes[]`).
+* **Golden `.asm` и `--dump-spec`**: `--dump-spec` не изменился — 38 792 Б,
+  sha256 `c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec`;
+  `02_while_sum` — без изменений
+  `fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba`;
+  `03_vec8f` — без изменений
+  `00da08cdcc67610d5e56c2ca38e71dee9dbcb7c915e08845c99c21484f6bc799`;
+  сводный sha256 29 `.asm` изменился:
+  `8bb53099481ac7b07d4fa80cf44b13e685adf342e5fefe8d0de42dd5cb774d44` →
+  `73f23b3de70a6ac92979b4dfc63122a73d63afd2737f64ba56a9222ae305bc5c`
+  (независимый Python-пересчёт по `source_list()` совпал; golden обновлён
+  после зелёных `sldiff` и парного on/off; `tests/e2e_stage55.rs` и
+  `tests/e2e_stage56.rs` не правились, в `tests/e2e_stage58.rs` обновлена
+  только константа сводного sha256).
+* **Проверки hermes**: `scripts/diff-fuzz.sh` L1–L6 по 150 seed (`seed0=1`) —
+  900/900 ok (`/tmp/e62-03b-difffuzz.log`); парный on/off (`--opt-disable
+  dead_code_elimination`, normal/`--bounds-check` и контрольная подгруппа с
+  отключением четырёх новых проходов против штатного ON) — 480 пар программ,
+  0 расхождений (`/tmp/e62-03b-onoff.log`); `cargo fmt --check`,
+  `status.py --check`, `ai-docs.py --check`, `check-determinism.sh` — OK.
+* **Производительность (`bench/vs_c`, оркестратор, `baseline.json` не
+  перезаписан)**: `python3 bench/vs_c/run_all.py` — exit 0, 7/7 бенчмарков
+  в допуске (все такты ≤ 1.022×). Медианы: `b1_int` 1.000× инстр. (1200234064) / 1.029× такты (413018826); `b2_dot` 1.000× инстр. (287000206) / 1.032× такты (417846010); `b3_collatz` 0.997× инстр. (797822605) / 0.964× такты (686874142); `b4_axpy_f64` 1.000× инстр. (295444337) / 1.029× такты (398490172); `b5_scale_f32` 1.000× инстр. (295998614) / 1.355× такты (462088412); `b6_dot_f64` 1.000× инстр. (184695193) / 1.012× такты (332600702); `b7_mask_f32` 1.000× инстр. (541761593) / 1.015× такты (395516597). Блок
+  `bench` `STATUS.md` синхронизирован через `status.py --write`.
+* **Проверки оркестратора (независимо)**: `sldiff` L1–L6 по 150 seed
+  (`seed0=7777`) — 900/900 (`/tmp/e62-03b-orch-df.log`); собственный парный
+  on/off на новых seed (`seed=3200000+`, `--opt-disable dead_code_elimination`
+  normal/`--bounds-check` и отключение всех четырёх новых пасов против штатного
+  ON, 510 пар программ, сравнение `(returncode, stdout)`) — 0 расхождений;
+  полный `cargo test` — 689/0 (75 suites), `scripts/ci.sh` — `CI OK`.
+

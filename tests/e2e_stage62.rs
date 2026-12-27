@@ -1,6 +1,7 @@
 //! Этап 62: проверка локальных относительных markdown-ссылок в основных
 //! документах репозитория (E62-00), единого конвейера/`--opt-disable` (E62-01)
-//! и проходов `constant_folding` (E62-02a) и `algebraic_simplification` (E62-02b).
+//! и проходов `constant_folding` (E62-02a), `algebraic_simplification` (E62-02b),
+//! `copy_propagation` (E62-03a) и `dead_code_elimination` (E62-03b).
 //!
 //! Перед поиском ссылок из текста вырезаются fenced-блоки кода (` ``` `) и
 //! inline-code спаны в обратных кавычках, чтобы примеры команд не давали
@@ -982,6 +983,7 @@ fn stats_sum(stats: &ir::opt::Stats) -> usize {
         + stats.const_fold
         + stats.algebraic
         + stats.copy_prop
+        + stats.dce
 }
 
 fn slot_id_named(f: &ir::Func, name: &str) -> ir::SlotId {
@@ -1087,6 +1089,9 @@ fn copy_propagation_ir_operands_and_blocks() {
 
     // Таблица копий не переносится между блоками: `let (c i64) a` в ветви
     // после `a = Copy(b)` остаётся чтением `a`.
+    // Для этой проверки DCE отключён: `c` и `d` здесь мёртвые и без отключения
+    // проход удалил бы их `Copy(a)`, проверяемые ниже (`copy_propagation` —
+    // отдельный проход, его контракт не про удаление кода).
     const CROSS_BLOCK_SRC: &str = "(fn _start () void\n\
       (let (b i64) (str.len \"abc\"))\n\
       (let (a i64) b)\n\
@@ -1099,7 +1104,7 @@ fn copy_propagation_ir_operands_and_blocks() {
         &mut cross,
         &ir::pipeline::PipelineOptions {
             bounds_check: false,
-            disabled: BTreeSet::new(),
+            disabled: BTreeSet::from(["dead_code_elimination".to_string()]),
             verify_each_pass: true,
         },
         None,
@@ -1174,4 +1179,281 @@ fn copy_propagation_no_self_overwrite_on_b7_mask_f32() {
         stats.copy_prop > 0,
         "copy_propagation должен срабатывать на обычных копиях"
     );
+}
+
+// ---------- E62-03b: проход dead_code_elimination ----------
+
+/// Мёртвая цепочка `dead1 = n*3; dead2 = dead1+7; dead3 = dead2` при живом
+/// `print(live)`; `n` берётся из `str.len`, чтобы `constant_folding` не свёл
+/// арифметику в константы.
+const DCE_SRC: &str = "(fn _start () void\n\
+(let (n i64) (str.len \"abcdef\"))\n\
+(let (dead1 i64) (i64.mul n 3))\n\
+(let (dead2 i64) (i64.add dead1 7))\n\
+(let (dead3 i64) dead2)\n\
+(let (live i64) (i64.add n 1))\n\
+(print.i64 live)\n\
+(sys.exit 0))\n";
+
+#[test]
+fn dead_code_elimination_cli_probe_and_disable() {
+    let dir = workdir("dce");
+    std::fs::write(dir.join("prog.sl"), DCE_SRC).unwrap();
+
+    let base = run(&["prog.sl", "-S"], &dir);
+    assert!(
+        base.status.success(),
+        "{}",
+        String::from_utf8_lossy(&base.stdout)
+    );
+    let on_asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
+    // Мёртвая арифметика (n*3+7) в оптимизированном `_start` отсутствует.
+    assert!(
+        !on_asm.contains("lea rdx, [rdx+rdx*2]"),
+        "мёртвый mul в .asm остался:\n{on_asm}"
+    );
+    assert!(
+        !on_asm.contains("add rdx, 7"),
+        "мёртвый add в .asm остался:\n{on_asm}"
+    );
+
+    let off = run(
+        &["prog.sl", "-S", "--opt-disable", "dead_code_elimination"],
+        &dir,
+    );
+    assert!(
+        off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off.stdout)
+    );
+    let off_asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
+    assert!(
+        off_asm.contains("lea rdx, [rdx+rdx*2]"),
+        "без DCE мёртвый mul должен остаться:\n{off_asm}"
+    );
+    assert!(
+        off_asm.contains("add rdx, 7"),
+        "без DCE мёртвый add должен остаться:\n{off_asm}"
+    );
+    assert_ne!(
+        on_asm, off_asm,
+        "отключение dead_code_elimination должно менять .asm"
+    );
+
+    // Объяснение: 3 сайта прохода в порядке раундов (dead3 → dead2 → dead1).
+    let ex = run(&["prog.sl", "--llm", "--explain"], &dir);
+    assert!(
+        ex.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ex.stdout)
+    );
+    let text = String::from_utf8_lossy(&ex.stdout);
+    assert!(
+        text.contains(
+            r#""id":"dead_code_elimination","stage":"ir_opt","applied":3,"sites":[{"function":"_start","span":{"line":5,"column":18}},{"function":"_start","span":{"line":4,"column":18}},{"function":"_start","span":{"line":3,"column":18}}]"#
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""summary":{"candidates":0,"applied":0,"rejected":0,"passes_applied":3}"#),
+        "{text}"
+    );
+
+    // ELF on/off (и `--bounds-check`) дают одинаковый вывод и совпадают с моделью.
+    for (stem, extra) in [
+        ("dce_on", Vec::<&str>::new()),
+        ("dce_off", vec!["--opt-disable", "dead_code_elimination"]),
+        ("dce_bc_on", vec!["--bounds-check"]),
+        (
+            "dce_bc_off",
+            vec!["--bounds-check", "--opt-disable", "dead_code_elimination"],
+        ),
+    ] {
+        assert_matches_model(&dir, stem, DCE_SRC, &extra);
+        let out = Command::new(dir.join(stem))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{stem}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "7\n", "{stem}");
+        assert!(out.stderr.is_empty(), "{stem}");
+    }
+}
+
+#[test]
+fn dead_code_elimination_ir_pipeline_and_disable() {
+    let mut on = module_from(DCE_SRC);
+    let mut sites = Vec::new();
+    let stats_on = ir::pipeline::optimize_module(
+        &mut on,
+        &ir::pipeline::PipelineOptions {
+            bounds_check: false,
+            disabled: BTreeSet::new(),
+            verify_each_pass: true,
+        },
+        Some(&mut sites),
+    )
+    .expect("verify после конвейера");
+    assert_eq!(stats_on.dce, 3, "{}", ir::dump(&on));
+    assert_eq!(
+        sites
+            .iter()
+            .filter(|site| site.pass == ir::opt::PASS_DCE)
+            .count(),
+        3
+    );
+    assert_eq!(sites.len(), stats_sum(&stats_on));
+    let f_on = on.fns.iter().find(|f| f.name == "_start").unwrap();
+    for name in ["dead1", "dead2", "dead3"] {
+        let slot = slot_id_named(f_on, name);
+        assert_eq!(
+            assign_rvalue(f_on, slot),
+            None,
+            "{name} должна быть удалена: {}",
+            ir::dump(&on)
+        );
+    }
+
+    let mut off = module_from(DCE_SRC);
+    let mut off_sites = Vec::new();
+    let stats_off = ir::pipeline::optimize_module(
+        &mut off,
+        &ir::pipeline::PipelineOptions {
+            bounds_check: false,
+            disabled: BTreeSet::from(["dead_code_elimination".to_string()]),
+            verify_each_pass: true,
+        },
+        Some(&mut off_sites),
+    )
+    .expect("verify после конвейера");
+    assert_eq!(stats_off.dce, 0);
+    assert_eq!(off_sites.len(), stats_sum(&stats_off));
+    assert!(off_sites.iter().all(|site| site.pass != ir::opt::PASS_DCE));
+    let f_off = off.fns.iter().find(|f| f.name == "_start").unwrap();
+    for name in ["dead1", "dead2", "dead3"] {
+        let slot = slot_id_named(f_off, name);
+        assert!(
+            assign_rvalue(f_off, slot).is_some(),
+            "без DCE {name} должна остаться: {}",
+            ir::dump(&off)
+        );
+    }
+}
+
+#[test]
+fn dead_code_elimination_preserves_div_trap_in_dead_assign() {
+    let dir = workdir("dce_trap");
+
+    // Мёртвое деление на 0: `Assign i64.div` не удаляется, натив падает SIGFPE.
+    const DIV_ZERO: &str = "(fn _start () void\n\
+(let (x i64) (str.len \"abcdef\"))\n\
+(let (dead i64) (i64.div x 0))\n\
+(print.i64 1)\n\
+(sys.exit 0))\n";
+    std::fs::write(dir.join("divzero.sl"), DIV_ZERO).unwrap();
+    let asm = run(&["divzero.sl", "-S"], &dir);
+    assert!(
+        asm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&asm.stdout)
+    );
+    let text = std::fs::read_to_string(dir.join("divzero.asm")).unwrap();
+    assert!(
+        text.contains("idiv"),
+        "мёртвое деление должно остаться в .asm:\n{text}"
+    );
+    for (stem, extra) in [
+        ("dce_div_on", Vec::<&str>::new()),
+        (
+            "dce_div_off",
+            vec!["--opt-disable", "dead_code_elimination"],
+        ),
+        (
+            "dce_div_bc_off",
+            vec!["--bounds-check", "--opt-disable", "dead_code_elimination"],
+        ),
+    ] {
+        assert_matches_model(&dir, stem, DIV_ZERO, &extra);
+        let native = Command::new(dir.join(stem))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(native.status.signal(), Some(8), "{stem}");
+    }
+
+    // `i64::MIN / -1` в мёртвом присваивании — тоже trap, не удаляется.
+    const MIN_DIV: &str = "(fn _start () void\n\
+(let (m i64) (i64.sub -9223372036854775807 1))\n\
+(let (dead i64) (i64.div m -1))\n\
+(print.i64 1)\n\
+(sys.exit 0))\n";
+    for (stem, extra) in [
+        ("dce_mindiv_on", Vec::<&str>::new()),
+        (
+            "dce_mindiv_off",
+            vec!["--opt-disable", "dead_code_elimination"],
+        ),
+    ] {
+        assert_matches_model(&dir, stem, MIN_DIV, &extra);
+        let native = Command::new(dir.join(stem))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(native.status.signal(), Some(8), "{stem}");
+    }
+}
+
+#[test]
+fn dead_code_elimination_preserves_call_side_effects() {
+    let dir = workdir("dce_call");
+
+    // `mark` не инлайнится (`--no-inline`): `Assign` с `Rvalue::Call` и
+    // неиспользуемым результатом не удаляется, маркеры печатаются оба раза.
+    const CALL_SRC: &str = "(fn mark ((v i64)) i64\n\
+(print.i64 v)\n\
+(ret (i64.add v 1)))\n\
+(fn _start () void\n\
+(let (unused i64) (call mark 5))\n\
+(let (unused2 i64) (call mark 6))\n\
+(print.i64 9)\n\
+(sys.exit 0))\n";
+    for (stem, extra) in [
+        ("dce_call_on", vec!["--no-inline"]),
+        (
+            "dce_call_off",
+            vec!["--no-inline", "--opt-disable", "dead_code_elimination"],
+        ),
+        (
+            "dce_call_bc_off",
+            vec![
+                "--no-inline",
+                "--bounds-check",
+                "--opt-disable",
+                "dead_code_elimination",
+            ],
+        ),
+    ] {
+        assert_matches_model(&dir, stem, CALL_SRC, &extra);
+        let out = Command::new(dir.join(stem))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{stem}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "5\n6\n9\n",
+            "{stem}: побочные эффекты Call сохранены"
+        );
+        assert!(out.stderr.is_empty(), "{stem}");
+    }
+
+    // В `.asm` без инлайна вызов `mark` реально присутствует и с DCE.
+    let asm = run(&["dce_call_on.sl", "-S", "--no-inline"], &dir);
+    assert!(
+        asm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&asm.stdout)
+    );
+    let text = std::fs::read_to_string(dir.join("dce_call_on.asm")).unwrap();
+    assert!(text.contains("call mark"), "{text}");
 }

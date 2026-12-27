@@ -14,8 +14,8 @@ use std::process::{Command, Output};
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 const SLGEN: &str = env!("CARGO_BIN_EXE_slgen");
 
-/// 11 видов оптимизаций каталога в фиксированном порядке.
-const OPT_IDS: [&str; 11] = [
+/// 12 видов оптимизаций каталога в фиксированном порядке.
+const OPT_IDS: [&str; 12] = [
     "auto_vectorization",
     "inline",
     "commutative_canonicalization",
@@ -27,10 +27,11 @@ const OPT_IDS: [&str; 11] = [
     "constant_folding",
     "algebraic_simplification",
     "copy_propagation",
+    "dead_code_elimination",
 ];
 
-/// 10 проходов в `passes[]` (все, кроме кандидата `auto_vectorization`).
-const PASS_IDS: [&str; 10] = [
+/// 11 проходов в `passes[]` (все, кроме кандидата `auto_vectorization`).
+const PASS_IDS: [&str; 11] = [
     "inline",
     "commutative_canonicalization",
     "mul_add_fusion",
@@ -41,6 +42,7 @@ const PASS_IDS: [&str; 10] = [
     "constant_folding",
     "algebraic_simplification",
     "copy_propagation",
+    "dead_code_elimination",
 ];
 
 /// 12 причин §9.3: `(reason, category)` в порядке `OptimizationReason::ALL`.
@@ -542,7 +544,7 @@ const ELEMENTWISE: &str = "(fn _start () void
   (sys.exit 0))
 ";
 
-/// Явный `inline fn twice`, автоинлайн `sq`/`step`, все 9 IR-проходов:
+/// Явный `inline fn twice`, автоинлайн `sq`/`step`, все 10 IR-проходов:
 /// `commutative_canonicalization` и `left_spine_coalescing` в `kern`,
 /// `mul_add_fusion` и `select_diamond` в `step`, `loop_invariant_hoisting` в
 /// `kern`, `latch_increment_deferral` в целочисленном цикле `_start`.
@@ -634,7 +636,7 @@ fn explain_catalog_schema_and_determinism() {
     );
 
     let optimizations = json.get("optimizations").array();
-    assert_eq!(optimizations.len(), OPT_IDS.len(), "должно быть 11 видов");
+    assert_eq!(optimizations.len(), OPT_IDS.len(), "должно быть 12 видов");
     for (entry, id) in optimizations.iter().zip(OPT_IDS) {
         assert_eq!(entry.get("id").string(), id);
         if id == "auto_vectorization" {
@@ -1231,7 +1233,7 @@ fn explain_ir_passes_and_inline_sites() {
     let (text, json) = explain_ok(&dir, &file, &[]);
 
     let passes = json.get("passes").array();
-    assert_eq!(passes.len(), PASS_IDS.len(), "должно быть 10 проходов");
+    assert_eq!(passes.len(), PASS_IDS.len(), "должно быть 11 проходов");
     let mut sum_applied = 0u64;
     for (pass, id) in passes.iter().zip(PASS_IDS) {
         assert_eq!(pass.keys(), vec!["applied", "id", "sites", "stage"]);
@@ -1248,15 +1250,22 @@ fn explain_ir_passes_and_inline_sites() {
             id == "constant_folding"
                 || id == "algebraic_simplification"
                 || id == "copy_propagation"
+                || id == "dead_code_elimination"
                 || !sites.is_empty(),
             "{id}: проход не сработал"
         );
-        if id == "constant_folding" || id == "algebraic_simplification" || id == "copy_propagation"
+        if id == "constant_folding"
+            || id == "algebraic_simplification"
+            || id == "copy_propagation"
+            || id == "dead_code_elimination"
         {
             // В фикстуре нет `i64`-операций с константными операндами, тождеств
             // (`x + 0`, `x * 1`, ...) и читаемых в том же блоке копий в пределах
             // одного базового блока (аргументы инлайна передаются через
-            // отдельный блок), поэтому сайтов у проходов 0.
+            // отдельный блок), а все присваивания чистых значений читаются
+            // (`kern`/`_start` используют свои слоты), поэтому сайтов у
+            // `constant_folding`/`algebraic_simplification`/`copy_propagation`/
+            // `dead_code_elimination` 0.
             assert!(sites.is_empty(), "{id}: неожиданные сайты {sites:?}");
         }
         sum_applied += pass.get("applied").number();
@@ -1353,6 +1362,11 @@ fn explain_ir_passes_and_inline_sites() {
         Vec::new(),
         "в PASSES_SRC нет читаемых в том же блоке копий"
     );
+    assert_eq!(
+        sites_of("dead_code_elimination"),
+        Vec::new(),
+        "в PASSES_SRC все чистые присваивания читаются (мёртвых нет)"
+    );
 
     // Все сайты имеют span внутри файла и видны в тексте в фиксированном порядке.
     assert_eq!(
@@ -1360,6 +1374,7 @@ fn explain_ir_passes_and_inline_sites() {
         9 + sites_of("constant_folding").len() as u64
             + sites_of("algebraic_simplification").len() as u64
             + sites_of("copy_propagation").len() as u64
+            + sites_of("dead_code_elimination").len() as u64
     );
     assert_in_order(
         &text,
@@ -1374,6 +1389,7 @@ fn explain_ir_passes_and_inline_sites() {
             "\"id\":\"constant_folding\"",
             "\"id\":\"algebraic_simplification\"",
             "\"id\":\"copy_propagation\"",
+            "\"id\":\"dead_code_elimination\"",
         ],
     );
     assert_in_order(

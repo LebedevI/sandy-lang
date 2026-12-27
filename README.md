@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **675 тестами**: 545 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 130 — unit-теста.
+закреплена **689 тестами**: 549 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 140 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -81,7 +81,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/vec.rs` | 162 | переносимые операции `vec.*` (E59-02, ADR-001): имена, арность, `ELEM_TYPES`, `concrete_sig`, схема `params`/`result`, `elem(T)` |
 | `src/spec.rs` | 897 | versioned JSON-манифест схемы 5: типы, операции с категориями (у `vec.*` — параметрический вид `T`/`elem(T)`, `type_parameter`/`type_arguments`), каталоги, грамматика, семантика, память, лимиты (включая `verification`), автовекторизация, неподдерживаемое, `capabilities`, регистровые пулы цели (`registers`); `pub(crate)`-построители секций |
 | `src/context.rs` | 735 | контекстная помощь LLM (этап 48): глобальный и локальный контекст `--context` (схема 1), 5 проверяемых примеров (пример `vec8f_loop` — на переносимых `vec.*`), бюджет токенов `ceil(len/4)` и усечение, `--dump-capabilities` |
-| `src/ir/` | 12 018 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции; `verify_func_known` для проверки одной функции по сигнатурам модуля), детерминированный дамп; `liveness.rs` (E61-01) — liveness и Live Intervals на IR (сегменты с «дырами», `crosses_call`, точки клобберов, `RegClass` цели); `opt.rs` (E58-03, E62-02a/b, E62-03a) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла, `defer_latch_increment`), `constant_folding` (блочная свёртка `i64`-констант через `interp::eval`), `algebraic_simplification` (тождества `x+0`/`x*1`/`x|0`/`x^0`/`x&-1`/`x<<0`/`x>>0`/`x/1` → `Copy(x)`, `x%1` → `Const 0`), `copy_propagation` (локальное в блоке распространение копий `dst = Copy(src)` с инвалидацией при записи и подстановкой в `Branch`/`Ret`) и реестр `run_named_pass`; `pipeline.rs` (E62-01) — единый явный конвейер (`PASS_ORDER`, `PipelineOptions` с `disabled`/`verify_each_pass`, `optimize_module`); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями; журналы объяснений (E51-01): `loops::analyze_explained`/`run_explained` (`LoopExplanation`: `affected`/`target_forms`/`alias`/`alias_checked`), `inline::run_logged` (`InlineSite`), `opt::optimize_logged` (`PassSite`, 9 стабильных id IR-проходов) |
+| `src/ir/` | 12 644 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции; `verify_func_known` для проверки одной функции по сигнатурам модуля), детерминированный дамп; `liveness.rs` (E61-01) — liveness и Live Intervals на IR (сегменты с «дырами», `crosses_call`, точки клобберов, `RegClass` цели); `opt.rs` (E58-03, E62-02a/b, E62-03a/b) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла, `defer_latch_increment`), `constant_folding` (блочная свёртка `i64`-констант через `interp::eval`), `algebraic_simplification` (тождества `x+0`/`x*1`/`x|0`/`x^0`/`x&-1`/`x<<0`/`x>>0`/`x/1` → `Copy(x)`, `x%1` → `Const 0`), `copy_propagation` (локальное в блоке распространение копий `dst = Copy(src)` с инвалидацией при записи и подстановкой в `Branch`/`Ret`), `dead_code_elimination` (итеративное удаление мёртвых чистых `Assign` с нечитаемым `dst`; `Eval`/`Call`/`Spawn`/`load.*`/`div`/`rem` не удаляются) и реестр `run_named_pass`; `pipeline.rs` (E62-01) — единый явный конвейер (`PASS_ORDER`, `PipelineOptions` с `disabled`/`verify_each_pass`, `optimize_module`); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями; журналы объяснений (E51-01): `loops::analyze_explained`/`run_explained` (`LoopExplanation`: `affected`/`target_forms`/`alias`/`alias_checked`), `inline::run_logged` (`InlineSite`), `opt::optimize_logged` (`PassSite`, 10 стабильных id IR-проходов) |
 | `src/backend/mod.rs` | 58 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`, `emit_ir`), `Artifact`, `EmitOptions`, `active()` |
 | `src/backend/x86_64/mod.rs` | 46 | backend `x86_64` (этап 56): `X86_64Backend`/`X86_64`, делегация в `codegen::lower::generate_ir` (единственный путь кодогена, E58-07) |
 | `src/backend/x86_64/codegen.rs` | 369 | эмиссия операций/рантайма для IR-lowering (AST-кодоген удалён в E58-07; старый механизм `CAP_SCHEDULE`/продвижение слотов/LIFO-скретч-пул удалён в E61-04b): `eval_op` (171 архитектурная операция + понижение 5 переносимых `vec.*` в sse/avx), VEX/SSE/AES, рантайм-хелперы, `reason`-теги ошибок кодогенерации |
@@ -102,14 +102,14 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/limits.rs` | 303 | лимиты недоверенного ввода (этап 50): `read_source_limited` (жёсткий предел 2 МиБ, `E_IO` с `reason`), приватный `TempDir` (0700, RAII), `safe_stem`, `write_new` (без перезаписи/симлинков) |
 | `src/verify.rs` | 1 731 | верификация и общий движок (этап 50): `run_elf_limited` (rlimit/таймаут/лимит вывода), `run_model_limited`, `compare_observables`, `collect_coverage`, отчёт схемы 1 `--llm --verify` с политикой `--allow-exec` и repro |
 | `src/optreport.rs` | 249 | отчёт об оптимизациях (этап 57): `--llm --opt-report` схема 1 `kind: "optimization_report"` — `build`/`Options`, `strategy` (`avx_256`/`masked`/`reduction`/`scalar`), `estimated_speedup: null`; заметки — из `ir::loops::analyze` (E58-05/E58-07, `span`/причины прежние) |
-| `src/explain.rs` | 553 | объяснение оптимизаций (этап 51, E51-02): `--llm --explain [<файл.sl>]` схема 1 `kind: "explain"` — `catalog()` (11 видов, 12 причин, 6 ограничений, `target`) и `build()`/`Options` (кандидаты с `affected`/`target_forms`/`alias`/`constraints`, `passes[]` со `sites` инлайна/IR, `constraints_for` — исчерпывающий маппинг 12 причин) |
+| `src/explain.rs` | 554 | объяснение оптимизаций (этап 51, E51-02): `--llm --explain [<файл.sl>]` схема 1 `kind: "explain"` — `catalog()` (12 видов, 12 причин, 6 ограничений, `target`) и `build()`/`Options` (кандидаты с `affected`/`target_forms`/`alias`/`constraints`, `passes[]` со `sites` инлайна/IR, `constraints_for` — исчерпывающий маппинг 12 причин) |
 | `src/bin/slref.rs` | 171 | CLI эталонного интерпретатора `slref` (L1–L5, `-- арг…`) |
 | `src/slgen.rs` | 1 481 | генератор типизированных случайных программ (L1–L6; L4 включает переносимые `vec.*`) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
 | `mcp/sandy-mcp` | — | MCP-сервер (этап 52, вне ядра компилятора): исполняемый stdlib-скрипт Python 3, JSON-RPC 2.0 stdio (`initialize`/`ping`/`tools/list`/`tools/call`), инструменты `dump_spec`/`context`/`check`/`compile`/`verify`/`explain` поверх CLI `sandyc` без изменения JSON, корень путей `--root`, политика `--allow-exec` только на сервере, таймаут/лимиты/коды ошибок (SPEC §10.7, `docs/ai/agent-integration.md`) |
 | `docs/ai/` | — | каталог документации для AI-агента (этап 53, ARCH.md §11): `README.md` (индекс и компактный системный промпт), `language-overview.md`, генерируемые `language-spec.json`/`capabilities.json` (`scripts/ai-docs.py --write/--check`), `generation-guide.md`, `diagnostics.md`, `verification.md`, `optimization.md`, `agent-integration.md` и исполняемые `examples/` с `manifest.json` (7 корректных + 4 некорректных) |
-| `tests/` | — | e2e по этапам 2–53, 54–62, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**545** интеграционных + 130 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–53, 54–62, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**549** интеграционных + 140 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -860,7 +860,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 675 теста: 545 интеграционных (ELF, differential, модель L1–L5, стенд) + 130 unit
+cargo test    # 689 теста: 549 интеграционных (ELF, differential, модель L1–L5, стенд) + 140 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -876,7 +876,7 @@ sandyc prog.sl --llm --verify --allow-exec   # + сборка и запуск EL
 sandyc prog.sl --llm --verify --allow-exec --repro-dir /tmp/repro   # repro при mismatch/timeout/limit
 sandyc prog.sl --llm --opt-report      # отчёт об оптимизациях (схема 1): reason/strategy/span, без артефактов
 sandyc prog.sl --llm --explain         # объяснение оптимизаций (схема 1): кандидаты, target_forms, проходы
-sandyc --llm --explain                 # каталог: 11 видов оптимизаций, 12 причин, 6 ограничений цели
+sandyc --llm --explain                 # каталог: 12 видов оптимизаций, 12 причин, 6 ограничений цели
 sandyc --dump-spec                    # манифест схемы 5: грамматика, семантика, лимиты, capabilities, registers
 sandyc --llm --context                # глобальный контекст для LLM (схема 1, бюджет 4000 токенов)
 sandyc --llm --context prog.sl --token-budget 8000   # + локальный анализ файла
@@ -900,7 +900,7 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 | `--dump-capabilities` | машинный ответ возможностей (схема 1), совпадает с `capabilities` из `--dump-spec`; допустим с `--llm` и без него |
 | `--verify` | верификация (только с `--llm`/`--diagnostics=json`, §10.4): отчёт схемы 1 `kind: "verification"`, код 0 только при `status: "verified"`; без `--allow-exec` натив не компилируется и не запускается (`denied`) |
 | `--opt-report` | отчёт об оптимизациях (только с `--llm`/`--diagnostics=json`, §10.5): схема 1 `kind: "optimization_report"` — заметки `vectorize` с `reason`/`category`/`strategy`/`span`/`loop_span`, `target`, `summary`, `estimated_speedup: null`; артефактов нет; несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--bounds-check`, `--strip`, `--verify`, `-v` |
-| `--explain` | объяснение оптимизаций (только с `--llm`/`--diagnostics=json`, `SPEC.md` §10.6): схема 1 `kind: "explain"`; без файла — каталог (`scope: "catalog"`: 11 видов, 12 причин, 6 ограничений, `target`), с файлом — кандидаты (`affected`/`target_forms`/`alias`/`constraints`, `estimated_speedup: null`) и `passes[]` (10 проходов со `sites`: 9 IR-проходов и `inline` с `callee`/`kind`), `summary`; артефактов нет; несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`, `--verify`, `--opt-report`, а без файла — с `--no-inline`/`--no-vec`/`--vec-reduce` |
+| `--explain` | объяснение оптимизаций (только с `--llm`/`--diagnostics=json`, `SPEC.md` §10.6): схема 1 `kind: "explain"`; без файла — каталог (`scope: "catalog"`: 12 видов, 12 причин, 6 ограничений, `target`), с файлом — кандидаты (`affected`/`target_forms`/`alias`/`constraints`, `estimated_speedup: null`) и `passes[]` (11 проходов со `sites`: 10 IR-проходов и `inline` с `callee`/`kind`), `summary`; артефактов нет; несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`, `--verify`, `--opt-report`, а без файла — с `--no-inline`/`--no-vec`/`--vec-reduce` |
 | `--allow-exec` | разрешить компиляцию и запуск ELF под лимитами (rlimit, таймаут, приватный cwd, `env_clear`, `argv[0]="prog"`); не песочница ОС; только с `--verify` |
 | лимиты `--verify` | `--compile-timeout-ms` (1..=600000, 10000), `--compile-memory-bytes` (1..=8589934592, 536870912), `--timeout-ms` (1..=600000, 5000), `--memory-bytes` (1..=8589934592, 268435456), `--max-steps` (1..=1000000000, 5000000), `--max-output-bytes` (1..=67108864, 1048576); `--repro-dir DIR` — repro при `mismatch`/`timeout`/`limit` |
 | `-v` | печать этапов компиляции в text-режиме |
@@ -1075,7 +1075,7 @@ MCP-интеграция, генерируемые `language-spec.json`/`capabil
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
 зависимостей, с детерминированной сборкой, обязательным CI, MCP-сервером
 `mcp/sandy-mcp`, каталогом `docs/ai/*` с компактным системным промптом и
-автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 675 тестами, включая 545 проверок
+автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 689 тестами, включая 549 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

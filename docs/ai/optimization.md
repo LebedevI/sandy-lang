@@ -24,8 +24,8 @@ sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
   (`avx_256`/`masked`/`reduction`/`scalar`), `span`, `loop_span`,
   `affected[]`, `target_forms[]`, `alias`, `constraints`,
   `estimated_speedup: null`.
-* `passes[]` — 10 записей в фиксированном порядке: `inline` (раскрытые вызовы,
-  `explicit`/`auto`), затем 9 IR-проходов `commutative_canonicalization`,
+* `passes[]` — 11 записей в фиксированном порядке: `inline` (раскрытые вызовы,
+  `explicit`/`auto`), затем 10 IR-проходов `commutative_canonicalization`,
   `mul_add_fusion`, `left_spine_coalescing`, `select_diamond`,
   `loop_invariant_hoisting`, `latch_increment_deferral`, `constant_folding`
   (локальная свёртка `i64`-констант в блоке через `interp::eval`; trap при
@@ -38,9 +38,13 @@ sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
   `dst = Copy(src)` заменяются на канонический корень с инвалидацией при
   любой записи в слот; в `Assign` сам `dst` не подставляется; таблица не переносится между блоками и подставляется
   в `Branch`/`Ret` того же блока, отключается
-  `--opt-disable copy_propagation`); у
+  `--opt-disable copy_propagation`),
+  `dead_code_elimination` (итеративное до неподвижной точки удаление мёртвых
+  `Assign` с нечитаемым `dst` и побочно-свободным нетрапящим значением;
+  `Eval`/`Call`/`Spawn`/`load.*`/`div`/`rem` не удаляются, отключается
+  `--opt-disable dead_code_elimination`); у
   каждого `{id, stage, applied, sites}`, `applied == sites.len()`.
-* Без файла — `scope: "catalog"`: `target`, `optimizations` (11 видов с
+* Без файла — `scope: "catalog"`: `target`, `optimizations` (12 видов с
   причинами и стратегиями), `constraints` (6 ограничений цели), `diagnostics`.
 
 ## Причины автовекторизации (12)

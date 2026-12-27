@@ -316,7 +316,7 @@ E62-02b `algebraic_simplification` — реализация hermes, провер
 
 ### E62-03. Copy propagation и Dead Code Elimination мёртвых чистых присваиваний
 
-Статус: **в работе** — E62-03a (`copy_propagation`) завершён 27.12.2026 (коммит ниже по истории git; с правилом запрета подстановки `dst` в его самоперезаписи после регресса `b7_mask_f32`); E62-03b (`dead_code_elimination`) запланирован. Размер: M. Разбить на коммиты (a) copy propagation и
+Статус: **завершён 27.12.2026** (E62-03a `copy_propagation` — коммит `7b33e20`; E62-03b `dead_code_elimination` — коммит ниже по истории git, `этап 62 E62-03b`).
 (b) DCE (либо один аккуратный коммит, если diff небольшой — лучше два для бисекции).
 
 * Где: `src/ir/fold.rs` (или `src/ir/copy_dce.rs`), `src/ir/pipeline.rs`, `Stats`/`PassLog`,

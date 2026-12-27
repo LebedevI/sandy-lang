@@ -30,6 +30,10 @@
 //!   распространение копий: чтения слота из `dst = Copy(src)` заменяются на
 //!   канонический корень цепочки копий; таблица `rep` сбрасывается на входе
 //!   каждого блока и инвалидируется при любой записи в слот.
+//! * [`dead_code_elimination`] — итеративное до неподвижной точки удаление
+//!   мёртвых чистых присваиваний (`dst` нигде не читается в функции, значение
+//!   побочно-свободно и не трапает); `Eval`, `Call`, `Spawn`, `load.*`,
+//!   `div`/`rem` и операции с побочными эффектами никогда не удаляются.
 //!
 //! Предикат `int_pure` из кодогена живёт здесь как [`rvalue_is_pure_int`]
 //! (используется `select_diamonds`).
@@ -68,6 +72,9 @@ pub struct Stats {
     /// подстановка из таблицы копий изменила хотя бы один читаемый слот (ровно
     /// по одному сайту `PassLog` на счётчик).
     pub copy_prop: usize,
+    /// `dead_code_elimination` — число удалённых мёртвых инструкций `Assign`
+    /// (ровно по одному сайту `PassLog` на удалённую инструкцию).
+    pub dce: usize,
 }
 
 /// Стабильные идентификаторы проходов в объяснениях (этап 51, E51-01).
@@ -80,6 +87,7 @@ pub const PASS_LATCH: &str = "latch_increment_deferral";
 pub const PASS_CONST_FOLD: &str = "constant_folding";
 pub const PASS_ALGEBRAIC: &str = "algebraic_simplification";
 pub const PASS_COPY_PROP: &str = "copy_propagation";
+pub const PASS_DCE: &str = "dead_code_elimination";
 
 /// Сайт применённого IR-прохода (этап 51, E51-01): функция, стабильный id
 /// прохода и точная позиция операции в исходнике.
@@ -177,6 +185,7 @@ pub(crate) fn run_named_pass(
         PASS_CONST_FOLD => fold_constants(f, stats, log),
         PASS_ALGEBRAIC => algebraic_simplify(f, stats, log),
         PASS_COPY_PROP => copy_propagation(f, stats, log),
+        PASS_DCE => dead_code_elimination(f, stats, log),
         _ => {}
     }
 }
@@ -859,6 +868,99 @@ fn copy_propagation(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
             if let Some(function) = &function {
                 log.record(function, PASS_COPY_PROP, block.term.span());
             }
+        }
+    }
+}
+
+// ---------- dead_code_elimination (мёртвые чистые присваивания, E62-03b) ----------
+
+/// Побочно-свободное и нетрапящее ли значение `Rvalue` (для DCE).
+///
+/// Исчерпывающий `match` по всем вариантам: новые варианты `Rvalue` не
+/// компилируются без явного решения о чистоте.
+fn is_dce_removable_rvalue(value: &Rvalue) -> bool {
+    match value {
+        Rvalue::Const(_) | Rvalue::Copy(_) | Rvalue::MulAddConst { .. } | Rvalue::Select { .. } => {
+            true
+        }
+        Rvalue::Builtin { op, .. } => {
+            let lower = op.to_ascii_lowercase();
+            is_pure_nontrapping_op(op) && !lower.contains("div") && !lower.contains("rem")
+        }
+        Rvalue::Call { .. } | Rvalue::Spawn { .. } => false,
+    }
+}
+
+/// Все слоты, читаемые хоть где-то в функции (инструкции `Assign`/`Eval` и
+/// терминаторы всех блоков). Запись `dst` сама по себе чтением не считается.
+fn used_slots_of(f: &Func) -> BTreeSet<SlotId> {
+    let mut used = BTreeSet::new();
+    let mut slots: Vec<SlotId> = Vec::new();
+    for block in &f.blocks {
+        for inst in &block.insts {
+            let value = match &inst.kind {
+                InstKind::Assign { value, .. } => value,
+                InstKind::Eval { value } => value,
+            };
+            slots.clear();
+            rvalue_operand_slots(value, &mut slots);
+            used.extend(slots.iter().copied());
+        }
+        slots.clear();
+        term_operand_slots(&block.term, &mut slots);
+        used.extend(slots.iter().copied());
+    }
+    used
+}
+
+/// Этап 62 (E62-03b): итеративное до неподвижной точки удаление мёртвых
+/// чистых инструкций `Assign { dst, value }`.
+///
+/// За раунд: собирается множество всех читаемых слотов функции
+/// ([`used_slots_of`] — по всей функции, не только по блоку), затем в каждом
+/// блоке удаляются `Assign`, у которых `dst` не читается нигде в функции и
+/// значение удовлетворяет [`is_dce_removable_rvalue`]. Множество `used`
+/// фиксируется на начало раунда, поэтому каскад мёртвых инструкций удаляется
+/// за несколько раундов внутри одного вызова прохода (каждый раунд с
+/// продолжением удаляет хотя бы одну инструкцию — сходимость гарантирована).
+/// `Eval`, `Call`, `Spawn`, `load.*`, `div`/`rem` и операции с побочными
+/// эффектами не удаляются никогда; CFG и терминаторы не меняются. Счётчик
+/// `stats.dce` и сайты журнала — ровно по одному на удалённую инструкцию
+/// (`span` удалённой инструкции; порядок: раунды, затем блоки `f.blocks` и
+/// инструкции в блоке).
+fn dead_code_elimination(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
+    let function = log.enabled().then(|| f.name.clone());
+    let mut removed_spans: Vec<crate::ast::Span> = Vec::new();
+    loop {
+        let used = used_slots_of(f);
+        let mut removed_this_round = 0usize;
+        for block in &mut f.blocks {
+            let old = std::mem::take(&mut block.insts);
+            let mut kept = Vec::with_capacity(old.len());
+            for inst in old {
+                let removable = match &inst.kind {
+                    InstKind::Assign { dst, value } => {
+                        !used.contains(dst) && is_dce_removable_rvalue(value)
+                    }
+                    InstKind::Eval { .. } => false,
+                };
+                if removable {
+                    removed_spans.push(inst.span);
+                    removed_this_round += 1;
+                } else {
+                    kept.push(inst);
+                }
+            }
+            block.insts = kept;
+        }
+        if removed_this_round == 0 {
+            break;
+        }
+    }
+    stats.dce += removed_spans.len();
+    if let Some(function) = &function {
+        for span in removed_spans {
+            log.record(function, PASS_DCE, span);
         }
     }
 }
@@ -1917,6 +2019,7 @@ mod tests {
             PASS_CONST_FOLD,
             PASS_ALGEBRAIC,
             PASS_COPY_PROP,
+            PASS_DCE,
         ];
         let mut seen = BTreeSet::new();
         let mut total_sites = 0usize;
@@ -1935,7 +2038,8 @@ mod tests {
                 + stats.latch_defer
                 + stats.const_fold
                 + stats.algebraic
-                + stats.copy_prop;
+                + stats.copy_prop
+                + stats.dce;
             assert_eq!(sites.len(), sum, "sites.len() != сумма счётчиков");
             total_sites += sites.len();
             for site in &sites {
@@ -2770,6 +2874,357 @@ mod tests {
         assert_eq!(
             subst_operand_op(&Operand::Const(Const::int(1, Ty::I64)), &rep, &same, None),
             None
+        );
+    }
+
+    // ---------- dead_code_elimination (E62-03b) ----------
+
+    fn dce_only(src: &str) -> (Module, Stats, Vec<PassSite>) {
+        let src = format!("{src}\n(fn _start () void (sys.exit 0))");
+        let mut module = module_raw(&src);
+        let mut stats = Stats::default();
+        let mut sites = Vec::new();
+        {
+            let mut log = PassLog::new(Some(&mut sites));
+            for f in &mut module.fns {
+                dead_code_elimination(f, &mut stats, &mut log);
+            }
+        }
+        verify(&module, target::active()).expect("verify после dead_code_elimination");
+        assert_eq!(sites.len(), stats.dce, "sites != stats.dce");
+        (module, stats, sites)
+    }
+
+    fn assign_span(module: &Module, fn_name: &str, slot_name: &str) -> Span {
+        let f = module
+            .fns
+            .iter()
+            .find(|f| f.name == fn_name)
+            .unwrap_or_else(|| panic!("нет функции {fn_name}"));
+        let id = f
+            .slots
+            .iter()
+            .find(|s| s.name == slot_name)
+            .unwrap_or_else(|| panic!("нет слота {slot_name}"))
+            .id;
+        let mut found = None;
+        for block in &f.blocks {
+            for inst in &block.insts {
+                if let InstKind::Assign { dst, .. } = &inst.kind {
+                    if *dst == id {
+                        found = Some(inst.span);
+                    }
+                }
+            }
+        }
+        found.unwrap_or_else(|| panic!("нет Assign для {slot_name}"))
+    }
+
+    #[test]
+    fn dce_cascade_removes_chain_in_one_call_with_exact_spans() {
+        const SRC: &str = "(fn f ((x i64)) i64\n\
+            (let (a i64) (i64.add x 1))\n\
+            (let (b i64) (i64.mul a 2))\n\
+            (let (c i64) b)\n\
+            (ret 7))";
+        let raw = module_raw(&format!("{SRC}\n(fn _start () void (sys.exit 0))"));
+        let span_a = assign_span(&raw, "f", "a");
+        let span_b = assign_span(&raw, "f", "b");
+        let span_c = assign_span(&raw, "f", "c");
+
+        let (module, stats, sites) = dce_only(SRC);
+        assert_eq!(stats.dce, 3, "{}", dump(&module));
+        assert_eq!(sites.len(), 3);
+        // Раунды: сначала `c`, затем `b`, затем `a`; порядок детерминирован.
+        assert_eq!(sites[0].span, span_c);
+        assert_eq!(sites[1].span, span_b);
+        assert_eq!(sites[2].span, span_a);
+        for site in &sites {
+            assert_eq!(site.function, "f");
+            assert_eq!(site.pass, PASS_DCE);
+        }
+        for name in ["a", "b", "c"] {
+            assert_eq!(
+                rvalue_of(&module, "f", name),
+                None,
+                "{name} должна быть удалена: {}",
+                dump(&module)
+            );
+        }
+        let text = dump(&module);
+        assert!(!text.contains("builtin i64.add"), "{text}");
+        assert!(!text.contains("builtin i64.mul"), "{text}");
+    }
+
+    #[test]
+    fn dce_keeps_live_slots_in_assign_eval_branch_and_ret() {
+        const SRC: &str = "(fn id ((v i64)) i64 (ret v))\n\
+            (fn assign ((x i64)) i64\n\
+              (let (a i64) (i64.add x 1))\n\
+              (let (b i64) (i64.add a 2))\n\
+              (let (c i64) (call id b))\n\
+              (ret c))\n\
+            (fn eval_use ((x i64)) i64\n\
+              (let (a i64) (i64.add x 1))\n\
+              (print.i64 a)\n\
+              (ret 0))\n\
+            (fn branch_use ((x i64)) i64\n\
+              (let (a i64) (i64.add x 1))\n\
+              (if a (ret 1) (else (ret 2))))\n\
+            (fn ret_use ((x i64)) i64\n\
+              (let (a i64) (i64.add x 1))\n\
+              (ret a))";
+        let (module, stats, sites) = dce_only(SRC);
+        assert_eq!(stats.dce, 0, "{}", dump(&module));
+        assert!(sites.is_empty());
+        for (func, slot) in [
+            ("assign", "a"),
+            ("assign", "b"),
+            ("assign", "c"),
+            ("eval_use", "a"),
+            ("branch_use", "a"),
+            ("ret_use", "a"),
+        ] {
+            assert!(
+                rvalue_of(&module, func, slot).is_some(),
+                "{func}.{slot} удалена, а слот живой: {}",
+                dump(&module)
+            );
+        }
+    }
+
+    #[test]
+    fn dce_keeps_slot_used_by_select_arm() {
+        let src = "(fn f ((x i64)) i64\n\
+            (let (a i64) (i64.add x 1))\n\
+            (let (b i64) (i64.add x 2))\n\
+            (ret b))\n\
+            (fn _start () void (sys.exit 0))";
+        let mut module = module_raw(src);
+        let a = slot_id_of(&module, "f", "a");
+        let x = slot_id_of(&module, "f", "x");
+        let b = slot_id_of(&module, "f", "b");
+        let f = module.fns.iter_mut().find(|f| f.name == "f").unwrap();
+        let mut saw_select = false;
+        for block in &mut f.blocks {
+            for inst in &mut block.insts {
+                if let InstKind::Assign { dst, value } = &mut inst.kind {
+                    if *dst == b {
+                        *value = Rvalue::Select {
+                            cond: Operand::Slot(x),
+                            then_value: Operand::Slot(a),
+                            else_value: Operand::Slot(x),
+                        };
+                        saw_select = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_select);
+        let mut stats = Stats::default();
+        let mut sites = Vec::new();
+        {
+            let mut log = PassLog::new(Some(&mut sites));
+            for f in &mut module.fns {
+                dead_code_elimination(f, &mut stats, &mut log);
+            }
+        }
+        verify(&module, target::active()).expect("verify после dead_code_elimination");
+        assert_eq!(stats.dce, 0, "{}", dump(&module));
+        assert!(sites.is_empty());
+        assert!(rvalue_of(&module, "f", "a").is_some(), "{}", dump(&module));
+        assert!(matches!(
+            rvalue_of(&module, "f", "b"),
+            Some(Rvalue::Select { .. })
+        ));
+    }
+
+    #[test]
+    fn dce_keeps_slot_used_in_other_basic_block() {
+        let (module, stats, sites) = dce_only(
+            "(fn f ((x i64)) i64\n\
+               (let (a i64) (i64.add x 1))\n\
+               (if (i64.lt x 0)\n\
+                 (ret a)\n\
+                 (else (ret a))))",
+        );
+        let f = module.fns.iter().find(|f| f.name == "f").unwrap();
+        assert!(f.blocks.len() > 1, "{}", dump(&module));
+        assert_eq!(stats.dce, 0, "{}", dump(&module));
+        assert!(sites.is_empty());
+        assert!(rvalue_of(&module, "f", "a").is_some(), "{}", dump(&module));
+    }
+
+    #[test]
+    fn dce_removes_pure_assigns_including_select_and_muladd() {
+        let src = "(fn f ((x i64)) i64\n\
+            (let (s i64) (i64.add x 2))\n\
+            (let (m i64) (i64.mul x 3))\n\
+            (ret 0))\n\
+            (fn _start () void (sys.exit 0))";
+        let mut module = module_raw(src);
+        let x = slot_id_of(&module, "f", "x");
+        let s = slot_id_of(&module, "f", "s");
+        let m = slot_id_of(&module, "f", "m");
+        let f = module.fns.iter_mut().find(|f| f.name == "f").unwrap();
+        for block in &mut f.blocks {
+            for inst in &mut block.insts {
+                if let InstKind::Assign { dst, value } = &mut inst.kind {
+                    if *dst == s {
+                        *value = Rvalue::Select {
+                            cond: Operand::Slot(x),
+                            then_value: Operand::Const(Const::int(1, Ty::I64)),
+                            else_value: Operand::Slot(x),
+                        };
+                    }
+                    if *dst == m {
+                        *value = Rvalue::MulAddConst {
+                            x: Operand::Slot(x),
+                            mul: 3,
+                            add: 1,
+                        };
+                    }
+                }
+            }
+        }
+        let mut stats = Stats::default();
+        let mut sites = Vec::new();
+        {
+            let mut log = PassLog::new(Some(&mut sites));
+            for f in &mut module.fns {
+                dead_code_elimination(f, &mut stats, &mut log);
+            }
+        }
+        verify(&module, target::active()).expect("verify после dead_code_elimination");
+        assert_eq!(stats.dce, 2, "{}", dump(&module));
+        assert_eq!(sites.len(), 2);
+        assert!(sites.iter().all(|site| site.pass == PASS_DCE));
+        assert_eq!(rvalue_of(&module, "f", "s"), None);
+        assert_eq!(rvalue_of(&module, "f", "m"), None);
+    }
+
+    #[test]
+    fn dce_removes_dead_const_copy_and_arithmetic() {
+        let (module, stats, sites) = dce_only(
+            "(fn f ((x i64)) i64\n\
+               (let (a i64) 5)\n\
+               (let (b i64) x)\n\
+               (let (c i64) (i64.mul x 2))\n\
+               (ret 0))",
+        );
+        assert_eq!(stats.dce, 3, "{}", dump(&module));
+        assert_eq!(sites.len(), 3);
+        for (site, line) in sites.iter().zip([2, 3, 4]) {
+            assert_eq!(site.pass, PASS_DCE);
+            assert_eq!(site.function, "f");
+            assert_eq!(site.span.line, line);
+        }
+        for name in ["a", "b", "c"] {
+            assert_eq!(rvalue_of(&module, "f", name), None, "{}", dump(&module));
+        }
+    }
+
+    #[test]
+    fn dce_keeps_div_rem_and_load_alloc_and_call_spawn() {
+        // div/rem (включая константный `x / 1` и `x / 0`), avx.div_ps.
+        let (module, stats, sites) = dce_only(
+            "(fn f ((x i64) (y i64) (p ptr)) i64\n\
+               (let (q i64) (i64.div x y))\n\
+               (let (r i64) (i64.rem x y))\n\
+               (let (q1 i64) (i64.div x 1))\n\
+               (let (r1 i64) (i64.rem x 1))\n\
+               (let (q0 i64) (i64.div x 0))\n\
+               (ret 0))",
+        );
+        assert_eq!(stats.dce, 0, "{}", dump(&module));
+        assert!(sites.is_empty());
+        for name in ["q", "r", "q1", "r1", "q0"] {
+            assert!(
+                rvalue_of(&module, "f", name).is_some(),
+                "div/rem {name} нельзя удалять: {}",
+                dump(&module)
+            );
+        }
+
+        let (module, stats, _) = dce_only(
+            "(fn f ((p ptr)) i64\n\
+               (let (a vec8f) (avx.broadcast_ss (i64.to_f32 1)))\n\
+               (let (b vec8f) (avx.div_ps a a))\n\
+               (ret 0))",
+        );
+        assert_eq!(stats.dce, 0, "{}", dump(&module));
+        assert!(
+            rvalue_of(&module, "f", "b").is_some(),
+            "avx.div_ps нельзя удалять: {}",
+            dump(&module)
+        );
+
+        // load.i64 и alloc_aligned не удаляются.
+        let (module, stats, _) = dce_only(
+            "(fn f ((p ptr)) i64\n\
+               (let (a i64) (load.i64 p 0))\n\
+               (let (buf ptr) (alloc_aligned 64 64))\n\
+               (ret 0))",
+        );
+        assert_eq!(stats.dce, 0, "{}", dump(&module));
+        assert!(rvalue_of(&module, "f", "a").is_some(), "{}", dump(&module));
+        assert!(
+            rvalue_of(&module, "f", "buf").is_some(),
+            "{}",
+            dump(&module)
+        );
+
+        // Rvalue::Call и Rvalue::Spawn в Assign с неиспользуемым dst остаются.
+        let (module, stats, _) = dce_only(
+            "(fn id ((v i64)) i64 (ret v))\n\
+             (fn worker ((arg ptr)) void (ret))\n\
+             (fn f ((x i64)) i64\n\
+               (let (r i64) (call id x))\n\
+               (let (buf ptr) (alloc_aligned 128 64))\n\
+               (let (st ptr) (ptr.add buf 64))\n\
+               (let (sp i64) (thread.spawn worker st buf))\n\
+               (ret 0))",
+        );
+        assert_eq!(stats.dce, 0, "{}", dump(&module));
+        assert!(
+            matches!(rvalue_of(&module, "f", "r"), Some(Rvalue::Call { .. })),
+            "{}",
+            dump(&module)
+        );
+        assert!(
+            matches!(rvalue_of(&module, "f", "sp"), Some(Rvalue::Spawn { .. })),
+            "{}",
+            dump(&module)
+        );
+    }
+
+    #[test]
+    fn dce_never_removes_eval_with_pure_builtin() {
+        // `cpu.pause` — void-builtin, проходящий предикат чистоты, но `Eval`
+        // не удаляется никогда.
+        let (module, stats, sites) = dce_only(
+            "(fn f () i64\n\
+               (cpu.pause)\n\
+               (ret 0))",
+        );
+        assert_eq!(stats.dce, 0, "{}", dump(&module));
+        assert!(sites.is_empty());
+        let f = module.fns.iter().find(|f| f.name == "f").unwrap();
+        let mut saw_eval = false;
+        for block in &f.blocks {
+            for inst in &block.insts {
+                if let InstKind::Eval { value } = &inst.kind {
+                    if matches!(value, Rvalue::Builtin { op, .. } if op.as_str() == "cpu.pause") {
+                        assert!(is_dce_removable_rvalue(value));
+                        saw_eval = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            saw_eval,
+            "Eval cpu.pause должна остаться: {}",
+            dump(&module)
         );
     }
 }

@@ -860,7 +860,8 @@ fn acceptance_scenario_arch18_cli() {
             "latch_increment_deferral",
             "constant_folding",
             "algebraic_simplification",
-            "copy_propagation"
+            "copy_propagation",
+            "dead_code_elimination"
         ]
     );
     for p in passes {

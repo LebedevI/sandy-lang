@@ -34,6 +34,7 @@ pub const PASS_ORDER: &[&str] = &[
     opt::PASS_CONST_FOLD,
     opt::PASS_ALGEBRAIC,
     opt::PASS_COPY_PROP,
+    opt::PASS_DCE,
 ];
 
 /// Значение `verify_each_pass` по умолчанию (E62-01): проверка одной функции
@@ -139,7 +140,7 @@ mod tests {
                                 (fn _start () void (sys.exit (call f 3)))";
 
     #[test]
-    fn pass_order_lists_all_eight_stable_ids_in_order() {
+    fn pass_order_lists_all_ten_stable_ids_in_order() {
         assert_eq!(
             PASS_ORDER,
             &[
@@ -152,14 +153,17 @@ mod tests {
                 opt::PASS_CONST_FOLD,
                 opt::PASS_ALGEBRAIC,
                 opt::PASS_COPY_PROP,
+                opt::PASS_DCE,
             ]
         );
+        assert_eq!(PASS_ORDER.len(), 10);
         for pass in PASS_ORDER {
             assert!(is_known_pass(pass));
         }
         assert!(is_known_pass("constant_folding"));
         assert!(is_known_pass("algebraic_simplification"));
         assert!(is_known_pass("copy_propagation"));
+        assert!(is_known_pass("dead_code_elimination"));
         assert!(!is_known_pass(""));
         assert!(!is_known_pass("no_such_pass"));
     }
@@ -227,7 +231,8 @@ mod tests {
             + stats.latch_defer
             + stats.const_fold
             + stats.algebraic
-            + stats.copy_prop;
+            + stats.copy_prop
+            + stats.dce;
         assert_eq!(sites.len(), sum);
     }
 
@@ -365,7 +370,8 @@ mod tests {
             + stats.latch_defer
             + stats.const_fold
             + stats.algebraic
-            + stats.copy_prop;
+            + stats.copy_prop
+            + stats.dce;
         assert_eq!(sites.len(), sum);
         assert!(
             sites
@@ -449,7 +455,8 @@ mod tests {
                 + stats.latch_defer
                 + stats.const_fold
                 + stats.algebraic
-                + stats.copy_prop;
+                + stats.copy_prop
+                + stats.dce;
             assert_eq!(sites.len(), sum, "{disabled:?}");
             let copy_sites = sites
                 .iter()
@@ -461,6 +468,89 @@ mod tests {
                 assert_eq!(copy_sites, 0);
             } else {
                 assert_eq!(stats.copy_prop, 1, "{disabled:?}: {}", dump(&module));
+            }
+        }
+    }
+
+    // ---------- E62-03b: dead_code_elimination в конвейере ----------
+
+    const DCE_SRC: &str = "(fn f ((x i64)) i64\n\
+        (let (dead i64) (i64.mul x 2))\n\
+        (let (a i64) (i64.add 20 22))\n\
+        (ret a))\n\
+        (fn _start () void (sys.exit (call f 7)))";
+
+    #[test]
+    fn dce_runs_and_can_be_disabled_while_other_passes_work() {
+        let mut on = module_raw(DCE_SRC);
+        let mut sites = Vec::new();
+        let stats_on = optimize_module(&mut on, &opts(&[], false), Some(&mut sites)).expect("ok");
+        assert_eq!(stats_on.dce, 1, "{}", dump(&on));
+        assert_eq!(stats_on.const_fold, 1, "{}", dump(&on));
+        let dce_sites = sites
+            .iter()
+            .filter(|site| site.pass == opt::PASS_DCE)
+            .count();
+        assert_eq!(dce_sites, 1);
+        assert!(!dump(&on).contains("builtin i64.mul"), "{}", dump(&on));
+
+        let mut off = module_raw(DCE_SRC);
+        let mut off_sites = Vec::new();
+        let stats_off = optimize_module(
+            &mut off,
+            &opts(&[opt::PASS_DCE], false),
+            Some(&mut off_sites),
+        )
+        .expect("ok");
+        assert_eq!(stats_off.dce, 0);
+        assert_eq!(stats_off.const_fold, 1, "{}", dump(&off));
+        assert!(off_sites.iter().all(|site| site.pass != opt::PASS_DCE));
+        assert!(
+            dump(&off).contains("builtin i64.mul"),
+            "без DCE мёртвый mul остаётся: {}",
+            dump(&off)
+        );
+        assert!(!dump(&off).contains("builtin i64.add"), "{}", dump(&off));
+    }
+
+    #[test]
+    fn dce_sites_stats_invariant_across_disabled_and_verify_combos() {
+        let combos: [(&[&str], bool); 4] = [
+            (&[], false),
+            (&[], true),
+            (&[opt::PASS_DCE], true),
+            (
+                &[opt::PASS_DCE, opt::PASS_CONST_FOLD, opt::PASS_COPY_PROP],
+                false,
+            ),
+        ];
+        for (disabled, verify_each) in combos {
+            let mut module = module_raw(DCE_SRC);
+            let mut sites = Vec::new();
+            let stats =
+                optimize_module(&mut module, &opts(disabled, verify_each), Some(&mut sites))
+                    .expect("ok");
+            let sum = stats.vec_swap
+                + stats.mul_scale
+                + stats.left_spine
+                + stats.cmov_rombus
+                + stats.zero_hoist
+                + stats.latch_defer
+                + stats.const_fold
+                + stats.algebraic
+                + stats.copy_prop
+                + stats.dce;
+            assert_eq!(sites.len(), sum, "{disabled:?}");
+            let dce_sites = sites
+                .iter()
+                .filter(|site| site.pass == opt::PASS_DCE)
+                .count();
+            assert_eq!(dce_sites, stats.dce, "{disabled:?}");
+            if disabled.contains(&opt::PASS_DCE) {
+                assert_eq!(stats.dce, 0);
+                assert_eq!(dce_sites, 0);
+            } else {
+                assert_eq!(stats.dce, 1, "{disabled:?}: {}", dump(&module));
             }
         }
     }
