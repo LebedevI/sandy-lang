@@ -22,7 +22,7 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 725 (integration: 583, unit: 142)
+- tests: 732 (integration: 590, unit: 142)
 - test_files: 70
 - examples: 6
 - projects: 16
@@ -179,6 +179,28 @@
   1 (`rejected`/`measured_noisy`), 2 (CLI/IO), 3 (`gate_failed`); убийство
   группы процессов по таймауту; документация — `docs/optimization-loop.md`,
   `SPEC.md` §13.8.
+* Эталонный драйвер итераций цикла (этап 63, E63-03, 27.12.2026):
+  `scripts/opt-driver.sh` (`scripts/opt_driver.py`) — внешний драйвер поверх
+  `opt-loop` без LLM API внутри: источники кандидатов (явный список,
+  `--candidate-dir` верхнеуровневых `*.sl` в лексикографическом порядке,
+  `--generator` для `/bin/sh -c` с `OPT_ITER`/`OPT_OUT`/`OPT_RUN_DIR`/
+  `OPT_SEED` и плейсхолдерами `{out}`/`{iter}`/`{seed}`/`{run_dir}` через
+  `shlex.quote`), бюджеты `--max-iters` 10 / `--time-budget-s` 300 /
+  `--per-attempt-timeout-s` 120 / `--gen-timeout-s` 60 с убийством группы
+  процессов (`SIGKILL`, `attempt_timeout`), sha256-дедупликация
+  (`skipped_duplicate`, `duplicate_of` `"baseline"`/`"attempt-NNNN"`), единый
+  набор входов судьи (`--inputs`/`--seed`/`--cases`) при отдельном `OPT_SEED`
+  генератора (`--gen-seed` + номер попытки − 1), недоверчивая проверка
+  отчёта `opt_loop` (`accepted` только при валидной схеме 2 с
+  `full_equivalence: false`, `gates.pair.ok == true`, `checked_cases > 0` и
+  числовом `improvement`; иначе `gate_contract_violation` без права на
+  победу), победитель `best.sl` по максимальному `improvement` (при
+  равенстве — ранняя попытка) и артефакты `attempts/attempt-NNNN/`
+  (`candidate.sl`, `opt-loop-report.json`, `repro/`), `journal.jsonl`
+  (`start`/`attempt`/`finish`, `flush` после строки), `report.json`
+  (`schema_version: 1`, `kind: "optimization_driver"`, `status: "ok"`,
+  `full_equivalence: false`, `counts` == `items_processed`); коды 0/2/130;
+  детали — `docs/optimization-loop.md` §5, `SPEC.md` §13.8.
 * Типизированное IR (этап 58, E58-01): `src/ir/` (`types`/`inst`/`block`/
   `builder`/`verify`/`dump`, позже `liveness.rs` E61-01) — `AST → IR` после
   `inline`/`vectorize` и верификация (типы, арность, определённость,

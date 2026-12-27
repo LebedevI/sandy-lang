@@ -18,9 +18,24 @@
 //! выключен по умолчанию и работает при явном включении; пользовательский
 //! `--cases` и `prog_args` объединяются в плановые кейсы `slcmp`; лимит
 //! baseline даёт `pair_unsupported`; таймаут замера — `measurement_timeout`.
+//!
+//! E63-03: внешний драйвер итераций `scripts/opt-driver.sh` (обёртка над
+//! `scripts/opt_driver.py`, без LLM API): смешанный список кандидатов
+//! (`accepted`/«хитрый» `gate_failed` `pair_mismatch`/`skipped_duplicate`
+//! `duplicate_of` `attempt-NNNN`/`baseline`/`rejected` `below_threshold`),
+//! победитель `best.sl` и `journal.jsonl` (`start`/`attempt`/`finish`);
+//! `--candidate-dir` (верхний уровень `*.sl`, лексикографический порядок,
+//! без рекурсии); `--generator` (`OPT_ITER`/`OPT_OUT`/`OPT_RUN_DIR`/`OPT_SEED`,
+//! плейсхолдеры `{out}`/`{iter}`/`{seed}`/`{run_dir}` с `shlex.quote`,
+//! дедупликация между итерациями, ошибки генератора `generator_error`);
+//! бюджеты `--time-budget-s` и `--per-attempt-timeout-s` (убийство группы
+//! процессов, `attempt_timeout`); недоверчивая проверка отчёта `opt_loop`
+//! (`gate_contract_violation` для фейкового `accepted`); ошибки CLI — код 2
+//! без traceback и без создания `run_dir`; права `+x` на обоих скриптах.
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,6 +103,13 @@ impl Json {
                 .get(key)
                 .unwrap_or_else(|| panic!("нет ключа {key} в {fields:?}")),
             _ => panic!("ожидался JSON-объект (ключ {key})"),
+        }
+    }
+
+    fn opt(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(fields) => fields.get(key),
+            _ => None,
         }
     }
 
@@ -2261,4 +2283,1261 @@ fn opt_loop_baseline_limit_maps_to_pair_unsupported() {
     let pair = report.get("pair");
     assert_eq!(pair.get("status").string(), "unsupported");
     assert_eq!(pair.get("reason").string(), "baseline_limit_timeout");
+}
+
+// ===========================================================================
+// E63-03: внешний драйвер итераций (scripts/opt-driver.sh)
+// ===========================================================================
+
+fn run_driver(args: &[&str]) -> Output {
+    Command::new(repo_root().join("scripts/opt-driver.sh"))
+        .current_dir(repo_root())
+        .args(args)
+        .output()
+        .expect("scripts/opt-driver.sh не запустился")
+}
+
+fn driver_report(path: &Path) -> Json {
+    parse_json(&fs::read_to_string(path).expect("report.json драйвера"))
+}
+
+fn journal_events(path: &Path) -> Vec<Json> {
+    fs::read_to_string(path)
+        .expect("journal.jsonl")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            assert!(
+                line.trim_start().starts_with('{'),
+                "строка журнала не JSON-объект: {line}"
+            );
+            parse_json(line)
+        })
+        .collect()
+}
+
+fn write_exec(path: &Path, content: &str) {
+    write(path, content);
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .expect("chmod 755 фейковому скрипту");
+}
+
+fn base_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+fn driver_log(out: &Output) -> (String, String) {
+    (
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
+}
+
+fn counts_sum(counts: &Json) -> u64 {
+    let mut sum = 0;
+    for key in [
+        "accepted",
+        "rejected",
+        "measured_noisy",
+        "gate_failed",
+        "gate_contract_violation",
+        "skipped_duplicate",
+        "generator_error",
+        "attempt_timeout",
+    ] {
+        if let Some(value) = counts.opt(key) {
+            sum += value.number();
+        }
+    }
+    sum
+}
+
+fn pid_alive(pid: u32) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => {
+            let state = stat
+                .rsplit_once(')')
+                .and_then(|(_, tail)| tail.trim_start().chars().next())
+                .unwrap_or('?');
+            state != 'Z' && state != 'X'
+        }
+        Err(_) => false,
+    }
+}
+
+fn tiny_prog(code: i64) -> String {
+    format!("(fn _start () void\n  (sys.exit {code}))\n")
+}
+
+// Тяжёлый baseline (~61 мс на этом CPU, > --min-wall-ms 30) и быстрый
+// эквивалентный кандидат (~12 мс): improvement ~0.8, стабильно accepted.
+const DRIVER_BASE_100M: &str = r#"
+(fn _start () void
+  (let (i i64) 0)
+  (let (s i64) 0)
+  (while (i64.lt i 100000000)
+    (set s (i64.add s (i64.and i 7)))
+    (set i (i64.add i 1)))
+  (sys.exit 42))
+"#;
+
+const DRIVER_FAST_20M: &str = r#"
+(fn _start () void
+  (let (i i64) 0)
+  (let (s i64) 0)
+  (while (i64.lt i 20000000)
+    (set s (i64.add s (i64.and i 7)))
+    (set i (i64.add i 1)))
+  (sys.exit 42))
+"#;
+
+// «Хитрый» кандидат: на пустом argv совпадает с baseline (exit 42), а на
+// argv[1] выходит 43 — парный гейт slcmp обязан это поймать.
+const DRIVER_EVIL_SLOW: &str = r#"
+(fn _start () void
+  (let (i i64) 0)
+  (let (s i64) 0)
+  (while (i64.lt i 100000000)
+    (set s (i64.add s (i64.and i 7)))
+    (set i (i64.add i 1)))
+  (if (i64.gt (sys.argc) 1) (sys.exit 43))
+  (sys.exit 42))
+"#;
+
+// Заведомо медленнее baseline (~76 мс против ~61 мс): rejected below_threshold.
+const DRIVER_SLOW_125M: &str = r#"
+(fn _start () void
+  (let (i i64) 0)
+  (let (s i64) 0)
+  (while (i64.lt i 125000000)
+    (set s (i64.add s (i64.and i 7)))
+    (set i (i64.add i 1)))
+  (sys.exit 42))
+"#;
+
+#[test]
+fn opt_driver_mixed_list_winner_tricky_duplicates_and_journal() {
+    let tmp = Tmp::new("driver-mixed");
+    let base = tmp.join("base.sl");
+    let good = tmp.join("good.sl");
+    let evil = tmp.join("evil.sl");
+    let good_copy = tmp.join("good_copy.sl");
+    let slow = tmp.join("slow.sl");
+    let base_copy = tmp.join("base_copy.sl");
+    write(&base, DRIVER_BASE_100M);
+    write(&good, DRIVER_FAST_20M);
+    write(&evil, DRIVER_EVIL_SLOW);
+    fs::copy(&good, &good_copy).unwrap();
+    write(&slow, DRIVER_SLOW_125M);
+    fs::copy(&base, &base_copy).unwrap();
+    let cases = tmp.join("cases.json");
+    write(
+        &cases,
+        r#"{"cases":[{"name":"default"},{"argv":["2"]},{"argv":["3"]}]}"#,
+    );
+    let run_dir = tmp.join("run");
+    let out = run_driver(&[
+        "--baseline",
+        base.to_str().unwrap(),
+        "--candidates",
+        good.to_str().unwrap(),
+        evil.to_str().unwrap(),
+        good_copy.to_str().unwrap(),
+        slow.to_str().unwrap(),
+        base_copy.to_str().unwrap(),
+        "--run-dir",
+        run_dir.to_str().unwrap(),
+        "--max-iters",
+        "10",
+        "--runs",
+        "5",
+        "--inputs",
+        "2",
+        "--cases",
+        cases.to_str().unwrap(),
+        "--max-spread",
+        "0.5",
+        "--noise-factor",
+        "1.0",
+        "--time-budget-s",
+        "120",
+    ]);
+    let (stdout, stderr) = driver_log(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {stdout}, stderr: {stderr}"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+
+    let report = driver_report(&run_dir.join("report.json"));
+    assert_eq!(report.get("schema_version").number(), 1);
+    assert_eq!(report.get("kind").string(), "optimization_driver");
+    assert_eq!(report.get("status").string(), "ok");
+    assert_eq!(report.get("stop_reason").string(), "candidates_exhausted");
+    assert!(!report.get("full_equivalence").bool());
+    assert_eq!(report.get("equivalence_basis").string(), "tested_inputs");
+    assert_eq!(report.get("source_kind").string(), "list");
+    assert_eq!(report.get("planned_max_iters").number(), 10);
+    assert_eq!(report.get("items_processed").number(), 5);
+    assert_eq!(report.get("evaluated").number(), 3);
+    assert!(report.get("found_winner").bool());
+    assert_eq!(report.get("options").get("seed").number(), 1);
+    assert_eq!(report.get("options").get("inputs").number(), 2);
+    assert_eq!(report.get("baseline_sha256").string().len(), 64);
+    let counts = report.get("counts");
+    assert_eq!(counts.get("accepted").number(), 1);
+    assert_eq!(counts.get("gate_failed").number(), 1);
+    assert_eq!(counts.get("rejected").number(), 1);
+    assert_eq!(counts.get("skipped_duplicate").number(), 2);
+    assert_eq!(counts_sum(counts), 5);
+
+    let attempts = report.get("attempts").array();
+    assert_eq!(attempts.len(), 5);
+    let decisions: Vec<&str> = attempts
+        .iter()
+        .map(|item| item.get("decision").string())
+        .collect();
+    assert_eq!(
+        decisions,
+        vec![
+            "accepted",
+            "gate_failed",
+            "skipped_duplicate",
+            "rejected",
+            "skipped_duplicate"
+        ]
+    );
+    let sources: Vec<String> = attempts
+        .iter()
+        .map(|item| base_name(item.get("source_path").string()))
+        .collect();
+    assert_eq!(
+        sources,
+        vec![
+            "good.sl",
+            "evil.sl",
+            "good_copy.sl",
+            "slow.sl",
+            "base_copy.sl"
+        ]
+    );
+    for (idx, item) in attempts.iter().enumerate() {
+        assert_eq!(item.get("attempt").number(), idx as u64 + 1);
+        assert_eq!(item.get("source_kind").string(), "list");
+    }
+
+    // 1: accepted (быстрый эквивалентный кандидат).
+    let good_rec = &attempts[0];
+    assert_eq!(good_rec.get("opt_exit_code").number(), 0);
+    assert_eq!(good_rec.get("opt_reason").string(), "accepted");
+    assert!(good_rec.get("improvement").float() > 0.5);
+    assert_eq!(good_rec.get("source_sha256").string().len(), 64);
+    assert!(good_rec.get("violation").is_null());
+    let good_report_path = PathBuf::from(good_rec.get("report_path").string());
+    assert!(good_report_path.is_file());
+    let good_loop = loop_report(&good_report_path);
+    assert_eq!(good_loop.get("status").string(), "accepted");
+    assert_eq!(good_loop.get("reason").string(), "accepted");
+
+    // 2: «хитрый» кандидат — gate_failed/pair_mismatch, отчёт схемы 2 на месте.
+    let evil_rec = &attempts[1];
+    assert_eq!(evil_rec.get("opt_exit_code").number(), 3);
+    assert_eq!(evil_rec.get("opt_reason").string(), "pair_mismatch");
+    assert!(evil_rec.get("improvement").is_null());
+    assert!(evil_rec.get("violation").is_null());
+    let evil_attempt_dir = run_dir.join("attempts/attempt-0002");
+    let evil_report_path = evil_attempt_dir.join("opt-loop-report.json");
+    assert_eq!(
+        evil_rec.get("report_path").string(),
+        evil_report_path.to_str().unwrap()
+    );
+    let evil_loop = loop_report(&evil_report_path);
+    assert_eq!(evil_loop.get("schema_version").number(), 2);
+    assert_eq!(evil_loop.get("kind").string(), "optimization_loop");
+    assert_eq!(evil_loop.get("status").string(), "gate_failed");
+    assert_eq!(evil_loop.get("reason").string(), "pair_mismatch");
+    assert!(!evil_loop.get("full_equivalence").bool());
+    assert!(!evil_loop.get("gates").get("pair").get("ok").bool());
+
+    // 3: точная копия good.sl — skipped_duplicate, opt_loop не запускался.
+    let copy_rec = &attempts[2];
+    assert_eq!(copy_rec.get("duplicate_of").string(), "attempt-0001");
+    assert!(copy_rec.get("opt_exit_code").is_null());
+    assert!(copy_rec.get("report_path").is_null());
+    assert!(
+        !run_dir
+            .join("attempts/attempt-0003/opt-loop-report.json")
+            .exists()
+    );
+    assert_eq!(
+        fs::read(run_dir.join("attempts/attempt-0003/candidate.sl")).unwrap(),
+        fs::read(&good).unwrap()
+    );
+
+    // 4: медленный кандидат — rejected/below_threshold.
+    let slow_rec = &attempts[3];
+    assert_eq!(slow_rec.get("opt_exit_code").number(), 1);
+    assert_eq!(slow_rec.get("opt_reason").string(), "below_threshold");
+    assert!(slow_rec.get("improvement").float() < 0.02);
+    let slow_loop = loop_report(&PathBuf::from(slow_rec.get("report_path").string()));
+    assert_eq!(slow_loop.get("status").string(), "rejected");
+    assert_eq!(slow_loop.get("reason").string(), "below_threshold");
+    assert!(!slow_loop.get("full_equivalence").bool());
+
+    // 5: повтор baseline — skipped_duplicate с duplicate_of == "baseline".
+    let base_rec = &attempts[4];
+    assert_eq!(base_rec.get("duplicate_of").string(), "baseline");
+    assert!(base_rec.get("opt_exit_code").is_null());
+    assert!(base_rec.get("report_path").is_null());
+    assert!(
+        !run_dir
+            .join("attempts/attempt-0005/opt-loop-report.json")
+            .exists()
+    );
+    assert_eq!(
+        fs::read(run_dir.join("attempts/attempt-0005/candidate.sl")).unwrap(),
+        fs::read(&base).unwrap()
+    );
+
+    // Победитель — good.sl, best.sl побайтово равен ему.
+    let best = report.get("best");
+    assert_eq!(best.get("attempt").number(), 1);
+    assert_eq!(
+        best.get("source_sha256").string(),
+        good_rec.get("source_sha256").string()
+    );
+    assert_eq!(
+        best.get("improvement").float(),
+        good_rec.get("improvement").float()
+    );
+    assert_eq!(base_name(best.get("candidate_path").string()), "good.sl");
+    let best_sl_path = PathBuf::from(best.get("best_sl_path").string());
+    assert_eq!(best_sl_path, run_dir.join("best.sl"));
+    assert_eq!(fs::read(&best_sl_path).unwrap(), fs::read(&good).unwrap());
+    let selection = report.get("selection");
+    assert_eq!(
+        selection.get("rule").string(),
+        "max_improvement_then_earliest"
+    );
+    assert_eq!(selection.get("best_attempt").number(), 1);
+    assert_eq!(
+        selection.get("best_improvement").float(),
+        best.get("improvement").float()
+    );
+    assert_eq!(
+        selection.get("best_source_sha256").string(),
+        best.get("source_sha256").string()
+    );
+
+    // journal.jsonl: start + 5 attempt + finish, каждая строка — JSON-объект.
+    let events = journal_events(&run_dir.join("journal.jsonl"));
+    assert_eq!(events.len(), 7);
+    assert_eq!(events[0].get("event").string(), "start");
+    assert_eq!(events[0].get("kind").string(), "optimization_driver_event");
+    assert_eq!(events[0].get("source_kind").string(), "list");
+    assert_eq!(events[0].get("baseline_sha256").string().len(), 64);
+    for (idx, event) in events[1..6].iter().enumerate() {
+        assert_eq!(event.get("event").string(), "attempt");
+        assert_eq!(event.get("attempt").number(), idx as u64 + 1);
+        assert_eq!(
+            event.get("decision").string(),
+            attempts[idx].get("decision").string()
+        );
+        assert!(event.get("elapsed_ms").number() < 3_600_000);
+    }
+    let finish = &events[6];
+    assert_eq!(finish.get("event").string(), "finish");
+    assert_eq!(finish.get("stop_reason").string(), "candidates_exhausted");
+    assert_eq!(finish.get("items_processed").number(), 5);
+    assert_eq!(finish.get("evaluated").number(), 3);
+    assert!(finish.get("found_winner").bool());
+    assert_eq!(counts_sum(finish.get("counts")), 5);
+}
+
+#[test]
+fn opt_driver_candidate_dir_sorted_and_no_winner() {
+    let tmp = Tmp::new("driver-dir");
+    let base = tmp.join("base.sl");
+    write(&base, DRIVER_FAST_20M);
+    let dir = tmp.join("cands");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let slow_b = tmp.join("slow_b.sl");
+    let slow_a = tmp.join("slow_a.sl");
+    write(&slow_b, DRIVER_BASE_100M);
+    write(
+        &slow_a,
+        r#"
+(fn _start () void
+  (let (i i64) 0)
+  (let (s i64) 0)
+  (while (i64.lt i 150000000)
+    (set s (i64.add s (i64.and i 7)))
+    (set i (i64.add i 1)))
+  (sys.exit 42))
+"#,
+    );
+    fs::copy(&slow_b, dir.join("b.sl")).unwrap();
+    fs::copy(&slow_a, dir.join("a.sl")).unwrap();
+    write(&dir.join("c.txt"), "not a sandy program\n");
+    write(&dir.join("sub").join("nested.sl"), &tiny_prog(9));
+    let run_dir = tmp.join("run");
+    let out = run_driver(&[
+        "--baseline",
+        base.to_str().unwrap(),
+        "--candidate-dir",
+        dir.to_str().unwrap(),
+        "--run-dir",
+        run_dir.to_str().unwrap(),
+        "--max-iters",
+        "10",
+        "--runs",
+        "3",
+        "--inputs",
+        "2",
+        "--metric",
+        "wall",
+        "--min-wall-ms",
+        "0",
+        "--max-spread",
+        "10",
+        "--noise-factor",
+        "1.0",
+        "--threshold",
+        "0.02",
+        "--time-budget-s",
+        "120",
+    ]);
+    let (stdout, stderr) = driver_log(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {stdout}, stderr: {stderr}"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    let report = driver_report(&run_dir.join("report.json"));
+    assert_eq!(report.get("status").string(), "ok");
+    assert_eq!(report.get("source_kind").string(), "candidate_dir");
+    assert_eq!(report.get("stop_reason").string(), "candidates_exhausted");
+    assert_eq!(report.get("items_processed").number(), 2);
+    assert_eq!(report.get("evaluated").number(), 2);
+    assert!(!report.get("found_winner").bool());
+    assert!(report.get("best").is_null());
+    assert_eq!(report.get("counts").get("rejected").number(), 2);
+    assert_eq!(counts_sum(report.get("counts")), 2);
+    let attempts = report.get("attempts").array();
+    assert_eq!(attempts.len(), 2);
+    // Порядок: только верхнеуровневые *.sl, лексикографически (a.sl, b.sl).
+    let ordered: Vec<String> = attempts
+        .iter()
+        .map(|item| base_name(item.get("source_path").string()))
+        .collect();
+    assert_eq!(ordered, vec!["a.sl", "b.sl"]);
+    for item in attempts {
+        assert_eq!(item.get("decision").string(), "rejected");
+        assert_eq!(item.get("opt_reason").string(), "below_threshold");
+        assert_eq!(item.get("opt_exit_code").number(), 1);
+    }
+    assert!(!run_dir.join("best.sl").exists());
+    let events = journal_events(&run_dir.join("journal.jsonl"));
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0].get("event").string(), "start");
+    assert_eq!(events[1].get("event").string(), "attempt");
+    assert_eq!(base_name(events[1].get("source_path").string()), "a.sl");
+    assert_eq!(base_name(events[2].get("source_path").string()), "b.sl");
+    assert_eq!(events[3].get("event").string(), "finish");
+    assert!(!events[3].get("found_winner").bool());
+    assert_eq!(
+        events[3].get("stop_reason").string(),
+        "candidates_exhausted"
+    );
+}
+
+#[test]
+fn opt_driver_generator_dedup_and_seed() {
+    let tmp = Tmp::new("driver-gen");
+    let base = tmp.join("base.sl");
+    let fast = tmp.join("fast.sl");
+    let slower = tmp.join("slower.sl");
+    write(&base, DRIVER_BASE_100M);
+    write(&fast, DRIVER_FAST_20M);
+    write(&slower, DRIVER_SLOW_125M);
+    let seen = tmp.join("seen.log");
+    let gen_script = tmp.join("gen.sh");
+    let script = r#"#!/bin/sh
+echo "$OPT_SEED" >> "@SEEN@"
+if [ "$OPT_ITER" = "1" ] || [ "$OPT_ITER" = "2" ] || [ "$OPT_ITER" = "4" ]; then
+  cp "@SLOWER@" "$OPT_OUT"
+else
+  cp "@FAST@" "$OPT_OUT"
+fi
+"#
+    .replace("@SEEN@", seen.to_str().unwrap())
+    .replace("@SLOWER@", slower.to_str().unwrap())
+    .replace("@FAST@", fast.to_str().unwrap());
+    write_exec(&gen_script, &script);
+    let run_dir = tmp.join("run");
+    let out = run_driver(&[
+        "--baseline",
+        base.to_str().unwrap(),
+        "--generator",
+        gen_script.to_str().unwrap(),
+        "--run-dir",
+        run_dir.to_str().unwrap(),
+        "--max-iters",
+        "4",
+        "--gen-seed",
+        "100",
+        "--seed",
+        "7",
+        "--runs",
+        "5",
+        "--inputs",
+        "2",
+        "--max-spread",
+        "0.5",
+        "--noise-factor",
+        "1.0",
+        "--time-budget-s",
+        "120",
+    ]);
+    let (stdout, stderr) = driver_log(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {stdout}, stderr: {stderr}"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    // OPT_SEED генератора = --gen-seed + iter - 1 (не seed судьи!).
+    let seen_text = fs::read_to_string(&seen).expect("seen.log генератора");
+    let seen_lines: Vec<&str> = seen_text.lines().collect();
+    assert_eq!(seen_lines, vec!["100", "101", "102", "103"]);
+
+    let report = driver_report(&run_dir.join("report.json"));
+    assert_eq!(report.get("source_kind").string(), "generator");
+    assert_eq!(report.get("stop_reason").string(), "max_iters");
+    assert_eq!(report.get("items_processed").number(), 4);
+    assert_eq!(report.get("evaluated").number(), 2);
+    assert!(report.get("found_winner").bool());
+    assert_eq!(report.get("options").get("gen_seed").number(), 100);
+    assert_eq!(report.get("options").get("seed").number(), 7);
+    let counts = report.get("counts");
+    assert_eq!(counts.get("rejected").number(), 1);
+    assert_eq!(counts.get("skipped_duplicate").number(), 2);
+    assert_eq!(counts.get("accepted").number(), 1);
+    assert_eq!(counts_sum(counts), 4);
+
+    let attempts = report.get("attempts").array();
+    assert_eq!(attempts.len(), 4);
+    let decisions: Vec<&str> = attempts
+        .iter()
+        .map(|item| item.get("decision").string())
+        .collect();
+    assert_eq!(
+        decisions,
+        vec![
+            "rejected",
+            "skipped_duplicate",
+            "accepted",
+            "skipped_duplicate"
+        ]
+    );
+    // OPT_OUT лежит в attempts/attempt-NNNN/candidate.sl и он же — путь для opt-loop.
+    let first_path = attempts[0].get("source_path").string();
+    assert_eq!(
+        first_path,
+        run_dir
+            .join("attempts/attempt-0001/candidate.sl")
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(
+        attempts[0].get("archive_path").string(),
+        "attempts/attempt-0001/candidate.sl"
+    );
+    assert_eq!(attempts[1].get("duplicate_of").string(), "attempt-0001");
+    assert!(attempts[1].get("opt_exit_code").is_null());
+    assert!(attempts[1].get("report_path").is_null());
+    assert!(
+        !run_dir
+            .join("attempts/attempt-0002/opt-loop-report.json")
+            .exists()
+    );
+    assert_eq!(attempts[2].get("decision").string(), "accepted");
+    assert_eq!(attempts[3].get("duplicate_of").string(), "attempt-0001");
+
+    let best = report.get("best");
+    assert_eq!(best.get("attempt").number(), 3);
+    let best_sl_path = PathBuf::from(best.get("best_sl_path").string());
+    assert_eq!(fs::read(&best_sl_path).unwrap(), fs::read(&fast).unwrap());
+    assert_eq!(
+        fs::read(run_dir.join("attempts/attempt-0003/candidate.sl")).unwrap(),
+        fs::read(&fast).unwrap()
+    );
+}
+
+#[test]
+fn opt_driver_generator_errors_and_placeholders_with_space() {
+    let tmp = Tmp::new("driver-gen-err");
+    let base = tmp.join("base.sl");
+    write(&base, &tiny_prog(42));
+
+    // 1) Генератор падает с кодом 3: все попытки generator_error, драйвер жив.
+    let run_exit = tmp.join("run-exit");
+    let out = run_driver(&[
+        "--baseline",
+        base.to_str().unwrap(),
+        "--generator",
+        "exit 3",
+        "--run-dir",
+        run_exit.to_str().unwrap(),
+        "--max-iters",
+        "2",
+        "--per-attempt-timeout-s",
+        "10",
+        "--time-budget-s",
+        "30",
+    ]);
+    let (stdout, stderr) = driver_log(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {stdout}, stderr: {stderr}"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    let report = driver_report(&run_exit.join("report.json"));
+    assert_eq!(report.get("status").string(), "ok");
+    assert_eq!(report.get("stop_reason").string(), "max_iters");
+    assert_eq!(report.get("items_processed").number(), 2);
+    assert_eq!(report.get("evaluated").number(), 0);
+    assert!(!report.get("found_winner").bool());
+    assert!(report.get("best").is_null());
+    assert_eq!(report.get("counts").get("generator_error").number(), 2);
+    assert_eq!(counts_sum(report.get("counts")), 2);
+    let attempts = report.get("attempts").array();
+    assert_eq!(attempts.len(), 2);
+    for (idx, item) in attempts.iter().enumerate() {
+        assert_eq!(item.get("attempt").number(), idx as u64 + 1);
+        assert_eq!(item.get("decision").string(), "generator_error");
+        assert_eq!(item.get("opt_reason").string(), "generator_exit_nonzero");
+        assert!(item.get("opt_exit_code").is_null());
+        assert!(item.get("source_sha256").is_null());
+        assert!(item.get("report_path").is_null());
+        assert!(item.get("archive_path").is_null());
+        assert!(item.get("duplicate_of").is_null());
+        assert!(item.get("violation").is_null());
+    }
+    assert!(
+        !run_exit
+            .join("attempts/attempt-0001/opt-loop-report.json")
+            .exists()
+    );
+    assert!(!run_exit.join("best.sl").exists());
+
+    // 2) Генератор не создал OPT_OUT.
+    let run_none = tmp.join("run-none");
+    let out = run_driver(&[
+        "--baseline",
+        base.to_str().unwrap(),
+        "--generator",
+        "true",
+        "--run-dir",
+        run_none.to_str().unwrap(),
+        "--max-iters",
+        "1",
+        "--time-budget-s",
+        "30",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = driver_report(&run_none.join("report.json"));
+    assert_eq!(report.get("stop_reason").string(), "max_iters");
+    assert_eq!(
+        report.get("attempts").array()[0].get("opt_reason").string(),
+        "generator_missing_output"
+    );
+
+    // 3) Генератор создал пустой файл.
+    let run_empty = tmp.join("run-empty");
+    let out = run_driver(&[
+        "--baseline",
+        base.to_str().unwrap(),
+        "--generator",
+        ": > {out}",
+        "--run-dir",
+        run_empty.to_str().unwrap(),
+        "--max-iters",
+        "1",
+        "--time-budget-s",
+        "30",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = driver_report(&run_empty.join("report.json"));
+    assert_eq!(
+        report.get("attempts").array()[0].get("opt_reason").string(),
+        "generator_empty_output"
+    );
+
+    // 4) Плейсхолдеры {out}/{iter}/{run_dir} в run_dir с пробелом: без ошибок
+    //    экранирования, opt_loop реально запускается на созданном кандидате.
+    let cand = tmp.join("equiv.sl");
+    write(
+        &cand,
+        "(fn helper () i64\n  (ret 1))\n\n(fn _start () void\n  (let (x i64) (call helper))\n  (sys.exit 42))\n",
+    );
+    let run_space = tmp.join("run with space");
+    let command = format!(
+        "cp '{}' {{out}} && echo {{iter}} > {{run_dir}}/iter_marker.txt",
+        cand.to_str().unwrap()
+    );
+    let out = run_driver(&[
+        "--baseline",
+        base.to_str().unwrap(),
+        "--generator",
+        &command,
+        "--run-dir",
+        run_space.to_str().unwrap(),
+        "--max-iters",
+        "1",
+        "--runs",
+        "1",
+        "--inputs",
+        "1",
+        "--metric",
+        "wall",
+        "--min-wall-ms",
+        "0",
+        "--max-spread",
+        "10",
+        "--noise-factor",
+        "0",
+        "--threshold",
+        "0.99",
+        "--time-budget-s",
+        "60",
+    ]);
+    let (stdout, stderr) = driver_log(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {stdout}, stderr: {stderr}"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    let report = driver_report(&run_space.join("report.json"));
+    assert_eq!(report.get("items_processed").number(), 1);
+    assert!(!report.get("found_winner").bool());
+    let attempt = &report.get("attempts").array()[0];
+    assert_eq!(attempt.get("decision").string(), "rejected");
+    assert_eq!(attempt.get("opt_reason").string(), "below_threshold");
+    assert_eq!(attempt.get("source_sha256").string().len(), 64);
+    assert!(PathBuf::from(attempt.get("report_path").string()).is_file());
+    assert_eq!(
+        fs::read_to_string(run_space.join("iter_marker.txt"))
+            .expect("маркер {iter}")
+            .trim(),
+        "1"
+    );
+    assert!(!run_space.join("best.sl").exists());
+}
+
+#[test]
+fn opt_driver_time_budget_and_attempt_timeout_with_fake_opt_loop() {
+    let tmp = Tmp::new("driver-budget");
+    let base = tmp.join("base.sl");
+    write(&base, &tiny_prog(42));
+    let cands: Vec<PathBuf> = (1..=5)
+        .map(|idx| {
+            let path = tmp.path().join(format!("c{idx}.sl"));
+            write(&path, &tiny_prog(idx));
+            path
+        })
+        .collect();
+
+    // Фейковый opt-loop: спит 0.4 с и пишет валидный rejected-отчёт (код 1).
+    let slow = tmp.join("slow-opt.sh");
+    write_exec(
+        &slow,
+        r#"#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+sleep 0.4
+cat > "$out" <<'JSON'
+{"schema_version":2,"kind":"optimization_loop","status":"rejected","reason":"below_threshold","exit_code":1,"full_equivalence":false,"gates":{"pair":{"ok":true,"checked_cases":1}},"measurements":{"improvement":0.0,"speedup":1.0}}
+JSON
+exit 1
+"#,
+    );
+    let run_budget = tmp.join("run-budget");
+    let mut args: Vec<String> = vec![
+        "--baseline".into(),
+        base.to_str().unwrap().into(),
+        "--opt-loop".into(),
+        slow.to_str().unwrap().into(),
+        "--run-dir".into(),
+        run_budget.to_str().unwrap().into(),
+        "--max-iters".into(),
+        "10".into(),
+        "--time-budget-s".into(),
+        "1.0".into(),
+        "--per-attempt-timeout-s".into(),
+        "10".into(),
+        "--candidates".into(),
+    ];
+    for cand in &cands {
+        args.push(cand.to_str().unwrap().into());
+    }
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let started = Instant::now();
+    let out = run_driver(&arg_refs);
+    let elapsed = started.elapsed();
+    let (stdout, stderr) = driver_log(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {stdout}, stderr: {stderr}"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "time_budget-прогон слишком долгий: {elapsed:?}"
+    );
+    let report = driver_report(&run_budget.join("report.json"));
+    assert_eq!(report.get("status").string(), "ok");
+    assert_eq!(report.get("stop_reason").string(), "time_budget");
+    let items = report.get("items_processed").number();
+    assert!(
+        (2..5).contains(&items),
+        "при 0.4 с на попытку и бюджете 1.0 с ожидалось 2..4 попытки: {items}"
+    );
+    assert_eq!(report.get("evaluated").number(), items);
+    assert_eq!(report.get("counts").get("rejected").number(), items);
+    assert_eq!(counts_sum(report.get("counts")), items);
+    assert!(!report.get("found_winner").bool());
+    assert!(report.get("best").is_null());
+    for item in report.get("attempts").array() {
+        assert_eq!(item.get("decision").string(), "rejected");
+        assert_eq!(item.get("opt_reason").string(), "below_threshold");
+        assert_eq!(item.get("opt_exit_code").number(), 1);
+        let rp = PathBuf::from(item.get("report_path").string());
+        assert!(rp.is_file(), "нет отчёта попытки {}", rp.display());
+        assert_eq!(loop_report(&rp).get("status").string(), "rejected");
+    }
+    assert!(!run_budget.join("best.sl").exists());
+
+    // Таймаут попытки: фейк запускает дочерний sleep 30 в своей группе.
+    let pidfile = tmp.join("hang.pids");
+    let hang = tmp.join("hang-opt.sh");
+    let hang_script = r#"#!/bin/sh
+echo "$$" >> "@PIDFILE@"
+sh -c 'sleep 30' &
+echo "$!" >> "@PIDFILE@"
+wait
+"#
+    .replace("@PIDFILE@", pidfile.to_str().unwrap());
+    write_exec(&hang, &hang_script.to_string());
+    let run_hang = tmp.join("run-hang");
+    let started = Instant::now();
+    let out = run_driver(&[
+        "--baseline",
+        base.to_str().unwrap(),
+        "--opt-loop",
+        hang.to_str().unwrap(),
+        "--run-dir",
+        run_hang.to_str().unwrap(),
+        "--max-iters",
+        "10",
+        "--per-attempt-timeout-s",
+        "1.0",
+        "--time-budget-s",
+        "30",
+        "--candidates",
+        cands[0].to_str().unwrap(),
+        cands[1].to_str().unwrap(),
+    ]);
+    let elapsed = started.elapsed();
+    let (stdout, stderr) = driver_log(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {stdout}, stderr: {stderr}"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "драйвер не ограничил попытку таймаутом: {elapsed:?}"
+    );
+    let report = driver_report(&run_hang.join("report.json"));
+    assert_eq!(report.get("stop_reason").string(), "candidates_exhausted");
+    assert_eq!(report.get("items_processed").number(), 2);
+    assert_eq!(report.get("evaluated").number(), 2);
+    assert!(!report.get("found_winner").bool());
+    assert!(report.get("best").is_null());
+    assert_eq!(report.get("counts").get("attempt_timeout").number(), 2);
+    assert_eq!(counts_sum(report.get("counts")), 2);
+    for item in report.get("attempts").array() {
+        assert_eq!(item.get("decision").string(), "attempt_timeout");
+        assert_eq!(item.get("opt_reason").string(), "per_attempt_timeout");
+        assert!(item.get("opt_exit_code").is_null());
+        assert!(item.get("improvement").is_null());
+        assert!(item.get("report_path").is_null());
+    }
+    assert!(!run_hang.join("best.sl").exists());
+    // Процессы убитой группы (sh и дочерний sleep) не остаются жить.
+    let pids_text = fs::read_to_string(&pidfile).expect("pidfile таймаута");
+    let pids: Vec<u32> = pids_text
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .collect();
+    assert_eq!(pids.len(), 4, "ожидались 2 пары pid: {pids_text}");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    for pid in pids {
+        while pid_alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!pid_alive(pid), "процесс {pid} жив после таймаута попытки");
+    }
+}
+
+#[test]
+fn opt_driver_rejects_fake_accepted_and_accepts_valid_contract() {
+    let tmp = Tmp::new("driver-fake-accepted");
+    let base = tmp.join("base.sl");
+    write(&base, &tiny_prog(42));
+    let names = [
+        "badpair.sl",
+        "zero.sl",
+        "fulleq.sl",
+        "nogates.sl",
+        "noout.sl",
+        "valid.sl",
+    ];
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for (idx, name) in names.iter().enumerate() {
+        let path = tmp.join(name);
+        write(&path, &tiny_prog(100 + idx as i64));
+        paths.push(path);
+    }
+    let fake = tmp.join("fake-opt.sh");
+    let script = r#"#!/bin/sh
+cand="$1"
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+name=$(basename "$cand")
+case "$name" in
+  badpair.sl) body='{"schema_version":2,"kind":"optimization_loop","status":"accepted","reason":"accepted","exit_code":0,"full_equivalence":false,"gates":{"pair":{"ok":false,"checked_cases":4}},"measurements":{"improvement":0.9,"speedup":10.0}}' ;;
+  zero.sl) body='{"schema_version":2,"kind":"optimization_loop","status":"accepted","reason":"accepted","exit_code":0,"full_equivalence":false,"gates":{"pair":{"ok":true,"checked_cases":0}},"measurements":{"improvement":0.9,"speedup":10.0}}' ;;
+  fulleq.sl) body='{"schema_version":2,"kind":"optimization_loop","status":"accepted","reason":"accepted","exit_code":0,"full_equivalence":true,"gates":{"pair":{"ok":true,"checked_cases":4}},"measurements":{"improvement":0.9,"speedup":10.0}}' ;;
+  nogates.sl) body='{"schema_version":2,"kind":"optimization_loop","status":"accepted","reason":"accepted","exit_code":0,"full_equivalence":false,"measurements":{"improvement":0.9,"speedup":10.0}}' ;;
+  noout.sl) exit 0 ;;
+  valid.sl) body='{"schema_version":2,"kind":"optimization_loop","status":"accepted","reason":"accepted","exit_code":0,"full_equivalence":false,"gates":{"pair":{"ok":true,"checked_cases":3}},"measurements":{"improvement":0.5,"speedup":2.0}}' ;;
+  *) body='{"schema_version":2,"kind":"optimization_loop","status":"rejected","reason":"below_threshold","exit_code":1,"full_equivalence":false}' ;;
+esac
+printf '%s\n' "$body" > "$out"
+exit 0
+"#;
+    write_exec(&fake, &script);
+
+    // Прогон A: 5 поддельных «accepted» → ни один не победитель.
+    let run_bad = tmp.join("run-bad");
+    let out = run_driver(&[
+        "--baseline",
+        base.to_str().unwrap(),
+        "--opt-loop",
+        fake.to_str().unwrap(),
+        "--run-dir",
+        run_bad.to_str().unwrap(),
+        "--max-iters",
+        "10",
+        "--per-attempt-timeout-s",
+        "10",
+        "--time-budget-s",
+        "30",
+        "--candidates",
+        paths[0].to_str().unwrap(),
+        paths[1].to_str().unwrap(),
+        paths[2].to_str().unwrap(),
+        paths[3].to_str().unwrap(),
+        paths[4].to_str().unwrap(),
+    ]);
+    let (stdout, stderr) = driver_log(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {stdout}, stderr: {stderr}"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    let report = driver_report(&run_bad.join("report.json"));
+    assert_eq!(report.get("status").string(), "ok");
+    assert_eq!(report.get("stop_reason").string(), "candidates_exhausted");
+    assert_eq!(report.get("items_processed").number(), 5);
+    assert_eq!(report.get("evaluated").number(), 5);
+    assert!(!report.get("found_winner").bool());
+    assert!(report.get("best").is_null());
+    assert!(report.get("selection").get("best_attempt").is_null());
+    assert!(report.get("selection").get("best_improvement").is_null());
+    assert_eq!(
+        report.get("counts").get("gate_contract_violation").number(),
+        5
+    );
+    assert_eq!(counts_sum(report.get("counts")), 5);
+    let attempts = report.get("attempts").array();
+    assert_eq!(attempts.len(), 5);
+    let expected_violations = [
+        "gates.pair.ok",
+        "checked_cases",
+        "full_equivalence",
+        "gates.pair",
+        "missing_report",
+    ];
+    for (idx, item) in attempts.iter().enumerate() {
+        assert_eq!(item.get("decision").string(), "gate_contract_violation");
+        assert!(
+            item.get("improvement").is_null(),
+            "у нарушения контракта improvement обязан быть null"
+        );
+        let violation = item
+            .opt("violation")
+            .unwrap_or_else(|| panic!("нет violation в {item:?}"))
+            .string();
+        assert!(
+            violation.contains(expected_violations[idx]),
+            "attempt {}: violation {violation:?} без {:?}",
+            idx + 1,
+            expected_violations[idx]
+        );
+    }
+    // У первых четырёх отчёт фейка записан, у noout.sl — нет.
+    for item in &attempts[..4] {
+        assert!(PathBuf::from(item.get("report_path").string()).is_file());
+        assert_eq!(item.get("opt_exit_code").number(), 0);
+    }
+    assert!(attempts[4].get("report_path").is_null());
+    assert!(!run_bad.join("best.sl").exists());
+
+    // Прогон B: полностью валидный контракт (все поля схемы 2) → accepted и
+    // best.sl; проверка недоверчивая, но не всё подряд отвергает.
+    let run_valid = tmp.join("run-valid");
+    let out = run_driver(&[
+        "--baseline",
+        base.to_str().unwrap(),
+        "--opt-loop",
+        fake.to_str().unwrap(),
+        "--run-dir",
+        run_valid.to_str().unwrap(),
+        "--max-iters",
+        "10",
+        "--per-attempt-timeout-s",
+        "10",
+        "--time-budget-s",
+        "30",
+        "--candidates",
+        paths[5].to_str().unwrap(),
+    ]);
+    let (stdout, stderr) = driver_log(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {stdout}, stderr: {stderr}"
+    );
+    assert!(stderr.is_empty(), "stderr: {stderr}");
+    let report = driver_report(&run_valid.join("report.json"));
+    assert!(report.get("found_winner").bool());
+    assert_eq!(report.get("counts").get("accepted").number(), 1);
+    let attempt = &report.get("attempts").array()[0];
+    assert_eq!(attempt.get("decision").string(), "accepted");
+    assert_eq!(attempt.get("opt_reason").string(), "accepted");
+    assert_eq!(attempt.get("opt_exit_code").number(), 0);
+    assert!(attempt.get("violation").is_null());
+    let best = report.get("best");
+    assert_eq!(best.get("attempt").number(), 1);
+    assert_eq!(best.get("improvement").float(), 0.5);
+    assert_eq!(best.get("speedup").float(), 2.0);
+    assert_eq!(
+        best.get("source_sha256").string(),
+        attempt.get("source_sha256").string()
+    );
+    let best_sl_path = PathBuf::from(best.get("best_sl_path").string());
+    assert_eq!(best_sl_path, run_valid.join("best.sl"));
+    assert_eq!(
+        fs::read(&best_sl_path).unwrap(),
+        fs::read(&paths[5]).unwrap()
+    );
+}
+
+#[test]
+fn opt_driver_cli_errors_and_exec_permissions() {
+    for rel in ["scripts/opt_driver.py", "scripts/opt-driver.sh"] {
+        let path = repo_root().join(rel);
+        let mode = fs::metadata(&path)
+            .unwrap_or_else(|_| panic!("нет файла {rel}"))
+            .permissions()
+            .mode();
+        assert!(mode & 0o111 != 0, "{rel} не исполняемый: mode {mode:o}");
+    }
+    let tmp = Tmp::new("driver-cli");
+    let base = tmp.join("base.sl");
+    let cand = tmp.join("cand.sl");
+    let cand2 = tmp.join("cand2.sl");
+    write(&base, &tiny_prog(42));
+    write(&cand, &tiny_prog(7));
+    write(&cand2, &tiny_prog(8));
+    let cand_dir = tmp.join("dir");
+    write(&cand_dir.join("a.sl"), &tiny_prog(9));
+    let empty_dir = tmp.join("empty-dir");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let nope = tmp.join("nope.sl");
+    let nope_dir = tmp.join("nope-dir");
+    let missing_cases = tmp.join("no-cases.json");
+    let base_s = base.to_str().unwrap().to_string();
+    let cand_s = cand.to_str().unwrap().to_string();
+    let cand2_s = cand2.to_str().unwrap().to_string();
+    let cand_dir_s = cand_dir.to_str().unwrap().to_string();
+    let empty_dir_s = empty_dir.to_str().unwrap().to_string();
+    let nope_s = nope.to_str().unwrap().to_string();
+    let nope_dir_s = nope_dir.to_str().unwrap().to_string();
+    let missing_cases_s = missing_cases.to_str().unwrap().to_string();
+
+    let mut n = 0usize;
+    let mut check = |args: &[&str]| {
+        let run = tmp.path().join(format!("not-created-{n}"));
+        n += 1;
+        let mut full: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        full.push("--run-dir".into());
+        full.push(run.to_str().unwrap().to_string());
+        let refs: Vec<&str> = full.iter().map(|s| s.as_str()).collect();
+        let out = run_driver(&refs);
+        let (stdout, stderr) = driver_log(&out);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "args {args:?}: stdout: {stdout}, stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("opt-driver"),
+            "args {args:?}: stderr без префикса opt-driver: {stderr}"
+        );
+        assert!(
+            !stderr.contains("Traceback"),
+            "args {args:?}: traceback в stderr: {stderr}"
+        );
+        assert!(
+            !run.exists(),
+            "args {args:?}: run_dir {} создан при ошибке CLI",
+            run.display()
+        );
+    };
+
+    check(&["--candidates", &cand_s]); // нет --baseline
+    check(&[
+        "--baseline",
+        &base_s,
+        "--candidates",
+        &cand_s,
+        "--candidate-dir",
+        &cand_dir_s,
+    ]);
+    check(&["--baseline", &base_s]); // нет источника
+    check(&["--baseline", &nope_s, "--candidates", &cand_s]);
+    check(&[
+        "--baseline",
+        &base_s,
+        "--candidates",
+        &cand_s,
+        "--max-iters",
+        "0",
+    ]);
+    check(&[
+        "--baseline",
+        &base_s,
+        "--candidates",
+        &cand_s,
+        "--time-budget-s",
+        "abc",
+    ]);
+    check(&["--baseline", &base_s, "--candidates", &nope_s]);
+    check(&["--baseline", &base_s, "--candidate-dir", &nope_dir_s]);
+    check(&["--baseline", &base_s, "--candidate-dir", &empty_dir_s]);
+    check(&[
+        "--baseline",
+        &base_s,
+        "--candidates",
+        &cand_s,
+        "--generator",
+        "true",
+    ]);
+    check(&[
+        "--baseline",
+        &base_s,
+        "--generator",
+        "true",
+        "--candidate-dir",
+        &cand_dir_s,
+    ]);
+    check(&[
+        "--baseline",
+        &base_s,
+        "--candidates",
+        &cand_s,
+        "--cases",
+        &missing_cases_s,
+    ]);
+    check(&[
+        "--baseline",
+        &base_s,
+        "--candidates",
+        &cand_s,
+        "--per-attempt-timeout-s",
+        "-1",
+    ]);
+    check(&[
+        "--baseline",
+        &base_s,
+        "--candidates",
+        &cand_s,
+        "--gen-timeout-s",
+        "0",
+    ]);
+    check(&[
+        "--baseline",
+        &base_s,
+        "--candidates",
+        &cand_s,
+        "--opt-loop",
+        &nope_s,
+    ]);
+    check(&[
+        "--baseline",
+        &base_s,
+        "--candidates",
+        &cand_s,
+        "--candidates",
+        &cand2_s,
+        "--max-iters",
+        "x",
+    ]);
+    // Валидные аргументы без --run-dir не создают каталогов в репозитории:
+    // проверяется только сама форма вызова без запуска (та же ошибка CLI).
+    check(&["--baseline", &nope_s, "--candidates", &cand2_s]);
 }

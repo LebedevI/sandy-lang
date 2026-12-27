@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **725 тестами**: 583 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 142 — unit-теста.
+закреплена **732 тестами**: 590 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 142 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -110,7 +110,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/bin/slcmp.rs` | 2 205 | парный компаратор `slcmp` (этап 63, E63-01): baseline vs candidate на явных/сгенерированных входах (`--cases` JSON, `--inputs`/`--seed`), двойной прогон baseline, `--stderr-policy`, опциональный `--model` (сверка с `slref`), `--bounds-check`, отчёт схемы 1 `kind: "pair_compare"` (`full_equivalence: false`, `equivalence_basis: "tested_inputs"`), repro-пакет |
 | `mcp/sandy-mcp` | — | MCP-сервер (этап 52, вне ядра компилятора): исполняемый stdlib-скрипт Python 3, JSON-RPC 2.0 stdio (`initialize`/`ping`/`tools/list`/`tools/call`), инструменты `dump_spec`/`context`/`check`/`compile`/`verify`/`explain` поверх CLI `sandyc` без изменения JSON, корень путей `--root`, политика `--allow-exec` только на сервере, таймаут/лимиты/коды ошибок (SPEC §10.7, `docs/ai/agent-integration.md`) |
 | `docs/ai/` | — | каталог документации для AI-агента (этап 53, ARCH.md §11): `README.md` (индекс и компактный системный промпт), `language-overview.md`, генерируемые `language-spec.json`/`capabilities.json` (`scripts/ai-docs.py --write/--check`), `generation-guide.md`, `diagnostics.md`, `verification.md`, `optimization.md`, `agent-integration.md` и исполняемые `examples/` с `manifest.json` (7 корректных + 4 некорректных) |
-| `tests/` | — | e2e по этапам 2–53, 54–63, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**583** интеграционных + 142 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–53, 54–63, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**590** интеграционных + 142 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -867,13 +867,14 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 725 теста: 583 интеграционных (ELF, differential, модель L1–L5, стенд) + 142 unit
+cargo test    # 732 теста: 590 интеграционных (ELF, differential, модель L1–L5, стенд) + 142 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
 cargo run -q --bin slgen -- --seed 1 --level 3 --out prog.sl   # генератор программ (L1–L6)
 scripts/diff-fuzz.sh 2 100 1          # расширенный differential-прогон (вне cargo test)
 scripts/opt-loop.sh candidate.sl baseline.sl   # схема 2: парный гейт slcmp + честный замер instructions/wall (JSON, SPEC §13.8)
+scripts/opt-driver.sh --baseline base.sl --candidate-dir cands --run-dir /tmp/opt-run --max-iters 10   # внешний драйвер итераций: бюджеты, sha256-дедуп, журнал JSONL
 cargo run -q --bin slcmp -- --baseline base.sl --candidate cand.sl --sandyc ./target/release/sandyc   # парное сравнение на наборе входов (JSON, SPEC §13.7)
 
 sandyc prog.sl --llm --check          # то же, что --check --diagnostics=json (схема 3)
@@ -950,6 +951,15 @@ JSON-отчёт схемы 3 (`--diagnostics=json`/`--llm`) описан в `SPE
 `--compiler-sldiff`, честный замер `instructions` (`perf stat`) / `wall_ns`
 под `taskset` с шумовым контролем (`--min-wall-ms`, `--max-spread`,
 `--noise-factor`), коды 0/1/2/3 (`docs/optimization-loop.md`, `SPEC.md` §13.8).
+Внешний цикл отбора кандидатов — драйвер `scripts/opt-driver.sh`
+(`scripts/opt_driver.py`, без LLM API внутри): источники кандидатов (список,
+`--candidate-dir`, `--generator`), бюджеты `--max-iters`/`--time-budget-s`/
+`--per-attempt-timeout-s`, sha256-дедупликация, единый набор входов судьи на
+все попытки, недоверчивая проверка `accepted` (нужен зелёный `gates.pair`
+в валидном отчёте схемы 2) перед выбором победителя `best.sl`; `report.json`
+(`kind: "optimization_driver"`, схема 1, `full_equivalence: false`) и
+`journal.jsonl` с событиями `start`/`attempt`/`finish`; коды 0/2/130
+(`docs/optimization-loop.md` §5).
 
 ### CI и воспроизводимость
 
@@ -1087,7 +1097,7 @@ MCP-интеграция, генерируемые `language-spec.json`/`capabil
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
 зависимостей, с детерминированной сборкой, обязательным CI, MCP-сервером
 `mcp/sandy-mcp`, каталогом `docs/ai/*` с компактным системным промптом и
-автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 725 тестами, включая 583 проверок
+автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 732 тестами, включая 590 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

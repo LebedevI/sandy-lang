@@ -194,6 +194,13 @@ cargo build --release
   2 ошибка использования, 3 `gate_failed`; детали и границы —
   `docs/optimization-loop.md`, `SPEC.md` §13.8. Принимать
   правку только при `status: "accepted"`.
+  Внешний цикл отбора — `scripts/opt-driver.sh` (`docs/optimization-loop.md`
+  §5): источники `--candidates`/`--candidate-dir`/`--generator`, бюджеты
+  `--max-iters`/`--time-budget-s`/`--per-attempt-timeout-s`, sha256-дедупликация,
+  единый набор входов судьи на все попытки, победитель `best.sl` только из
+  подлинно принятых (`accepted` с `gates.pair.ok: true` и `full_equivalence:
+  false` — иначе `gate_contract_violation`); артефакты `<run_dir>`:
+  `report.json`, `journal.jsonl`, `attempts/`, коды 0/2/130.
 - Верификация: `sandyc prog.sl --llm --verify` (модель, без запуска натива) или
   `--llm --verify --allow-exec` (только если политика исполнения это
   разрешает) — отчёт схемы 1 (`schema_version: 1`, `kind: "verification"`,

@@ -2949,6 +2949,44 @@ candidate, baseline, noise, speedup, improvement}`). Сторона в
 (без seccomp/namespaces); `perf` может отсутствовать, тогда используется
 `wall_ns` с шумовыми порогами.
 
+**Внешний драйвер итераций** `scripts/opt-driver.sh` (`scripts/opt_driver.py`) —
+надстройка над `opt-loop` (вне компилятора и без LLM API): берёт кандидатов из
+одного источника (явный список/`--candidates`, каталог `--candidate-dir` с
+верхнеуровневыми `*.sl` в лексикографическом порядке, или внешний генератор
+`--generator` для `/bin/sh -c` с `OPT_ITER`/`OPT_OUT`/`OPT_RUN_DIR`/`OPT_SEED`
+и плейсхолдерами `{out}`/`{iter}`/`{seed}`/`{run_dir}` через `shlex.quote`),
+ищет только `*.sl` без рекурсии, дедуплицирует исходники по sha256 (повтор
+baseline или прошлой попытки → `skipped_duplicate` с `duplicate_of`
+`"baseline"`/`"attempt-NNNN"` без запуска `opt-loop`). Единый набор входов
+судьи: `--inputs`, `--seed`, `--cases` одинаковы для всех попыток, а
+`OPT_SEED` генератора = `--gen-seed` + номер попытки - 1. Бюджеты:
+`--max-iters` 10 (обработанные элементы очереди), `--time-budget-s` 300
+(проверяется перед каждой попыткой → `stop_reason: "time_budget"`),
+`--per-attempt-timeout-s` 120 и `--gen-timeout-s` 60 (группа процессов
+убивается `SIGKILL`; таймаут попытки → `attempt_timeout`). Драйвер
+**недоверчиво проверяет** отчёт `opt_loop`: `accepted` только при коде 0 и
+одновременных `status: "accepted"`, `exit_code: 0`, `schema_version: 2`,
+`kind: "optimization_loop"`, `full_equivalence: false`,
+`gates.pair.ok == true`, `gates.pair.checked_cases > 0` и числовом
+`measurements.improvement`; нарушение при коде 0 — `gate_contract_violation`
+(победителем не становится). Победитель — среди `accepted` с максимальным
+`improvement` (при равенстве — ранняя попытка), копируется в `<run_dir>/best.sl`
+(без победителя `best.sl` не создаётся, `found_winner: false`, код 0).
+Артефакты `<run_dir>`: `attempts/attempt-NNNN/candidate.sl` (архивная копия;
+в `opt-loop` для списка/каталога передаётся исходный путь — относительные
+`import` и `.asm` рядом с исходником), `opt-loop-report.json`, `repro/`;
+`journal.jsonl` (по JSON-строке на событие: `start`
+(`kind: "optimization_driver_event"`), `attempt`, `finish`, `flush` после
+каждой строки) и `report.json` (`schema_version: 1`, `kind:
+"optimization_driver"`, `status: "ok"`, `stop_reason`, `full_equivalence:
+false`, `equivalence_basis: "tested_inputs"`, `baseline_sha256`, `options`,
+`items_processed`, `evaluated`, `counts` (сумма == `items_processed`),
+`found_winner`, `best`, `selection`, `attempts`). Коды возврата драйвера:
+`0` — штатное завершение (есть победитель или нет), `2` — ошибка CLI/IO
+(stderr `opt-driver: error: ...`, без traceback, `run_dir` не создаётся),
+`130` — `KeyboardInterrupt`. Полное описание — §5
+[`docs/optimization-loop.md`](docs/optimization-loop.md).
+
 ---
 
 ## 14. Стандартная библиотека `lib/std.sl` (E54-06)

@@ -361,7 +361,212 @@ report=...`.
 * Контур не генерирует код и не вызывает LLM; все преобразования проходят
   через проверяемый конвейер компилятора.
 
-## 5. Пример
+## 5. Эталонный драйвер итераций (`scripts/opt-driver.sh`)
+
+`scripts/opt-driver.sh` (обёртка `exec python3 scripts/opt_driver.py`) —
+внешний цикл отбора кандидатов поверх `opt-loop` (E63-03). Он сам **не
+вызывает LLM API** и не генерирует код: перебирает кандидатов из одного
+источника, для каждого запускает `opt-loop`, ведёт журнал `journal.jsonl` и
+сводку `report.json`, дедуплицирует исходники по sha256, соблюдает бюджеты
+времени/итераций и выбирает победителя только среди попыток, прошедших
+недоверчивую проверку контракта `accepted` (включая зелёный парный гейт
+`gates.pair.ok == true`).
+
+### CLI и дефолты
+
+Источник кандидатов — ровно один (два и больше или ни одного → ошибка CLI
+код 2):
+
+* явный список: позиционные `candidate.sl ...` и/или `--candidates FILE ...`
+  (объединяются, порядок сохраняется);
+* `--candidate-dir DIR` — только верхнеуровневые `*.sl` в каталоге, в
+  лексикографическом порядке имён, без рекурсии в подкаталоги (пустой
+  каталог — ошибка CLI 2);
+* `--generator CMD` — внешняя команда для `/bin/sh -c` (см. ниже).
+
+Флаги и дефолты: `--baseline FILE` (**обязателен**), `--run-dir DIR`
+(`opt-driver-runs/run-<pid>` в cwd вызова; в тестах/CI всегда задаётся явный
+временный каталог), `--max-iters N` (`10`, `>= 1`), `--time-budget-s S`
+(`300.0`, `>= 0`), `--per-attempt-timeout-s S` (`120.0`, `> 0`),
+`--gen-timeout-s S` (`60.0`, `> 0`), `--gen-seed N` (по умолчанию равен
+`--seed`), `--opt-loop PATH` (`scripts/opt-loop.sh`), `--runs N` (`7`),
+`--cpu C` (не передаётся — дефолт `opt-loop`), `--threshold F` (`0.02`),
+`--inputs N` (`24`), `--seed N` (`1`), `--cases FILE`, `--compiler-sldiff`,
+`--bounds-check`, `--metric auto|instructions|wall` (`auto`),
+`--min-wall-ms F` (`30.0`), `--max-spread F` (`0.10`), `--noise-factor F`
+(`2.0`), `--timeout-ms N` (`5000`), `--sandyc PATH`, `--slcmp PATH`,
+`--run-cwd DIR`.
+
+Каждая оценённая попытка вызывает
+
+```
+[<opt-loop> <CANDIDATE> <BASELINE>
+   --out <attempt_dir>/opt-loop-report.json --repro-dir <attempt_dir>/repro
+   --runs N --threshold F --inputs N --seed N --metric M
+   --min-wall-ms F --max-spread F --noise-factor F --timeout-ms N
+   (--cases FILE) (--compiler-sldiff) (--bounds-check)
+   (--sandyc PATH) (--slcmp PATH) (--cpu C) (--run-cwd DIR)]
+```
+
+Все флаги — обычными элементами argv до позиционных `--` (их у драйвера
+нет). `CANDIDATE` для списка/каталога — **исходный путь файла кандидата**
+(копия `attempts/attempt-NNNN/candidate.sl` — только архив для аудита: `sandyc`
+пишет `.asm`/`.o` рядом с исходником и разрешает относительные `(import ...)`
+от его каталога, поэтому копия в другой каталог сломала бы импорты); для
+генератора `CANDIDATE` — `OPT_OUT` (`attempts/attempt-NNNN/candidate.sl`).
+`--repro-dir` у каждой попытки свой (`attempts/attempt-NNNN/repro`), поэтому
+repro отклонённых попыток не затирают друг друга.
+
+**Единый набор входов судьи.** `--inputs`, `--seed` и `--cases` одинаковы
+для всех попыток одного прогона: `accepted` разных кандидатов сопоставимы
+только на одном корпусе входов `slcmp`. `OPT_SEED` генератора кандидатов —
+это вход генерации, а не входы проверки: `OPT_SEED = --gen-seed + iter - 1`
+(по умолчанию `--gen-seed == --seed`).
+
+### Генератор кандидатов
+
+`--generator CMD` выполняется как `/bin/sh -c CMD` (таймаут
+`--gen-timeout-s`) с окружением `OPT_ITER` (номер попытки с 1), `OPT_OUT`
+(абсолютный путь `attempts/attempt-NNNN/candidate.sl`, который генератор
+обязан создать), `OPT_RUN_DIR` (каталог прогона) и `OPT_SEED`. В самой
+строке команды дополнительно подставляются плейсхолдеры `{out}`, `{iter}`,
+`{seed}`, `{run_dir}`; пути подставляются через `shlex.quote` (пробелы и
+спецсимволы в `--run-dir` безопасны). Генератор может писать любые байты,
+включая того же кандидата на разных итерациях (дедупликация по sha256
+поймает повтор).
+
+Ненулевой код возврата, таймаут, отсутствие или пустой файл `OPT_OUT` →
+решение попытки `generator_error` с `opt_reason` ∈ `generator_exit_nonzero`,
+`generator_timeout`, `generator_missing_output`, `generator_empty_output`,
+`generator_launch_failed`, `generator_output_unreadable`; драйвер не падает и
+продолжает до `--max-iters`/`--time-budget-s`.
+
+### Бюджеты, дедупликация, убийство групп процессов
+
+* `--max-iters` ограничивает число **обработанных элементов очереди** (каждая
+  запись журнала, включая `skipped_duplicate` и `generator_error`); по
+  умолчанию `10`. Для списка/каталога очередь конечна: обработаны все
+  элементы до лимита → `stop_reason: "candidates_exhausted"`; упёрлись в
+  лимит, а элементы остались → `"max_iters"`; для `--generator` достижение
+  `max_iters` вызовов → `"max_iters"`.
+* `--time-budget-s` проверяется **перед** стартом очередной попытки; бюджет
+  исчерпан → `stop_reason: "time_budget"` (уже запущенная попытка ограничена
+  `--per-attempt-timeout-s`). `stop_reason` ∈ `candidates_exhausted`,
+  `max_iters`, `time_budget`.
+* `--per-attempt-timeout-s` ограничивает каждый запуск `opt-loop`
+  (`--gen-timeout-s` — генератор). И `opt-loop`, и команда генератора, и
+  дочерние процессы запускаются в отдельной группе (`start_new_session=True`);
+  по таймауту группа убивается `SIGKILL` (`os.killpg`) и процесс дожидается
+  (`communicate()`), чтобы не оставались `sh`/`sleep`/`opt_loop`/`slcmp`/`perf`/ELF.
+  Таймаут попытки → `decision: "attempt_timeout"`, `opt_reason:
+  "per_attempt_timeout"`, `opt_exit_code: null`; следующие попытки
+  продолжаются.
+* **Дедупликация по sha256** байтов `.sl`: если хэш совпал с sha256
+  `baseline` или с уже виденной попыткой этого прогона → `opt_loop` **не
+  запускается**, запись получает `decision: "skipped_duplicate"`,
+  `opt_exit_code: null`, `report_path: null`, `duplicate_of: "baseline"` или
+  `"attempt-NNNN"` (номер первой попытки с тем же хэшем). Отчёт
+  `opt-loop-report.json` для такой попытки не создаётся (архивная копия
+  `candidate.sl` — создаётся).
+
+### Недоверчивая проверка отчёта и правила `decision`
+
+`opt_loop` мог быть подменён ошибочным/чужим скриптом, поэтому код 0 и
+строка `"status": "accepted"` сами по себе ничего не значат. Запись получает
+`decision: "accepted"` только если одновременно выполнены **все** условия:
+
+* процесс `opt_loop` вернул код `0`, `report.status == "accepted"`,
+  `report.exit_code == 0`;
+* `report.schema_version == 2`, `report.kind == "optimization_loop"`;
+* `report.full_equivalence is False`;
+* `report.gates.pair.ok is True` и `report.gates.pair.checked_cases > 0`;
+* `report.measurements.improvement` — конечное число.
+
+Если процесс вернул код 0 и `status: "accepted"`, но любое условие нарушено
+(или файл отчёта отсутствует/не парсится) → `decision:
+"gate_contract_violation"`, в записи заполняется `violation` с перечнем
+недостающих проверок (`gates.pair.ok`, `gates.pair.checked_cases`,
+`full_equivalence`, `schema_version`, `kind`, `measurements.improvement`,
+`missing_report`, `invalid_report`); такая запись никогда не становится
+победителем.
+
+Остальные решения записей:
+
+| `decision` | Когда | `opt_exit_code` / `opt_reason` |
+|---|---|---|
+| `accepted` | код 0 и все условия контракта выше | `0`; `reason` отчёта (`accepted`) |
+| `rejected`, `measured_noisy` | код 1 и `status` совпадает | `1`; `reason` отчёта (`below_threshold`, `short_wall_runtime`, `noisy_measurement`, `improvement_within_noise`) |
+| `gate_failed` | код 3 и `status: "gate_failed"`; код 3/1 с неожиданным статусом; код 2; битый/отсутствующий отчёт без кода 0; ошибка запуска | `3` и `reason` отчёта (`pair_mismatch`, `compile_failed`, …); `2` → `opt_tool_error`; иначе `invalid_report`, `unexpected_exit`, `unexpected_status`, `opt_loop_launch_failed`, `source_read_error`; для неуспешного запуска `opt_exit_code: null` |
+| `gate_contract_violation` | код 0 и `status: "accepted"`, но контракт нарушен | `0`; `violation` |
+| `skipped_duplicate` | sha256 совпал с baseline/прошлой попыткой | `null`; `duplicate_of` |
+| `generator_error` | генератор не создал валидный `OPT_OUT` | `null`; причина `generator_*` |
+| `attempt_timeout` | `opt-loop` превысил `--per-attempt-timeout-s` | `null`; `per_attempt_timeout` |
+
+`counts` в `report.json` — счётчики по решениям; сумма счётчиков всегда
+равна `items_processed == len(attempts)` и числу событий `attempt` в
+`journal.jsonl`. `evaluated` — число попыток, для которых реально
+запускался `opt_loop` (без `skipped_duplicate`, `generator_error` и
+`source_read_error`).
+
+**Победитель.** Только среди записей с `decision: "accepted"`: выбирается
+максимальное `measurements.improvement`, при равенстве — более ранняя попытка
+(правило в `selection.rule: "max_improvement_then_earliest"`). Исходник
+победителя копируется в `<run_dir>/best.sl`; если принятых нет —
+`found_winner: false`, `best: null`, `best.sl` **не создаётся**, а драйвер
+всё равно завершается с кодом 0 (отсутствие улучшения за бюджет — штатный
+результат). Существующий `<run_dir>/best.sl` при старте прогона удаляется,
+чтобы не оставался устаревший победитель.
+
+### Артефакты прогона: `journal.jsonl` и `report.json`
+
+Структура `<run_dir>`:
+
+```
+report.json                       сводный отчёт схемы 1
+journal.jsonl                     журнал событий (одна JSON-строка на событие)
+best.sl                           только при победителе
+attempts/attempt-NNNN/candidate.sl        архивная копия исходника попытки
+attempts/attempt-NNNN/opt-loop-report.json  отчёт opt_loop схемы 2
+attempts/attempt-NNNN/repro/      repro slcmp этой попытки (при сбое)
+```
+
+`journal.jsonl` открывается на дописывание сразу после создания `run_dir` и
+сбрасывается (`flush()`) после каждой строки — при `KeyboardInterrupt`
+журнал содержит все события до сбоя. Не timestamps: поля детерминированы
+(время попытки — `elapsed_ms`). События:
+
+* `{"event": "start", "kind": "optimization_driver_event", "schema_version": 1,
+  "baseline", "baseline_sha256", "source_kind", "planned_max_iters",
+  "options": {...}}` — первая строка;
+* `{"event": "attempt", "attempt", "source_kind", "source_path",
+  "source_sha256", "decision", "opt_exit_code", "opt_reason",
+  "duplicate_of", "violation", "improvement", "speedup", "elapsed_ms",
+  "report_path", "archive_path"}` — по одной на каждый обработанный элемент;
+  `duplicate_of`/`violation`/`improvement`/`speedup`/`report_path`/
+  `archive_path` равны `null`, когда не применимы;
+* `{"event": "finish", "status": "ok", "stop_reason", "items_processed",
+  "evaluated", "counts", "found_winner", "best"}` — последняя строка при
+  нормальном завершении.
+
+`report.json` (`schema_version: 1`, `kind: "optimization_driver"`,
+`full_equivalence: false`, `equivalence_basis: "tested_inputs"`): `status`
+(`"ok"` при штатном завершении), `stop_reason`, `baseline`,
+`baseline_sha256`, `source_kind`, `options`, `planned_max_iters`,
+`items_processed`, `evaluated`, `counts`, `found_winner`, `best` (`null` или
+`{attempt, source_sha256, improvement, speedup, candidate_path, best_sl_path}`),
+`selection` (`{rule, best_attempt, best_improvement, best_source_sha256}`),
+`attempts` (массив записей `attempt` в порядке журнала), `journal` (путь к
+`journal.jsonl`).
+
+### Коды возврата
+
+| Код | Значение |
+|---|---|
+| `0` | прогон завершён штатно (есть победитель или нет — смотреть `found_winner`/`best` в `report.json`) |
+| `2` | ошибка CLI/использования: невалидные числа/бюджеты, нет `--baseline` или файла baseline, несколько источников или ни одного, отсутствующий файл кандидата/каталог/`--cases`/`--opt-loop`, пустой `--candidate-dir` — `opt-driver: error: ...` в stderr, без traceback; аргументы проверяются **до** создания `run_dir`, поэтому при ошибке каталог прогона не создаётся |
+| `130` | `KeyboardInterrupt` (SIGINT) |
+
+## 6. Пример
 
 ```bash
 # 1. Отчёт об оптимизациях текущей программы

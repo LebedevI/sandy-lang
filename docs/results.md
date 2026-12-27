@@ -3555,3 +3555,143 @@ baseline — код 0, `accepted` по метрике `instructions`.
 не трогался, замер `run_all.py` будет сделан оркестратором на закрытии этапа.
 `GG.md` не тронут; `AGENTS.md` синхронизирован оркестратором (блок `opt-loop`).
 
+
+### E63-03 — эталонный драйвер итераций opt-driver.sh — 27.12.2026
+
+**Файлы.** Новые исполняемые `scripts/opt_driver.py` (`chmod +x`, только
+стандартная библиотека: `argparse`, `hashlib`, `json`, `os`, `shlex`,
+`shutil`, `signal`, `subprocess`, `sys`, `time`, `pathlib`) и
+`scripts/opt-driver.sh` (`exec python3 "$ROOT/scripts/opt_driver.py" "$@"`,
+`chmod +x`). `scripts/opt_loop.py`, `scripts/opt-loop.sh` и `src/**` не
+изменялись.
+
+**Контракты драйвера.** Внешний цикл поверх `opt-loop.sh` без LLM API внутри.
+Обязательный `--baseline FILE`; ровно один источник кандидатов: явный
+список (позиционные и/или `--candidates`), `--candidate-dir DIR` (только
+верхнеуровневые `*.sl`, лексикографический порядок, без рекурсии, пустой
+каталог — ошибка 2) или `--generator CMD` (`/bin/sh -c` с окружением
+`OPT_ITER`/`OPT_OUT`/`OPT_RUN_DIR`/`OPT_SEED`, `OPT_SEED = --gen-seed +
+iter - 1`, плейсхолдеры `{out}`/`{iter}`/`{seed}`/`{run_dir}` через
+`shlex.quote`). Флаги/дефолты: `--run-dir` (`opt-driver-runs/run-<pid>`),
+`--max-iters 10` (>= 1), `--time-budget-s 300.0`, `--per-attempt-timeout-s
+120.0`, `--gen-timeout-s 60.0`, `--gen-seed` (= `--seed`), `--opt-loop
+scripts/opt-loop.sh`, `--runs 7`, `--threshold 0.02`, `--inputs 24`,
+`--seed 1`, `--cases FILE`, `--metric auto|instructions|wall` (`auto`),
+`--min-wall-ms 30.0`, `--max-spread 0.10`, `--noise-factor 2.0`,
+`--timeout-ms 5000`, `--compiler-sldiff`, `--bounds-check`, `--sandyc`,
+`--slcmp`, `--cpu`, `--run-cwd`. В `opt-loop` передаётся исходный путь
+кандидата (для списка/каталога — реальный файл; для генератора — `OPT_OUT`),
+свой `--out <attempt_dir>/opt-loop-report.json`, свой `--repro-dir
+<attempt_dir>/repro` и одинаковые для всех попыток `--runs`/`--threshold`/
+`--inputs`/`--seed`/`--cases`/метрика/шумовые флаги (единый корпус входов
+судьи). Генератор, `opt-loop` и их потомки запускаются в отдельной группе
+(`start_new_session=True`), по таймауту — `os.killpg(..., SIGKILL)` и
+`communicate()`; таймаут попытки → `attempt_timeout`, драйвер продолжает
+очередь. Дедупликация по sha256 байтов `.sl` (baseline и прошлые попытки) →
+`skipped_duplicate`, `duplicate_of` `"baseline"`/`"attempt-NNNN"`,
+`opt_exit_code: null`, `opt-loop-report.json` не создаётся. `accepted`
+признаётся недоверчиво: код 0 + `status: "accepted"` + `exit_code: 0` +
+`schema_version: 2` + `kind: "optimization_loop"` + `full_equivalence: false`
++ `gates.pair.ok == true` + `gates.pair.checked_cases > 0` + числовое
+`measurements.improvement`; иначе `gate_contract_violation` с полем
+`violation` (победителем не становится). Решения: `accepted`, `rejected`,
+`measured_noisy`, `gate_failed`, `gate_contract_violation`,
+`skipped_duplicate`, `generator_error`, `attempt_timeout`; `counts` ==
+`items_processed` == `len(attempts)`. Артефакты: `<run_dir>/attempts/
+attempt-NNNN/candidate.sl` (архив), `opt-loop-report.json`, `repro/`,
+`journal.jsonl` (`start` с `kind: "optimization_driver_event"`, `attempt` с
+`source_path`/`source_sha256`/`decision`/`opt_exit_code`/`opt_reason`/
+`duplicate_of`/`violation`/`improvement`/`speedup`/`elapsed_ms`/`report_path`/
+`archive_path`, `finish`; `flush()` после каждой строки), `report.json`
+(`schema_version: 1`, `kind: "optimization_driver"`, `status: "ok"`,
+`stop_reason` `candidates_exhausted`/`max_iters`/`time_budget`,
+`full_equivalence: false`, `equivalence_basis: "tested_inputs"`, `options`,
+`items_processed`, `evaluated`, `counts`, `found_winner`, `best`, `selection`,
+`attempts`) и `best.sl` (только при победителе; выбор по максимальному
+`improvement`, при равенстве — ранняя попытка). Коды возврата: 0 (штатно,
+включая `found_winner: false`), 2 (ошибка CLI/использования: stderr
+`opt-driver: error: ...`, без traceback; все аргументы проверяются до
+создания `run_dir`), 130 (`KeyboardInterrupt`).
+
+**Тесты.** `tests/e2e_stage63.rs` — 7 новых интеграционных тестов (24 в
+файле, всего 732 теста: 590 интеграционных + 142 unit, 77 suites,
+`test_files: 70`, `src_files: 54`, `src_loc: 42679` без изменений).
+Смешанный список из 5 кандидатов (`good.sl` принят, «хитрый» `evil.sl` —
+код 3 `pair_mismatch` с сохранённым отчётом схемы 2, `good_copy.sl` —
+`skipped_duplicate`/`attempt-0001` без `opt-loop-report.json`, `slow.sl` —
+`rejected`/`below_threshold`, копия baseline — `skipped_duplicate`/
+`baseline`; `best.attempt == 1`, `best.sl` побайтово равен `good.sl`,
+`journal.jsonl` из 7 валидных JSON-строк `start`/5×`attempt`/`finish`,
+`counts` из 5); `--candidate-dir` (a.sl/b.sl по порядку, `c.txt` и вложенный
+каталог игнорируются, все `rejected` → `found_winner: false`, `best: null`,
+`best.sl` нет, код 0); `--generator` (итерации 1/2/4 пишут один медленный
+вариант, 3 — быстрый: `rejected`/`skipped_duplicate`/`accepted`/
+`skipped_duplicate`, `seen.log` = `100 101 102 103` при `--gen-seed 100
+--seed 7`, победитель — попытка 3, `stop_reason: max_iters`); ошибки
+генератора (`exit 3` → 2×`generator_error`/`generator_exit_nonzero`,
+`true` → `generator_missing_output`, `: > {out}` → `generator_empty_output`)
+и плейсхолдеры `{out}`/`{iter}`/`{run_dir}` в `--run-dir` с пробелом
+(реальный `opt-loop` отработал, `rejected`/`below_threshold`, маркер `1`);
+бюджеты на фейковом `OPT`-скрипте: `slow-opt.sh` (sleep 0.4, отчёт
+`rejected`) при `--time-budget-s 1.0` из 5 кандидатов — 2–4 попытки,
+`stop_reason: time_budget`, код 0; `hang-opt.sh` (`sh -c 'sleep 30' &` +
+`wait`) при `--per-attempt-timeout-s 1.0` — 2×`attempt_timeout` менее чем за
+15 с, обе пары PID умерли (`/proc/<pid>/stat` не живой); недоверчивая
+проверка: 5 фейковых «accepted» (`gates.pair.ok: false`, `checked_cases: 0`,
+`full_equivalence: true`, без `gates`, без файла отчёта) →
+`gate_contract_violation` с `violation`, `found_winner: false`, `best.sl`
+нет, код 0; полностью валидный фейковый контракт → `accepted`, `best.sl`
+создан, `improvement 0.5`/`speedup 2.0`; 16 плохих CLI-вызовов → код 2,
+stderr с `opt-driver` без `Traceback`, `run_dir` не создан; права `+x` на
+`scripts/opt_driver.py` и `scripts/opt-driver.sh` (`mode & 0o111 != 0`).
+Все исходники `.sl` и `run_dir` — в приватных временных каталогах `/tmp` с
+RAII-очисткой.
+
+**Документация.** `docs/optimization-loop.md` — новый раздел §5 «Эталонный
+драйвер итераций (`scripts/opt-driver.sh`)» (CLI/дефолты, источники,
+генератор, единый корпус входов, дедупликация, бюджеты и убийство группы
+процессов, недоверчивая проверка и таблица `decision`, артефакты
+`journal.jsonl`/`report.json`, коды 0/2/130), прежний «Пример» стал §6;
+`SPEC.md` §13.8 — абзац о драйвере перед `## 14` (оглавление не менялось);
+`README.md` — строка `scripts/opt-driver.sh ...` в блоке команд, фраза в
+абзаце контура и 4 места счётчиков тестов (732/590); `docs/ai/optimization.md`
+— абзац о драйвере (маркеры `tests/e2e_stage53.rs` сохранены: `--llm
+--explain`, `--llm --opt-report`, `possible_alias`, `7`); `STATUS.md` —
+`status.py --write` (`tests: 732 (integration: 590, unit: 142)`,
+`test_files: 70`, `src_files: 54`, `src_loc: 42679`) и рукописный пункт
+E63-03; `docs/ci.md` — суффикс `E63-01…E63-03` и `732 теста, 77 suites`.
+
+**Проверки hermes.** Целевые `env -u DISPLAY cargo test --test e2e_stage63
+--test e2e_stage45 --test e2e_stage53` — зелёные; полный `cargo test` —
+**732 passed / 0 failed** (590 интеграционных + 142 unit), **77 suites**
+(`/tmp/e63-03-final-test.log`); `scripts/status.py --check` и
+`scripts/ai-docs.py --check` — OK; `cargo fmt --check` — OK; `scripts/ci.sh`
+— `=== CI OK ===` (`/tmp/e63-03-ci.log`). Ручной смоук реального
+`scripts/opt-driver.sh` с настоящим `opt-loop.sh` в `/tmp` (baseline 100 млн
+итераций, `good.sl`/`evil.sl`/`good_copy.sl`/`slow.sl`/копия baseline,
+`--runs 5 --inputs 2 --cases`) — код 0, `found_winner: true`, победитель
+`good.sl` (`improvement 0.8`, `speedup 5.0`), `best.sl` побайтово равен
+`good.sl`, `journal.jsonl` из 7 валидных JSON-строк. `--dump-spec` не
+менялся (38 792 Б, sha256 `c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec`);
+`scripts/opt_loop.py`, `scripts/opt-loop.sh`, `src/**` не изменялись;
+кодоген/IR/`--dump-spec`/golden `.asm` в этапе 63 не менялись, `bench/vs_c`
+не трогался (замер `run_all.py` на закрытии этапа оркестратором).
+
+* **Независимые проверки оркестратора E63-03**: чтение кода `classify_opt_loop` и
+  контура вызова (`opt_loop` получает исходный путь кандидата, архивная копия
+  `attempts/.../candidate.sl` только для аудита — относительные `import`
+  сохраняются; `is_number` исключает `bool`; `run_group` с групповым
+  `killpg` на таймауте). Собственный E2E-прогон в `/tmp` (два независимых
+  набора): (1) варианты с относительным `import` в кандидатах — драйвер
+  компилирует их по исходным путям без `compile_error`, «хитрый» кандидат
+  получает `gate_failed`/`pair_mismatch`, его копия — `skipped_duplicate`
+  с `duplicate_of: "attempt-..."` без повторного запуска `opt_loop`, не
+  ускоренные варианты при высоком пороге 0.5 — `rejected below_threshold`
+  (не приняты); (2) baseline с циклом `sum(3)` из импортируемой библиотеки
+  против кандидатов `evil` и замкнутой формы `3*n` — `evil` отклонён парным
+  гейтом, `good` получил `accepted` по метрике `instructions` (медианное
+  улучшение 0.643), `found_winner: true`, `best.sl` побайтово равен `good.sl`,
+  `journal.jsonl` (`start`/`attempt`/`finish`) и `counts` согласованы с
+  `items_processed`. Полный финальный `cargo test` и `ci.sh` на дереве с
+  синхронизированным `AGENTS.md` прогнаны оркестратором перед коммитом.
+

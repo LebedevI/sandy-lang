@@ -95,6 +95,17 @@ sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
 детали — [`docs/optimization-loop.md`](../optimization-loop.md), `SPEC.md`
 §13.8).
 
+Внешний драйвер итераций `scripts/opt-driver.sh` (`scripts/opt_driver.py`,
+без LLM API внутри) перебирает кандидатов (список, `--candidate-dir`,
+`--generator`) поверх `opt-loop.sh`: бюджеты `--max-iters`/`--time-budget-s`/
+`--per-attempt-timeout-s`, sha256-дедупликация, единый набор входов судьи для
+всех попыток (`--inputs`/`--seed`/`--cases`; `OPT_SEED` генератора отдельно),
+а победитель `best.sl` выбирается только среди честно прошедших контракт
+`accepted` с зелёным парным гейтом `gates.pair.ok == true` и
+`full_equivalence: false`; артефакты — `report.json` (`kind:
+"optimization_driver"`, схема 1) и `journal.jsonl` (`start`/`attempt`/
+`finish`), коды 0/2/130.
+
 ## Практика
 
 * `status: "applied"` у кандидата означает, что план понижен в
