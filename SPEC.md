@@ -986,6 +986,24 @@ IR-проходы конвейера (`--opt-disable` в §10): `constant_foldin
 -1`) инструкция и её аргументы не изменяются и исполняются как раньше.
 Отключается `--opt-disable constant_folding`.
 
+`algebraic_simplification` — безсостоятельные (без таблицы `known`) алгебраические
+тождества `i64` в пределах базового блока: инструкция
+`Assign { dst, Builtin }` с типом слота `dst == i64` переписывается в
+`Assign { dst, Copy(x) }` или `Assign { dst, Const 0 }` только для явного белого
+списка (ровно два аргумента): `i64.add` с `0` слева или справа → `x`;
+`i64.sub (x, 0)` → `x` (`0 - x` не трогается); `i64.mul` с `1` слева или справа →
+`x`; `i64.or`/`i64.xor` с `0` слева или справа → `x`; `i64.and` с `-1` (маска
+всех единиц `i64`) слева или справа → `x`; `i64.shl`/`i64.shr`/`i64.sar` с `0`
+справа → `x`; `i64.div (x, 1)` → `x` (не трапает, включая `i64::MIN / 1`);
+`i64.rem (x, 1)` → `Const 0` (не трапает, включая `i64::MIN % 1`). Не
+упрощаются `x * 0`, `0 - x`, `x & 0`, `x - x`, `x / 0`, `x % 0`, `x >> 1`,
+`x % 2` и любые другие операции/арности (в т.ч. `i64::MIN / -1` остаётся
+trap-инструкцией). Так как операнды в трёхадресном IR уже вычислены предыдущими
+инструкциями и лежат в слотах/константах, редукция применяется только к
+`Assign` и **никогда не убирает вычисление аргументов**: побочные эффекты и
+порядок trap'ов неизменны (в т.ч. самокопия `dst = Copy(dst)` допустима и
+проходит `ir::verify`). Отключается `--opt-disable algebraic_simplification`.
+
 Регистры распределяет **глобальный аллокатор Linear Scan** на типизированном IR
 (E61-01…E61-04): liveness и Live Intervals (`src/ir/liveness.rs`, `RegClass`
 цели) → расширение Poletto–Sarkar с «дырами» (IR не SSA) и spill
@@ -1434,7 +1452,7 @@ sandy-mcp [--sandyc PATH] [--root DIR] [--timeout-ms N] [--allow-exec]
 | `--dump-capabilities` | машинный ответ возможностей (схема 1, §10.3), совпадает с `capabilities` из `--dump-spec`; допустим с `--llm` и без него |
 | `--verify` | верификация программы (только в JSON-режиме: `--llm` или `--diagnostics=json`; §10.4): сборка ELF, запуск под лимитами, сравнение с эталонной моделью L1–L5 по `exit_status`/`stdout`/`stderr`; отчёт схемы 1, код 0 только при `status: "verified"`; натив не компилируется и не запускается без `--allow-exec` |
 | `--opt-report` | машинный отчёт об оптимизациях (схема 1, §10.5, `kind: "optimization_report"`): только в JSON-режиме (`--llm` или `--diagnostics=json`), несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`, `--verify`; совместим с `--no-inline`, `--no-vec`, `--vec-reduce`; артефакты не создаются, `nasm`/`ld` не запускаются, код 0 при `status: "ok"`, 1 при ошибке исходника/IO |
-| `--explain` | объяснение оптимизаций (схема 1, §10.6, `kind: "explain"`): только в JSON-режиме (`--llm` или `--diagnostics=json`); без файла — `scope: "catalog"` (9 видов оптимизаций, 12 причин, 6 ограничений цели), с файлом — `scope: "file"` (кандидаты с `affected`/`target_forms`/`alias`/`constraints`, `passes[]` со `sites` инлайна и IR-проходов); несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`, `--verify`, `--opt-report`, а без файла — также с `--no-inline`, `--no-vec`, `--vec-reduce`; артефакты не создаются, `nasm`/`ld` не запускаются |
+| `--explain` | объяснение оптимизаций (схема 1, §10.6, `kind: "explain"`): только в JSON-режиме (`--llm` или `--diagnostics=json`); без файла — `scope: "catalog"` (10 видов оптимизаций, 12 причин, 6 ограничений цели), с файлом — `scope: "file"` (кандидаты с `affected`/`target_forms`/`alias`/`constraints`, `passes[]` со `sites` инлайна и IR-проходов); несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`, `--verify`, `--opt-report`, а без файла — также с `--no-inline`, `--no-vec`, `--vec-reduce`; артефакты не создаются, `nasm`/`ld` не запускаются |
 | `--allow-exec` | осознанное согласие компилировать и запускать нативный ELF в ограниченной среде (rlimit, таймаут, cwd — приватный временный каталог, `env_clear`, stdin null, `argv[0] = "prog"`); это не песочница ОС; без флага `status: "denied"` (только с `--verify`) |
 | `--compile-timeout-ms N` | таймаут компиляции в верификаторе: `1..=600000`, по умолчанию 10000 (только с `--verify`) |
 | `--compile-memory-bytes N` | лимит памяти компиляции в верификаторе: `1..=8589934592`, по умолчанию 536870912 |
@@ -1447,7 +1465,7 @@ sandy-mcp [--sandyc PATH] [--root DIR] [--timeout-ms N] [--allow-exec]
 | `--bounds-check` | проверять границы обращений к памяти; нарушение — `PANIC` и код 101; отключает автовекторизацию |
 | `--no-inline` | отключить автоинлайнинг; явные `inline fn` встраиваются всегда |
 | `--no-vec` | отключить автовекторизацию |
-| `--opt-disable <id,...>` | отключить перечисленные IR-проходы конвейера: список стабильных ID через запятую, пробелы вокруг элементов допускаются (`trim`), пустой список или пустой элемент — `E_CLI_USAGE` (`option: "--opt-disable"`, `reason: "invalid_value"`), неизвестный ID — `E_CLI_USAGE` (`reason: "unknown_opt_pass"`, `value: "<id>"`), нет значения — `E_CLI_USAGE` (`reason: "missing_value"`); повтор флага разрешён и объединяет множество, дубликаты дедуплицируются. Известные ID (в порядке применения): `commutative_canonicalization`, `mul_add_fusion`, `left_spine_coalescing`, `select_diamond`, `loop_invariant_hoisting`, `latch_increment_deferral`, `constant_folding`. Только для кодогенерации IR: обычная сборка ELF, `-S`, `-o`, включая сочетание с `--bounds-check`, `--llm`/`--diagnostics=json`, `-v`; несовместим с `--check`, `--verify`, `--opt-report`, `--explain`, `--context`, `--dump-spec`, `--dump-capabilities` (`E_CLI_CONFLICT`, `flag: "--opt-disable"`, `conflicts_with: "<флаг>"`). Пример: `sandyc prog.sl -S --opt-disable select_diamond,latch_increment_deferral` |
+| `--opt-disable <id,...>` | отключить перечисленные IR-проходы конвейера: список стабильных ID через запятую, пробелы вокруг элементов допускаются (`trim`), пустой список или пустой элемент — `E_CLI_USAGE` (`option: "--opt-disable"`, `reason: "invalid_value"`), неизвестный ID — `E_CLI_USAGE` (`reason: "unknown_opt_pass"`, `value: "<id>"`), нет значения — `E_CLI_USAGE` (`reason: "missing_value"`); повтор флага разрешён и объединяет множество, дубликаты дедуплицируются. Известные ID (в порядке применения): `commutative_canonicalization`, `mul_add_fusion`, `left_spine_coalescing`, `select_diamond`, `loop_invariant_hoisting`, `latch_increment_deferral`, `constant_folding`, `algebraic_simplification`. Только для кодогенерации IR: обычная сборка ELF, `-S`, `-o`, включая сочетание с `--bounds-check`, `--llm`/`--diagnostics=json`, `-v`; несовместим с `--check`, `--verify`, `--opt-report`, `--explain`, `--context`, `--dump-spec`, `--dump-capabilities` (`E_CLI_CONFLICT`, `flag: "--opt-disable"`, `conflicts_with: "<флаг>"`). Пример: `sandyc prog.sl -S --opt-disable select_diamond,latch_increment_deferral` |
 | `--vec-reduce` | разрешить реассоциацию float-сумм; игнорируется с `--no-vec`/`--bounds-check` |
 | `--strip` | минимальный ELF: компоновка `ld -s -z noseparate-code` (без таблицы символов и без раздельного выравнивания кода/данных на страницы); поведение программы и ISA не меняются, символы для отладки (в т.ч. `buf_*`) в бинарнике отсутствуют; с `-S`/`--check` не действует, так как компоновки нет |
 | `-h`, `--help` | справка в stdout, код 0, в любом режиме (в том числе с `--diagnostics=json`/`--llm`/`--dump-spec`); JSON при этом не печатается — документированное исключение |
@@ -1917,13 +1935,14 @@ vectorize. Код 0 при `status: "ok"`, 1 при ошибке исходни�
 
 * без файла — `scope: "catalog"`, порядок полей: `schema_version`, `kind`,
   `status`, `scope`, `target`, `optimizations`, `constraints`, `diagnostics`.
-  `optimizations[]` — 9 видов в фиксированном порядке: `auto_vectorization`
+  `optimizations[]` — 10 видов в фиксированном порядке: `auto_vectorization`
   (`stage: "vectorization"`, `candidates: true`, `strategies`
   `["avx_256","masked","reduction","scalar"]`, `reasons` — 12 причин
-  §9.3 с `category`), затем `inline` (`stage: "inline"`) и семь IR-проходов
+  §9.3 с `category`), затем `inline` (`stage: "inline"`) и восемь IR-проходов
   (`stage: "ir_opt"`): `commutative_canonicalization`, `mul_add_fusion`,
   `left_spine_coalescing`, `select_diamond`, `loop_invariant_hoisting`,
-  `latch_increment_deferral`, `constant_folding` (у них `candidates: false`). `constraints` —
+  `latch_increment_deferral`, `constant_folding`, `algebraic_simplification`
+  (у них `candidates: false`). `constraints` —
   6 кодов: `avx_256_vectors`, `wide_int_vectors_unsupported`,
   `float_to_int_vector_unsupported`, `vec_reduce_required`,
   `masked_memory_unavailable`, `aliasing_unproven`. `diagnostics` — `[]`.
@@ -1957,7 +1976,7 @@ vectorize. Код 0 при `status: "ok"`, 1 при ошибке исходни�
     `float_reassociation_disabled`, `not_implemented_integer_elementwise`,
     `not_implemented_float_to_int`; категории и `constraints` — по таблице
     §9.3.
-  * `passes[]` — 8 записей в фиксированном порядке каталога: `{id, stage,
+  * `passes[]` — 9 записей в фиксированном порядке каталога: `{id, stage,
     applied, sites}`, `applied == sites.len()`. Сайт — `{function, span}`;
     у `inline` дополнительно `callee` и `kind` (`explicit` для `inline fn`,
     `auto` для автоинлайна). `applied` у `inline` — число раскрытых вызовов,

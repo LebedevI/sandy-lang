@@ -2852,3 +2852,80 @@ cmovb %rcx,%rdx; add $0x1,%rsi; cmp $0x1,%rdx; jg`) не содержит обр
   686 417 830), `b4_axpy_f64` 1.000× / 1.005×, `b5_scale_f32` 1.000× / 1.009×,
   `b6_dot_f64` 1.000× / 1.008×, `b7_mask_f32` 1.000× / 1.011×. Блок `bench`
   `STATUS.md` синхронизирован через `status.py --write`.
+
+### E62-02b — проход algebraic_simplification — 27.12.2026
+
+В рамках локального этапа, пуш по решению пользователя.
+
+* **Код**: в `src/ir/opt.rs` добавлен проход `algebraic_simplify`
+  (`PASS_ALGEBRAIC = "algebraic_simplification"`, счётчик `Stats::algebraic`,
+  ветка в `run_named_pass`), в `src/ir/pipeline.rs` ID добавлен в конец
+  `PASS_ORDER` после `constant_folding` (8 проходов; прежние 6 — в прежнем
+  порядке), в `src/explain.rs` — в конец `OPTIMIZATIONS` (10 видов), в справке
+  CLI — в список `--opt-disable`, в смоук `scripts/ci.sh` (`--llm --explain`) —
+  в список `passes`. Проход безсостоятельный (без таблицы `known`): для
+  `Assign { dst, Builtin }` с `ty(dst) == i64` и ровно двумя аргументами
+  белый список `i64`-тождеств: `i64.add` с `0` слева/справа → `Copy(x)`;
+  `i64.sub (x, 0)` → `Copy(x)` (`0 - x` не трогается); `i64.mul` с `1`
+  слева/справа → `Copy(x)`; `i64.or`/`i64.xor` с `0` слева/справа → `Copy(x)`;
+  `i64.and` с `-1` слева/справа → `Copy(x)`; `i64.shl`/`i64.shr`/`i64.sar`
+  с `0` справа → `Copy(x)`; `i64.div (x, 1)` → `Copy(x)`; `i64.rem (x, 1)` →
+  `Const 0`. Не упрощаются `x * 0`, `0 - x`, `x & 0`, `x - x`, `x / 0`,
+  `x % 0`, `x >> 1`, `x % 2`, `i64::MIN / -1` (trap). Операнды в IR уже
+  вычислены предыдущими инструкциями, поэтому замена `Assign` не убирает
+  вычисление аргументов (в т.ч. самокопия `dst = Copy(dst)` проходит
+  `ir::verify`); один сайт `PassLog` и `+1` в `Stats::algebraic` на каждую
+  изменённую инструкцию.
+* **Тесты**: 658 passed / 0 failed, 541 интеграционных + 117 unit, 75 suites
+  (`cargo test`, лог `/tmp/e62-02b-final-test.log`); добавлено 9 тестов:
+  5 unit в `src/ir/opt.rs` (все правила и левые/правые формы, негативные
+  `0 - x`/`x * 0`/`x + 2`/`x * 2`/`x >> 1`/`x % 2`/`rem 0`/`div 0`, константные
+  операнды, `i64::MIN / 1` и `i64::MIN % 1`, `MIN / -1`/`MIN / 0` остаются
+  `Builtin`, самокопия), 2 unit в `src/ir/pipeline.rs` (отключение через
+  `--opt-disable`, независимость от `constant_folding`, инвариант
+  `sites.len() == sum(Stats)` при обоих отключённых проходах) и 2
+  интеграционных в `tests/e2e_stage62.rs` (CLI-пробник: `+0`/`*1`/`^0`/`|0`/
+  `&-1`/`<<0`/`/1`/`%1` и контрольные `0 - x`/`x * 0`, `--explain` с 8 сайтами,
+  `-S` без `idiv`/`imul`/`shl`, вывод `42` совпадает on/off; `i64::MIN`
+  в `div 1`/`rem 1` — `-9223372036854775808`/`0` и SIGFPE-`idiv` для
+  `MIN / -1` против `slref`). Тестам кодоген-peephole `--opt-disable` не
+  потребовался. Обновлены ожидания списков/счётчиков ID в
+  `tests/e2e_stage51.rs`, `tests/e2e_stage52.rs`, `tests/e2e_stage53.rs`,
+  `src/explain.rs`; в `docs/ai/optimization.md` и `docs/ai/agent-integration.md`,
+  `SPEC.md` (§8, §10, §10.6), `README.md`, `docs/ci.md` — 10 видов / 8
+  IR-проходов / 9 записей `passes[]`.
+* **Golden `.asm` и `--dump-spec`**: `--dump-spec` не изменился — 38 792 Б,
+  sha256 `c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec`;
+  golden `.asm` не изменились: `02_while_sum`
+  `fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba`,
+  `03_vec8f` `00da08cdcc67610d5e56c2ca38e71dee9dbcb7c915e08845c99c21484f6bc799`,
+  сводный sha256 29 `.asm`
+  `c65a1be1833043c2f9eb2fa6c577e497114da8c4c336252896c2f8bdf405e2a0`
+  (независимый Python-пересчёт по `source_list()` совпал, хэши в
+  `tests/e2e_stage55/56/58.rs` не правились).
+* **Проверки**: `scripts/diff-fuzz.sh` L1–L6 по 150 seed (`seed0=1`, все
+  6 вариантов) — 900/900 ok, 0 расхождений (лог `/tmp/e62-02b-difffuzz.log`);
+  парный on/off `--opt-disable algebraic_simplification` (40 программ/уровень
+  normal + 20/уровень `--bounds-check` + 20/уровень
+  `--opt-disable constant_folding,algebraic_simplification` против штатного
+  ON, 480 пар программ, сравнение `(returncode, stdout)`) — 0 расхождений
+  (лог `/tmp/e62-02b-onoff.log`); `cargo fmt --check` — OK;
+  `status.py --check` — OK; `ai-docs.py --check` — OK;
+  `check-determinism.sh` — exit 0; `scripts/ci.sh` — `CI OK` (exit 0).
+* **Производительность (`bench/vs_c`, оркестратор, `baseline.json` не
+  перезаписан)**: повторный `run_all.py` — exit 0, встроенный `check.py` 7/7 в
+  допуске. Медианы: `b1_int` 1.000× инстр. / 1.040× такты, `b2_dot` 1.000× /
+  1.013×, `b3_collatz` 0.997× (797 822 032) / 0.963× (685 782 508),
+  `b4_axpy_f64` 1.000× / 1.014×, `b5_scale_f32` 1.000× / 1.012×, `b6_dot_f64`
+  1.000× / 1.013×, `b7_mask_f32` 1.000× / 1.006×. Первый запуск `run_all.py`
+  вернул 1 из-за шума тактов на фоне активности рабочего стола (Firefox,
+  индексатор): `b2_dot` во встроенном гейте дал 1.051× тактов при пороге 1.05
+  (1.000× инструкций), тогда как отдельный `check.py` тут же дал 1.017×, а
+  повторный `run_all.py` — 1.013×. Это подтверждает вывод аудита: счётчики
+  инструкций стабильны, порог по тактам чувствителен к фоновой нагрузке.
+  Блок `bench` `STATUS.md` синхронизирован через `status.py --write`.
+* **Проверки оркестратора (независимо)**: `sldiff` L1–L6 по 150 seed
+  (`seed0=5555`) — 900/900; собственный парный on/off на новых seed
+  (`--opt-disable algebraic_simplification` и отключение обоих новых пасов,
+  180 пар normal + `--bounds-check`) — 0 расхождений; полный `cargo test` —
+  658/0 (75 suites), `scripts/ci.sh` — `CI OK`.

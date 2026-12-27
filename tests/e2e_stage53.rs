@@ -858,7 +858,8 @@ fn acceptance_scenario_arch18_cli() {
             "select_diamond",
             "loop_invariant_hoisting",
             "latch_increment_deferral",
-            "constant_folding"
+            "constant_folding",
+            "algebraic_simplification"
         ]
     );
     for p in passes {

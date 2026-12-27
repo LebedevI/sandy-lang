@@ -32,6 +32,7 @@ pub const PASS_ORDER: &[&str] = &[
     opt::PASS_HOIST,
     opt::PASS_LATCH,
     opt::PASS_CONST_FOLD,
+    opt::PASS_ALGEBRAIC,
 ];
 
 /// Значение `verify_each_pass` по умолчанию (E62-01): проверка одной функции
@@ -137,7 +138,7 @@ mod tests {
                                 (fn _start () void (sys.exit (call f 3)))";
 
     #[test]
-    fn pass_order_lists_all_seven_stable_ids_in_order() {
+    fn pass_order_lists_all_eight_stable_ids_in_order() {
         assert_eq!(
             PASS_ORDER,
             &[
@@ -148,12 +149,14 @@ mod tests {
                 opt::PASS_HOIST,
                 opt::PASS_LATCH,
                 opt::PASS_CONST_FOLD,
+                opt::PASS_ALGEBRAIC,
             ]
         );
         for pass in PASS_ORDER {
             assert!(is_known_pass(pass));
         }
         assert!(is_known_pass("constant_folding"));
+        assert!(is_known_pass("algebraic_simplification"));
         assert!(!is_known_pass(""));
         assert!(!is_known_pass("no_such_pass"));
     }
@@ -219,7 +222,8 @@ mod tests {
             + stats.cmov_rombus
             + stats.zero_hoist
             + stats.latch_defer
-            + stats.const_fold;
+            + stats.const_fold
+            + stats.algebraic;
         assert_eq!(sites.len(), sum);
     }
 
@@ -295,6 +299,73 @@ mod tests {
             dump(&module).contains("muladd $0 * 3 + 1"),
             "{}",
             dump(&module)
+        );
+    }
+
+    const ALGEBRAIC_SRC: &str = "(fn f ((n i64)) i64 (ret (i64.add n 0)))\n\
+        (fn _start () void (sys.exit (call f 7)))";
+
+    #[test]
+    fn algebraic_simplification_runs_and_can_be_disabled() {
+        let mut on = module_raw(ALGEBRAIC_SRC);
+        let mut sites = Vec::new();
+        let stats_on = optimize_module(&mut on, &opts(&[], false), Some(&mut sites)).expect("ok");
+        assert_eq!(stats_on.algebraic, 1, "{}", dump(&on));
+        let algebraic_sites = sites
+            .iter()
+            .filter(|site| site.pass == opt::PASS_ALGEBRAIC)
+            .count();
+        assert_eq!(algebraic_sites, 1);
+        assert!(!dump(&on).contains("builtin i64.add"), "{}", dump(&on));
+
+        let mut off = module_raw(ALGEBRAIC_SRC);
+        let stats_off =
+            optimize_module(&mut off, &opts(&[opt::PASS_ALGEBRAIC], false), None).expect("ok");
+        assert_eq!(stats_off.algebraic, 0);
+        assert!(dump(&off).contains("builtin i64.add"), "{}", dump(&off));
+
+        // Отключение algebraic не мешает constant_folding и наоборот.
+        let mut fold_on = module_raw(FOLD_SRC);
+        let stats_fold_on =
+            optimize_module(&mut fold_on, &opts(&[opt::PASS_ALGEBRAIC], false), None).expect("ok");
+        assert_eq!(stats_fold_on.const_fold, 3, "{}", dump(&fold_on));
+        assert_eq!(stats_fold_on.algebraic, 0);
+
+        let mut fold_off = module_raw(FOLD_SRC);
+        let stats_fold_off =
+            optimize_module(&mut fold_off, &opts(&[opt::PASS_CONST_FOLD], false), None)
+                .expect("ok");
+        assert_eq!(stats_fold_off.const_fold, 0);
+        // В `FOLD_SRC` тождеств нет: `20 + 22` и `b + 10` — не нули/единицы, а
+        // без свёртки `algebraic` видит `Builtin`, но не совпадает с формой.
+        assert_eq!(stats_fold_off.algebraic, 0, "{}", dump(&fold_off));
+    }
+
+    #[test]
+    fn sites_stats_invariant_with_both_new_passes_disabled() {
+        let mut module = module_raw(ALGEBRAIC_SRC);
+        let mut sites = Vec::new();
+        let stats = optimize_module(
+            &mut module,
+            &opts(&[opt::PASS_CONST_FOLD, opt::PASS_ALGEBRAIC], false),
+            Some(&mut sites),
+        )
+        .expect("ok");
+        assert_eq!(stats.const_fold, 0);
+        assert_eq!(stats.algebraic, 0);
+        let sum = stats.vec_swap
+            + stats.mul_scale
+            + stats.left_spine
+            + stats.cmov_rombus
+            + stats.zero_hoist
+            + stats.latch_defer
+            + stats.const_fold
+            + stats.algebraic;
+        assert_eq!(sites.len(), sum);
+        assert!(
+            sites
+                .iter()
+                .all(|site| site.pass != opt::PASS_CONST_FOLD && site.pass != opt::PASS_ALGEBRAIC)
         );
     }
 }

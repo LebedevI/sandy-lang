@@ -14,8 +14,8 @@ use std::process::{Command, Output};
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 const SLGEN: &str = env!("CARGO_BIN_EXE_slgen");
 
-/// 9 видов оптимизаций каталога в фиксированном порядке.
-const OPT_IDS: [&str; 9] = [
+/// 10 видов оптимизаций каталога в фиксированном порядке.
+const OPT_IDS: [&str; 10] = [
     "auto_vectorization",
     "inline",
     "commutative_canonicalization",
@@ -25,10 +25,11 @@ const OPT_IDS: [&str; 9] = [
     "loop_invariant_hoisting",
     "latch_increment_deferral",
     "constant_folding",
+    "algebraic_simplification",
 ];
 
-/// 8 проходов в `passes[]` (все, кроме кандидата `auto_vectorization`).
-const PASS_IDS: [&str; 8] = [
+/// 9 проходов в `passes[]` (все, кроме кандидата `auto_vectorization`).
+const PASS_IDS: [&str; 9] = [
     "inline",
     "commutative_canonicalization",
     "mul_add_fusion",
@@ -37,6 +38,7 @@ const PASS_IDS: [&str; 8] = [
     "loop_invariant_hoisting",
     "latch_increment_deferral",
     "constant_folding",
+    "algebraic_simplification",
 ];
 
 /// 12 причин §9.3: `(reason, category)` в порядке `OptimizationReason::ALL`.
@@ -538,7 +540,7 @@ const ELEMENTWISE: &str = "(fn _start () void
   (sys.exit 0))
 ";
 
-/// Явный `inline fn twice`, автоинлайн `sq`/`step`, все 7 IR-проходов:
+/// Явный `inline fn twice`, автоинлайн `sq`/`step`, все 8 IR-проходов:
 /// `commutative_canonicalization` и `left_spine_coalescing` в `kern`,
 /// `mul_add_fusion` и `select_diamond` в `step`, `loop_invariant_hoisting` в
 /// `kern`, `latch_increment_deferral` в целочисленном цикле `_start`.
@@ -630,7 +632,7 @@ fn explain_catalog_schema_and_determinism() {
     );
 
     let optimizations = json.get("optimizations").array();
-    assert_eq!(optimizations.len(), OPT_IDS.len(), "должно быть 9 видов");
+    assert_eq!(optimizations.len(), OPT_IDS.len(), "должно быть 10 видов");
     for (entry, id) in optimizations.iter().zip(OPT_IDS) {
         assert_eq!(entry.get("id").string(), id);
         if id == "auto_vectorization" {
@@ -1227,7 +1229,7 @@ fn explain_ir_passes_and_inline_sites() {
     let (text, json) = explain_ok(&dir, &file, &[]);
 
     let passes = json.get("passes").array();
-    assert_eq!(passes.len(), PASS_IDS.len(), "должно быть 8 проходов");
+    assert_eq!(passes.len(), PASS_IDS.len(), "должно быть 9 проходов");
     let mut sum_applied = 0u64;
     for (pass, id) in passes.iter().zip(PASS_IDS) {
         assert_eq!(pass.keys(), vec!["applied", "id", "sites", "stage"]);
@@ -1241,13 +1243,14 @@ fn explain_ir_passes_and_inline_sites() {
             "{id}: applied != sites.len()"
         );
         assert!(
-            id == "constant_folding" || !sites.is_empty(),
+            id == "constant_folding" || id == "algebraic_simplification" || !sites.is_empty(),
             "{id}: проход не сработал"
         );
-        if id == "constant_folding" {
-            // В фикстуре нет `i64`-операций с константными операндами в
-            // пределах одного базового блока (аргументы инлайна передаются
-            // через отдельный блок), поэтому сайтов у прохода 0.
+        if id == "constant_folding" || id == "algebraic_simplification" {
+            // В фикстуре нет `i64`-операций с константными операндами и
+            // тождеств (`x + 0`, `x * 1`, ...) в пределах одного базового
+            // блока (аргументы инлайна передаются через отдельный блок),
+            // поэтому сайтов у проходов 0.
             assert!(sites.is_empty(), "{id}: неожиданные сайты {sites:?}");
         }
         sum_applied += pass.get("applied").number();
@@ -1334,9 +1337,18 @@ fn explain_ir_passes_and_inline_sites() {
         Vec::new(),
         "в PASSES_SRC нет сворачиваемых i64-выражений в одном блоке"
     );
+    assert_eq!(
+        sites_of("algebraic_simplification"),
+        Vec::new(),
+        "в PASSES_SRC нет i64-тождеств (`x + 0`, `x * 1`, ...) в одном блоке"
+    );
 
     // Все сайты имеют span внутри файла и видны в тексте в фиксированном порядке.
-    assert_eq!(sum_applied, 9 + sites_of("constant_folding").len() as u64);
+    assert_eq!(
+        sum_applied,
+        9 + sites_of("constant_folding").len() as u64
+            + sites_of("algebraic_simplification").len() as u64
+    );
     assert_in_order(
         &text,
         &[
@@ -1348,6 +1360,7 @@ fn explain_ir_passes_and_inline_sites() {
             "\"id\":\"loop_invariant_hoisting\"",
             "\"id\":\"latch_increment_deferral\"",
             "\"id\":\"constant_folding\"",
+            "\"id\":\"algebraic_simplification\"",
         ],
     );
     assert_in_order(

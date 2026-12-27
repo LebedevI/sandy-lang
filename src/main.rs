@@ -163,7 +163,7 @@ const USAGE_BODY: &str = "\
                   запятую: commutative_canonicalization, mul_add_fusion,
                   left_spine_coalescing, select_diamond,
                   loop_invariant_hoisting, latch_increment_deferral,
-                  constant_folding; повтор
+                  constant_folding, algebraic_simplification; повтор
                   флага объединяет список); только для сборки ELF/-S,
                   несовместим с --check, --verify, --opt-report, --explain,
                   --context, --dump-spec, --dump-capabilities

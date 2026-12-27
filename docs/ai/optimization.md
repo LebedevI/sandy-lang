@@ -24,14 +24,18 @@ sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
   (`avx_256`/`masked`/`reduction`/`scalar`), `span`, `loop_span`,
   `affected[]`, `target_forms[]`, `alias`, `constraints`,
   `estimated_speedup: null`.
-* `passes[]` — 8 записей в фиксированном порядке: `inline` (раскрытые вызовы,
-  `explicit`/`auto`), затем 7 IR-проходов `commutative_canonicalization`,
+* `passes[]` — 9 записей в фиксированном порядке: `inline` (раскрытые вызовы,
+  `explicit`/`auto`), затем 8 IR-проходов `commutative_canonicalization`,
   `mul_add_fusion`, `left_spine_coalescing`, `select_diamond`,
   `loop_invariant_hoisting`, `latch_increment_deferral`, `constant_folding`
   (локальная свёртка `i64`-констант в блоке через `interp::eval`; trap при
-  `Err` не сворачивается, отключается `--opt-disable constant_folding`); у
+  `Err` не сворачивается, отключается `--opt-disable constant_folding`),
+  `algebraic_simplification` (тождества `x + 0`/`x * 1`/`x | 0`/`x ^ 0`/
+  `x & -1`/`x << 0`/`x >> 0`/`x / 1` → `Copy(x)` и `x % 1` → `Const 0`;
+  операнды в IR уже вычислены, отключается
+  `--opt-disable algebraic_simplification`); у
   каждого `{id, stage, applied, sites}`, `applied == sites.len()`.
-* Без файла — `scope: "catalog"`: `target`, `optimizations` (9 видов с
+* Без файла — `scope: "catalog"`: `target`, `optimizations` (10 видов с
   причинами и стратегиями), `constraints` (6 ограничений цели), `diagnostics`.
 
 ## Причины автовекторизации (12)
@@ -64,7 +68,8 @@ sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
 `strategy`/`span`/`loop_span`/…), `diagnostics[]`. Используется циклом
 подбора оптимизаций `scripts/opt-loop.sh` и `scripts/opt_loop.py`
 (гейты `--llm --verify --allow-exec`, `sldiff` L1–L6, совпадение вывода,
-медиана `taskset`, порог 2 %; детали — [`docs/optimization-loop.md`](../optimization-loop.md)).
+медиана `taskset` из `--runs 7` прогонов по умолчанию, порог 2 %; детали —
+[`docs/optimization-loop.md`](../optimization-loop.md)).
 
 ## Практика
 

@@ -22,6 +22,10 @@
 //! * [`fold_constants`] — локальная (в пределах базового блока) свёртка
 //!   целочисленных `i64`-операций с константными операндами через эталонный
 //!   `interp::eval`; свёртка только при `Ok` (trap-операции остаются как есть).
+//! * [`algebraic_simplify`] — безсостоятельные алгебраические тождества `i64`
+//!   (`x + 0`, `x - 0`, `x * 1`, `x | 0`, `x ^ 0`, `x & -1`, `x << 0`,
+//!   `x >> 0`, `x / 1` → `Copy(x)`, `x % 1` → `Const 0`); операнды в IR уже
+//!   вычислены, поэтому замена не убирает вычисление аргумента.
 //!
 //! Предикат `int_pure` из кодогена живёт здесь как [`rvalue_is_pure_int`]
 //! (используется `select_diamonds`).
@@ -52,6 +56,10 @@ pub struct Stats {
     /// `constant_folding` — число инструкций `Assign Builtin`, свёрнутых в
     /// `Rvalue::Const` (ровно по одному сайту `PassLog` на счётчик).
     pub const_fold: usize,
+    /// `algebraic_simplification` — число инструкций `Assign Builtin`, сведённых
+    /// алгебраическим тождеством к `Rvalue::Copy`/`Rvalue::Const` (ровно по
+    /// одному сайту `PassLog` на счётчик).
+    pub algebraic: usize,
 }
 
 /// Стабильные идентификаторы проходов в объяснениях (этап 51, E51-01).
@@ -62,6 +70,7 @@ pub const PASS_SELECT_DIAMOND: &str = "select_diamond";
 pub const PASS_HOIST: &str = "loop_invariant_hoisting";
 pub const PASS_LATCH: &str = "latch_increment_deferral";
 pub const PASS_CONST_FOLD: &str = "constant_folding";
+pub const PASS_ALGEBRAIC: &str = "algebraic_simplification";
 
 /// Сайт применённого IR-прохода (этап 51, E51-01): функция, стабильный id
 /// прохода и точная позиция операции в исходнике.
@@ -157,6 +166,7 @@ pub(crate) fn run_named_pass(
         PASS_HOIST => hoist_loop_invariants(f, stats, log),
         PASS_LATCH => defer_latch_increment(f, stats, log),
         PASS_CONST_FOLD => fold_constants(f, stats, log),
+        PASS_ALGEBRAIC => algebraic_simplify(f, stats, log),
         _ => {}
     }
 }
@@ -463,6 +473,152 @@ fn fold_constants(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
                 }
                 None => {
                     known.remove(&dst);
+                }
+            }
+        }
+    }
+}
+
+// ---------- algebraic_simplification (тождества i64 в блоке, E62-02b) ----------
+
+/// Целая константа `i64` со значением ровно `n`.
+fn is_int_const(op: &Operand, n: i64) -> bool {
+    matches!(
+        op,
+        Operand::Const(Const {
+            ty: Ty::I64,
+            value: ConstValue::Int(v),
+        }) if *v == n
+    )
+}
+
+/// Операнд как `Rvalue` для переписывания тождества: слот типа `i64` →
+/// `Rvalue::Copy`, целая константа `i64` → `Rvalue::Const`; любое другое
+/// (иной тип слота, нецелая константа) — `None`.
+fn as_value_of(op: &Operand, slot_tys: &[Ty]) -> Option<Rvalue> {
+    match op {
+        Operand::Slot(id) if slot_tys.get(id.0) == Some(&Ty::I64) => Some(Rvalue::Copy(*id)),
+        Operand::Const(c) if c.ty == Ty::I64 && matches!(c.value, ConstValue::Int(_)) => {
+            Some(Rvalue::Const(c.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Белый список алгебраических тождеств `i64` (ровно два аргумента).
+///
+/// Операнды в трёхадресном IR уже вычислены предыдущими инструкциями, поэтому
+/// замена `dst = op(x, K)` на `dst = Copy(x)` не убирает вычисление `x` и не
+/// меняет порядок побочных эффектов/trap'ов. Сознательно НЕ упрощаются:
+/// `0 - x`, `x * 0`, `x & 0`, `x - x`, `x % x`, `x / 0`, `x >> 1`, `x % 2` —
+/// и любые операции вне `i64`/с арностью ≠ 2.
+fn algebraic_rewrite(op: &str, args: &[Operand], slot_tys: &[Ty]) -> Option<Rvalue> {
+    if args.len() != 2 {
+        return None;
+    }
+    let (lhs, rhs) = (&args[0], &args[1]);
+    match op {
+        "i64.add" => {
+            if is_int_const(rhs, 0) {
+                as_value_of(lhs, slot_tys)
+            } else if is_int_const(lhs, 0) {
+                as_value_of(rhs, slot_tys)
+            } else {
+                None
+            }
+        }
+        // `0 - x` не тождество: только `x - 0`.
+        "i64.sub" => {
+            if is_int_const(rhs, 0) {
+                as_value_of(lhs, slot_tys)
+            } else {
+                None
+            }
+        }
+        "i64.mul" => {
+            if is_int_const(rhs, 1) {
+                as_value_of(lhs, slot_tys)
+            } else if is_int_const(lhs, 1) {
+                as_value_of(rhs, slot_tys)
+            } else {
+                None
+            }
+        }
+        "i64.or" | "i64.xor" => {
+            if is_int_const(rhs, 0) {
+                as_value_of(lhs, slot_tys)
+            } else if is_int_const(lhs, 0) {
+                as_value_of(rhs, slot_tys)
+            } else {
+                None
+            }
+        }
+        // Маска всех единиц `i64` — `-1`.
+        "i64.and" => {
+            if is_int_const(rhs, -1) {
+                as_value_of(lhs, slot_tys)
+            } else if is_int_const(lhs, -1) {
+                as_value_of(rhs, slot_tys)
+            } else {
+                None
+            }
+        }
+        "i64.shl" | "i64.shr" | "i64.sar" => {
+            if is_int_const(rhs, 0) {
+                as_value_of(lhs, slot_tys)
+            } else {
+                None
+            }
+        }
+        // `x / 1` не трапает никогда (включая `i64::MIN / 1 == i64::MIN`).
+        "i64.div" => {
+            if is_int_const(rhs, 1) {
+                as_value_of(lhs, slot_tys)
+            } else {
+                None
+            }
+        }
+        // `x % 1 == 0` без trap при любом `x` (включая `i64::MIN`).
+        "i64.rem" => {
+            if is_int_const(rhs, 1) {
+                Some(Rvalue::Const(Const::int(0, Ty::I64)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Этап 62 (E62-02b): безсостоятельные алгебраические тождества `i64`.
+///
+/// Проход не требует таблицы `known` и рассматривает каждую инструкцию
+/// независимо: `Assign { dst, Builtin }` с типом слота `dst == i64` и `op`/`args`
+/// из белого списка [`algebraic_rewrite`] переписывается в
+/// `Assign { dst, Copy }` или `Assign { dst, Const }`. Счётчик
+/// `stats.algebraic` и сайт журнала — ровно по одному на изменённую
+/// инструкцию; прочие инструкции не меняются.
+fn algebraic_simplify(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
+    let function = log.enabled().then(|| f.name.clone());
+    let slot_tys: Vec<Ty> = f.slots.iter().map(|slot| slot.ty).collect();
+    for block in &mut f.blocks {
+        for inst in &mut block.insts {
+            let span = inst.span;
+            let InstKind::Assign { dst, value } = &mut inst.kind else {
+                continue;
+            };
+            if slot_tys.get(dst.0) != Some(&Ty::I64) {
+                continue;
+            }
+            let replacement = match &*value {
+                Rvalue::Builtin { op, args } => algebraic_rewrite(op, args, &slot_tys),
+                _ => None,
+            };
+            if let Some(new_value) = replacement {
+                *value = new_value;
+                stats.algebraic += 1;
+                if let Some(function) = &function {
+                    log.record(function, PASS_ALGEBRAIC, span);
                 }
             }
         }
@@ -1510,6 +1666,8 @@ mod tests {
                (let (a i64) (i64.add 20 22))\n\
                (set a (i64.mul a 5))\n\
                (sys.exit a))",
+            "(fn f ((n i64)) i64 (ret (i64.add n 0)))\n\
+             (fn _start () void (sys.exit (call f 7)))",
         ];
         let allowed = [
             PASS_COMMUTATIVE,
@@ -1519,6 +1677,7 @@ mod tests {
             PASS_HOIST,
             PASS_LATCH,
             PASS_CONST_FOLD,
+            PASS_ALGEBRAIC,
         ];
         let mut seen = BTreeSet::new();
         let mut total_sites = 0usize;
@@ -1535,7 +1694,8 @@ mod tests {
                 + stats.cmov_rombus
                 + stats.zero_hoist
                 + stats.latch_defer
-                + stats.const_fold;
+                + stats.const_fold
+                + stats.algebraic;
             assert_eq!(sites.len(), sum, "sites.len() != сумма счётчиков");
             total_sites += sites.len();
             for site in &sites {
@@ -1558,6 +1718,7 @@ mod tests {
             PASS_HOIST,
             PASS_LATCH,
             PASS_CONST_FOLD,
+            PASS_ALGEBRAIC,
         ] {
             assert!(seen.contains(pass), "проход {pass} не встретился");
         }
@@ -1798,5 +1959,208 @@ mod tests {
         assert!(text.contains("builtin str.len"), "{text}");
         assert!(text.contains("builtin f64.add"), "{text}");
         assert!(text.contains("builtin f64.to_i64"), "{text}");
+    }
+
+    // ---------- algebraic_simplification (E62-02b) ----------
+
+    fn algebraic_only(src: &str) -> (Module, Stats, Vec<PassSite>) {
+        let mut module = module_raw(src);
+        let mut stats = Stats::default();
+        let mut sites = Vec::new();
+        {
+            let mut log = PassLog::new(Some(&mut sites));
+            for f in &mut module.fns {
+                algebraic_simplify(f, &mut stats, &mut log);
+            }
+        }
+        verify(&module, target::active()).expect("verify после algebraic_simplification");
+        assert_eq!(sites.len(), stats.algebraic, "sites != stats.algebraic");
+        (module, stats, sites)
+    }
+
+    fn slot_id_of(module: &Module, fn_name: &str, slot_name: &str) -> SlotId {
+        let f = module
+            .fns
+            .iter()
+            .find(|f| f.name == fn_name)
+            .unwrap_or_else(|| panic!("нет функции {fn_name}"));
+        f.slots
+            .iter()
+            .find(|s| s.name == slot_name)
+            .unwrap_or_else(|| panic!("нет слота {slot_name}"))
+            .id
+    }
+
+    fn rvalue_of(module: &Module, fn_name: &str, slot_name: &str) -> Option<Rvalue> {
+        let f = module
+            .fns
+            .iter()
+            .find(|f| f.name == fn_name)
+            .unwrap_or_else(|| panic!("нет функции {fn_name}"));
+        let slot = f
+            .slots
+            .iter()
+            .find(|s| s.name == slot_name)
+            .unwrap_or_else(|| panic!("нет слота {slot_name}"));
+        let mut found = None;
+        for block in &f.blocks {
+            for inst in &block.insts {
+                if let InstKind::Assign { dst, value } = &inst.kind {
+                    if *dst == slot.id {
+                        found = Some(value.clone());
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn algebraic_rewrites_each_identity_rule() {
+        let (module, stats, sites) = algebraic_only(
+            "(fn f ((n i64)) i64\n\
+               (let (a i64) (i64.add n 0))\n\
+               (let (b i64) (i64.add 0 n))\n\
+               (let (c i64) (i64.sub n 0))\n\
+               (let (d i64) (i64.mul n 1))\n\
+               (let (e i64) (i64.mul 1 n))\n\
+               (let (g i64) (i64.or n 0))\n\
+               (let (h i64) (i64.xor 0 n))\n\
+               (let (j i64) (i64.and n -1))\n\
+               (let (k i64) (i64.and -1 n))\n\
+               (let (l i64) (i64.shl n 0))\n\
+               (let (m i64) (i64.shr n 0))\n\
+               (let (o i64) (i64.sar n 0))\n\
+               (let (q i64) (i64.div n 1))\n\
+               (let (r i64) (i64.rem n 1))\n\
+               (ret r))\n\
+             (fn _start () void (sys.exit (call f 7)))",
+        );
+        assert_eq!(stats.algebraic, 14, "{}", dump(&module));
+        assert_eq!(sites.len(), 14);
+        assert!(sites.iter().all(|site| site.pass == PASS_ALGEBRAIC));
+        assert!(sites.iter().all(|site| site.function == "f"));
+        let n = slot_id_of(&module, "f", "n");
+        for name in [
+            "a", "b", "c", "d", "e", "g", "h", "j", "k", "l", "m", "o", "q",
+        ] {
+            assert_eq!(
+                rvalue_of(&module, "f", name),
+                Some(Rvalue::Copy(n)),
+                "слот {name}: {}",
+                dump(&module)
+            );
+        }
+        assert_eq!(
+            rvalue_of(&module, "f", "r"),
+            Some(Rvalue::Const(Const::int(0, Ty::I64)))
+        );
+    }
+
+    #[test]
+    fn algebraic_keeps_non_identity_forms() {
+        let (module, stats, sites) = algebraic_only(
+            "(fn f ((n i64)) i64\n\
+               (let (a i64) (i64.sub 0 n))\n\
+               (let (b i64) (i64.mul n 0))\n\
+               (let (c i64) (i64.add n 2))\n\
+               (let (d i64) (i64.mul n 2))\n\
+               (let (e i64) (i64.shr n 1))\n\
+               (let (g i64) (i64.rem n 2))\n\
+               (let (h i64) (i64.rem n 0))\n\
+               (let (j i64) (i64.and n 0))\n\
+               (let (k i64) (i64.div n 0))\n\
+               (ret (i64.add a (i64.add b (i64.add c (i64.add d (i64.add e (i64.add g (i64.add h (i64.add j k))))))))))\n\
+             (fn _start () void (sys.exit (call f 1)))",
+        );
+        assert_eq!(stats.algebraic, 0, "{}", dump(&module));
+        assert!(sites.is_empty());
+        let text = dump(&module);
+        for name in ["a", "b", "c", "d", "e", "g", "h", "j", "k"] {
+            assert!(
+                matches!(rvalue_of(&module, "f", name), Some(Rvalue::Builtin { .. })),
+                "слот {name} не должен упрощаться:\n{text}"
+            );
+        }
+        assert!(text.contains("builtin i64.sub"), "{text}");
+        assert!(text.contains("builtin i64.mul"), "{text}");
+        assert!(text.contains("builtin i64.rem"), "{text}");
+        assert!(text.contains("builtin i64.div"), "{text}");
+    }
+
+    #[test]
+    fn algebraic_rewrites_constant_operands() {
+        let (module, stats, _) = algebraic_only(
+            "(fn _start () void\n\
+               (let (x i64) (i64.add 5 0))\n\
+               (let (y i64) (i64.mul 1 9))\n\
+               (let (z i64) (i64.sub 7 0))\n\
+               (sys.exit (i64.add x (i64.add y z))))",
+        );
+        assert_eq!(stats.algebraic, 3, "{}", dump(&module));
+        assert_eq!(
+            rvalue_of(&module, "_start", "x"),
+            Some(Rvalue::Const(Const::int(5, Ty::I64)))
+        );
+        assert_eq!(
+            rvalue_of(&module, "_start", "y"),
+            Some(Rvalue::Const(Const::int(9, Ty::I64)))
+        );
+        assert_eq!(
+            rvalue_of(&module, "_start", "z"),
+            Some(Rvalue::Const(Const::int(7, Ty::I64)))
+        );
+    }
+
+    #[test]
+    fn algebraic_min_div_and_rem_by_one() {
+        let (module, stats, _) = algebraic_only(
+            "(fn _start () void\n\
+               (let (m i64) (i64.sub -9223372036854775807 1))\n\
+               (let (q i64) (i64.div m 1))\n\
+               (let (r i64) (i64.rem m 1))\n\
+               (sys.exit (i64.add q r)))",
+        );
+        assert_eq!(stats.algebraic, 2, "{}", dump(&module));
+        let m = slot_id_of(&module, "_start", "m");
+        assert_eq!(rvalue_of(&module, "_start", "q"), Some(Rvalue::Copy(m)));
+        assert_eq!(
+            rvalue_of(&module, "_start", "r"),
+            Some(Rvalue::Const(Const::int(0, Ty::I64)))
+        );
+
+        // `MIN / -1` (trap) и `MIN / 0` (trap) обязаны остаться `Builtin`.
+        let (module, stats, _) = algebraic_only(
+            "(fn _start () void\n\
+               (let (m i64) (i64.sub -9223372036854775807 1))\n\
+               (let (q i64) (i64.div m -1))\n\
+               (let (r i64) (i64.div m 0))\n\
+               (sys.exit (i64.add q r)))",
+        );
+        assert_eq!(stats.algebraic, 0, "{}", dump(&module));
+        assert!(
+            dump(&module).contains("builtin i64.div"),
+            "{}",
+            dump(&module)
+        );
+    }
+
+    #[test]
+    fn algebraic_self_copy_passes_verify() {
+        let (module, stats, _) = algebraic_only(
+            "(fn f ((v i64)) i64\n\
+               (let (x i64) v)\n\
+               (set x (i64.add x 0))\n\
+               (ret x))\n\
+             (fn _start () void (sys.exit (call f 5)))",
+        );
+        assert_eq!(stats.algebraic, 1, "{}", dump(&module));
+        let x = slot_id_of(&module, "f", "x");
+        assert_eq!(
+            rvalue_of(&module, "f", "x"),
+            Some(Rvalue::Copy(x)),
+            "{}",
+            dump(&module)
+        );
     }
 }

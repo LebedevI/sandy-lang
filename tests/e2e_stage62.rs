@@ -1,6 +1,6 @@
 //! Этап 62: проверка локальных относительных markdown-ссылок в основных
 //! документах репозитория (E62-00), единого конвейера/`--opt-disable` (E62-01)
-//! и прохода `constant_folding` (E62-02a).
+//! и проходов `constant_folding` (E62-02a) и `algebraic_simplification` (E62-02b).
 //!
 //! Перед поиском ссылок из текста вырезаются fenced-блоки кода (` ``` `) и
 //! inline-code спаны в обратных кавычках, чтобы примеры команд не давали
@@ -599,5 +599,232 @@ fn const_folding_preserves_div_trap_and_branch_order() {
             .unwrap();
         assert_eq!(native.status.code(), Some(3), "{stem}");
         assert_eq!(String::from_utf8_lossy(&native.stdout), "5\n", "{stem}");
+    }
+}
+
+// ---------- E62-02b: проход algebraic_simplification ----------
+
+/// Переменные `+0`, `*1`, `^0`, `|0`, `&-1`, `<<0`, `/1`, `%1` (упрощаемые)
+/// и контрольные `0 - x`, `x * 0` (не упрощаются) — все на параметре `x`,
+/// чтобы `constant_folding` не сработал.
+const ALGEBRAIC_SRC: &str = "(fn f ((x i64)) i64\n\
+  (let (a i64) (i64.add x 0))\n\
+  (let (b i64) (i64.mul x 1))\n\
+  (let (c i64) (i64.xor x 0))\n\
+  (let (d i64) (i64.or x 0))\n\
+  (let (e i64) (i64.and x -1))\n\
+  (let (g i64) (i64.shl x 0))\n\
+  (let (h i64) (i64.div x 1))\n\
+  (let (j i64) (i64.rem x 1))\n\
+  (let (c0 i64) (i64.sub 0 x))\n\
+  (let (c1 i64) (i64.mul x 0))\n\
+  (ret (i64.add (i64.add (i64.add (i64.add (i64.add a b) (i64.add c d)) (i64.add e g)) (i64.add h j)) (i64.add c0 c1))))\n\
+(fn _start () void\n\
+  (print.i64 (call f 7))\n\
+  (sys.exit 0))\n";
+
+/// Строки-инструкции тела между заголовком `header` и маркером `next_marker`
+/// (комментарии и метки отброшены).
+fn asm_body_lines(asm: &str, header: &str, next_marker: &str) -> Vec<String> {
+    let start = asm
+        .find(header)
+        .unwrap_or_else(|| panic!("нет заголовка {header:?} в .asm:\n{asm}"))
+        + header.len();
+    let rest = &asm[start..];
+    let end = rest.find(next_marker).unwrap_or(rest.len());
+    rest[..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with(';') && !line.ends_with(':'))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn algebraic_simplification_cli_probe_and_disable() {
+    let dir = workdir("algebraic");
+    std::fs::write(dir.join("prog.sl"), ALGEBRAIC_SRC).unwrap();
+
+    // `-S` по умолчанию: в `f` не остаётся `idiv`/`imul`/`shl` от тождеств,
+    // инструкций в теле функции меньше, чем с отключённым проходом.
+    let base = run(&["prog.sl", "-S"], &dir);
+    assert!(
+        base.status.success(),
+        "{}",
+        String::from_utf8_lossy(&base.stdout)
+    );
+    let on_asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
+    let on_body = asm_body_lines(&on_asm, "\nf:\n", "\n    ; ---- функция _start");
+    for bad in ["idiv", "imul", "shl "] {
+        assert!(
+            on_body.iter().all(|line| !line.contains(bad)),
+            "в оптимизированной f осталось `{bad}`:\n{on_body:?}"
+        );
+    }
+
+    let off = run(
+        &["prog.sl", "-S", "--opt-disable", "algebraic_simplification"],
+        &dir,
+    );
+    assert!(
+        off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off.stdout)
+    );
+    let off_asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
+    let off_body = asm_body_lines(&off_asm, "\nf:\n", "\n    ; ---- функция _start");
+    for present in ["idiv", "shl ", "add rsi, 0"] {
+        assert!(
+            off_body.iter().any(|line| line.contains(present)),
+            "без прохода в f пропало `{present}`:\n{off_body:?}"
+        );
+    }
+    assert!(
+        on_body.len() < off_body.len(),
+        "проход должен сокращать тело f: on={} off={}",
+        on_body.len(),
+        off_body.len()
+    );
+
+    // Объяснение: 8 сайтов прохода в `f` (контрольные `0 - x` и `x * 0` не
+    // считаются).
+    let ex = run(&["prog.sl", "--llm", "--explain"], &dir);
+    assert!(
+        ex.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ex.stdout)
+    );
+    let text = String::from_utf8_lossy(&ex.stdout);
+    assert!(
+        text.contains(
+            r#""id":"algebraic_simplification","stage":"ir_opt","applied":8,"sites":[{"function":"f","span":{"line":2,"column":14}},{"function":"f","span":{"line":3,"column":14}},{"function":"f","span":{"line":4,"column":14}},{"function":"f","span":{"line":5,"column":14}},{"function":"f","span":{"line":6,"column":14}},{"function":"f","span":{"line":7,"column":14}},{"function":"f","span":{"line":8,"column":14}},{"function":"f","span":{"line":9,"column":14}}]"#
+        ),
+        "{text}"
+    );
+
+    // Сборка ELF: по умолчанию и с отключённым проходом вывод и код совпадают.
+    let on_exe = run(&["prog.sl", "-o", "prog_on"], &dir);
+    assert!(
+        on_exe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on_exe.stdout)
+    );
+    let off_exe = run(
+        &[
+            "prog.sl",
+            "-o",
+            "prog_off",
+            "--opt-disable",
+            "algebraic_simplification",
+        ],
+        &dir,
+    );
+    assert!(
+        off_exe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off_exe.stdout)
+    );
+    for stem in ["prog_on", "prog_off"] {
+        let out = Command::new(dir.join(stem))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{stem}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n", "{stem}");
+        assert!(out.stderr.is_empty(), "{stem}");
+    }
+}
+
+#[test]
+fn algebraic_simplification_min_div_rem_and_trap() {
+    let dir = workdir("algebraic_min");
+
+    // `i64::MIN / 1` и `i64::MIN % 1`: упрощаются до `Copy(m)` и `Const 0`, но
+    // значение натива совпадает с моделью (`-9223372036854775808` и `0`).
+    const MIN_SRC: &str = "(fn _start () void\n\
+      (let (m i64) (i64.sub -9223372036854775807 1))\n\
+      (print.i64 (i64.div m 1))\n\
+      (print.i64 (i64.rem m 1))\n\
+      (sys.exit 0))\n";
+    for (stem, extra) in [
+        ("min_on", Vec::<&str>::new()),
+        ("min_off", vec!["--opt-disable", "algebraic_simplification"]),
+        (
+            "min_bare",
+            vec!["--opt-disable", "constant_folding,algebraic_simplification"],
+        ),
+    ] {
+        assert_matches_model(&dir, stem, MIN_SRC, &extra);
+        let native = Command::new(dir.join(stem))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(native.status.code(), Some(0), "{stem}");
+        assert_eq!(
+            String::from_utf8_lossy(&native.stdout),
+            "-9223372036854775808\n0\n",
+            "{stem}"
+        );
+    }
+    let on_asm = run(&["min_on.sl", "-S"], &dir);
+    assert!(
+        on_asm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on_asm.stdout)
+    );
+    let text = std::fs::read_to_string(dir.join("min_on.asm")).unwrap();
+    assert!(!text.contains("idiv"), "div/rem на 1 должны уйти:\n{text}");
+    let off_asm = run(
+        &[
+            "min_bare.sl",
+            "-S",
+            "--opt-disable",
+            "constant_folding,algebraic_simplification",
+        ],
+        &dir,
+    );
+    assert!(
+        off_asm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off_asm.stdout)
+    );
+    let text = std::fs::read_to_string(dir.join("min_bare.asm")).unwrap();
+    assert!(
+        text.contains("idiv"),
+        "без обоих проходов деление остаётся:\n{text}"
+    );
+
+    // `i64::MIN / -1` — trap, а не тождество: `idiv` остаётся, натив падает
+    // SIGFPE, модель — trap-код 3; с отключённым проходом поведение то же.
+    const TRAP_SRC: &str = "(fn _start () void\n\
+      (let (m i64) (i64.sub -9223372036854775807 1))\n\
+      (let (q i64) (i64.div m -1))\n\
+      (print.i64 q)\n\
+      (sys.exit 0))\n";
+    std::fs::write(dir.join("trap.sl"), TRAP_SRC).unwrap();
+    let asm = run(&["trap.sl", "-S"], &dir);
+    assert!(
+        asm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&asm.stdout)
+    );
+    let text = std::fs::read_to_string(dir.join("trap.asm")).unwrap();
+    assert!(
+        text.contains("idiv"),
+        "MIN / -1 не должен сворачиваться:\n{text}"
+    );
+    for (stem, extra) in [
+        ("trap_on", Vec::<&str>::new()),
+        (
+            "trap_off",
+            vec!["--opt-disable", "algebraic_simplification"],
+        ),
+    ] {
+        assert_matches_model(&dir, stem, TRAP_SRC, &extra);
+        let native = Command::new(dir.join(stem))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(native.status.signal(), Some(8), "{stem}");
     }
 }
