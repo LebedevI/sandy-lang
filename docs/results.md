@@ -3417,3 +3417,141 @@ scripts/ai-docs.py --check` — OK; `sandyc --dump-spec` — 38 792 Б, sha256
 `Cargo.toml`, `Cargo.lock`, `scripts/**`, существующие тесты и
 `docs/plans/**` не изменялись; коммитов/push не было (их делает оркестратор).
 
+### E63-02 — схема 2 opt_loop.py: гейт пары slcmp и шумовой замер — 27.12.2026
+
+**Контур.** `scripts/opt_loop.py` переведён на схему 2 (`schema_version: 2`,
+`kind: "optimization_loop"`; обёртка `scripts/opt-loop.sh` — только шапка
+комментария). Порядок: компиляция ELF кандидата и baseline через `sandyc -o`
+(+ `--bounds-check`) → парный семантический гейт `slcmp` при заданном
+baseline → опциональный `--compiler-sldiff` (по умолчанию **выключен**;
+`--levels`/`--sldiff-count`/`--sldiff-seed`/`--sldiff` принимаются для
+совместимости, неверный `--levels` по-прежнему код 2) → замер `--runs`
+повторов. В `slcmp` передаются `--baseline`, `--candidate`, `--sandyc`,
+`--inputs` (24), `--seed` (1), `--timeout-ms` (5000), `--stderr-policy`
+(`strict`), явный `--repro-dir` (по умолчанию `<out.parent>/<stem>-repro`),
+`--bounds-check` и `--model` при соответствующих флагах; кейсы объединяются в
+Python: `prog_args` первым кейсом `cli-args`, затем пользовательский `--cases`
+(формат `SPEC.md` §13.7), затем `--inputs` сгенерированных по `--seed`;
+объединённый список пишется во временный `cases.json`. Таймаут процесса
+`slcmp` — `min(1800, max(120, planned_cases * timeout_ms/1000 * 3 + 60))` с
+убийством группы процессов. Маппинг статусов `slcmp`: 0/`equivalent_on_tested_inputs`
+→ зелёный `gates.pair` и `gates.outputs` (`basis: "slcmp_tested_inputs"`),
+полный отчёт `slcmp` дублируется в поле `pair`; код 1 →
+`gate_failed` (код 3) с `pair_mismatch`/`pair_nondeterministic`/
+`pair_model_unsupported`/`pair_unsupported`/`baseline_compile_failed`/
+`candidate_compile_failed`/`pair_gate_failed`; код 2, таймаут или непарсящийся
+JSON → `pair_tool_error` (код 3) с `stderr_preview`. Всегда пишутся
+`full_equivalence: false` и `equivalence_basis` (`"tested_inputs"` при
+baseline, `"not_checked"` без baseline; без baseline `gates.pair =
+{"enabled": false, "ok": null, "status": "skipped_no_baseline"}`, `pair: null`).
+JSON схемы 2: `schema_version`, `kind`, `status`, `reason`, `exit_code`,
+`candidate`, `baseline`, `threshold`, `full_equivalence`, `equivalence_basis`,
+`perf_available`, `gates` (`compile`, `pair`, `compiler_sldiff`, `outputs`),
+`pair`, `measurements`.
+
+**Честный замер и шум.** Однократная проба `taskset -c <cpu> perf stat -o
+<tmp> -e instructions -- /bin/true` даёт `perf_available`; метрика
+`auto` → `instructions`, если `perf` доступен, иначе `wall_ns`
+(`--metric wall|instructions` форсирует; при недоступном `perf` фактическая
+метрика в `measurements.metric` — `wall_ns`). Одиночный запуск: `taskset -c
+<cpu>` + `perf stat -o <counter> -e instructions -- <abs ELF> <prog_args>` или
+`taskset -c <cpu> <abs ELF>`; порядок повторов — сначала baseline, затем
+candidate; каждый запуск ограничен `--timeout-ms`, выполняется в
+`start_new_session=True`, по таймауту вся группа убивается `os.killpg(...,
+SIGKILL)` и собирается `communicate` (`run_group`); таймаут замера —
+`gate_failed`/`measurement_timeout`, нечитаемый счётчик —
+`measurement_tool_error`, нестабильный вывод/расхождение сторон —
+`output_mismatch` (код 3). `rel_spread = (max-min)/median` (при `median <= 0`
+— бесконечный, в JSON `1e9`; деления на ноль нет); `noise_margin =
+noise_factor * max(baseline_rel_spread, candidate_rel_spread)`;
+`required_improvement = max(threshold, noise_margin)`. Порядок решения с
+baseline: (1) `wall_ns` и медиана baseline `< --min-wall-ms` (30) →
+`measured_noisy`/`short_wall_runtime` (код 1); (2) `max_rel_spread >
+--max-spread` (0.10) → `measured_noisy`/`noisy_measurement` (код 1); (3)
+`improvement < --threshold` (0.02) → `rejected`/`below_threshold` (код 1);
+(4) `improvement <= max(1e-12, noise_factor * max_rel_spread)` →
+`measured_noisy`/`improvement_within_noise` (код 1); (5) иначе
+`accepted`/`accepted` (код 0); без baseline — `measured`/`measured` (код 0).
+Новые флаги: `--slcmp`, `--inputs 24`, `--seed 1`, `--cases`, `--compiler-sldiff`,
+`--model-check`, `--stderr-policy strict|ignore`, `--metric auto|instructions|wall`,
+`--min-wall-ms 30.0`, `--max-spread 0.10`, `--noise-factor 2.0`,
+`--bounds-check`, `--timeout-ms 5000`, `--repro-dir`, `--run-cwd`.
+
+**Тесты.** `tests/e2e_stage57.rs` (8 тестов, без изменения числа): два теста
+контура `opt_loop_*` обновлены на схему 2 и усилены — `measured` без baseline
+(`schema_version: 2`, `gates.compile.ok`, `gates.pair.enabled: false/ok: null`,
+`gates.compiler_sldiff.enabled: false/ok: null`, шумовые поля, `speedup`/
+`improvement: null`); `rejected` одинакового `exit42` с `--threshold 1.0`
+(парный гейт зелёный: `checked_cases >= 24`, `passed_cases == checked_cases`,
+`gates.outputs.ok == true`, полный `pair`-отчёт); `accepted` эквивалентного
+ускоренного кандидата (`FAST_CANDIDATE` ~40 млн итераций против
+`SLOW_BASELINE` 200 млн, `--runs 5 --inputs 4`, код 0, `improvement >= 0.02`
+выше шумового запаса); `gate_failed`/`pair_nondeterministic` на `time.now_ns`
+с baseline (`measurements: null`, `gates.pair.ok: false`) и коды 2 на ошибках
+CLI (`--levels 7` сохранён). Тесты `opt_report_*` и `stage_closed_in_docs` не
+менялись. `tests/e2e_stage63.rs` — 6 новых интеграционных тестов (всего 16):
+«хитрый кандидат» (совпадает на пустом `argv` — печатает `26`, расходится на
+`argv=2/3/7`; прямой прогон ELF подтверждает различие на 3 входах; `opt-loop`
+→ код 3, `pair_mismatch`, `measurements: null`, `mismatches` непуст, repro в
+явном `--repro-dir` переживает запуск и содержит `case.json` с `argv: ["2"]`);
+шумный короткий wall-замер (`exit42` vs `exit42`, `--metric wall --threshold
+0.0` → код 1, `measured_noisy`/`short_wall_runtime`, медиана `< 30 мс`);
+таймаут `run_group` (потомок `sleep 60` убит группой, `/proc/<pid>`
+исчезает, `elapsed < 5 с`; плюс таймаут замера бесконечного цикла →
+`measurement_timeout` код 3); `--compiler-sldiff` выключен по умолчанию
+(`--sldiff /nonexistent` не вызывается, `gates.compiler_sldiff.enabled:
+false`, `ok: null`) и при `--compiler-sldiff --levels 1 --sldiff-count 1`
+реальный `sldiff` зелёный (`enabled: true, ok: true, levels.len() == 1`,
+итог `rejected` после гейтов); пользовательский `--cases` и `prog_args`
+(`planned_cases = 2 + 5 = 7` и `1 + 2 = 3`, `checked == passed == planned`);
+лимит baseline (`unsupported` → `gate_failed`/`pair_unsupported`, код 3).
+В тестах контура исходник `examples/exit42.sl` копируется во временный каталог
+теста (параллельные тесты не компилируют один и тот же файл репозитория,
+рядом с которым `sandyc` пишет `.asm`/`.o`).
+
+**Документация.** `docs/optimization-loop.md` переписан под схему 2 (CLI и
+все флаги/дефолты, порядок гейтов, формат `--cases` со ссылкой на `SPEC.md`
+§13.7, метрики, формулы шума, точные условия статусов, коды 0/1/2/3,
+полный перечень полей JSON, ограничения); `SPEC.md` — новый §13.8
+(машинные контракты схемы 2) и уточнение ссылки в §10.5; `README.md` —
+абзацы контура (исторический хвост этапа 57 сохранён) и счётчики тестов;
+`docs/ai/optimization.md` — описание схемы 2 (строки-маркеры для
+`tests/e2e_stage53.rs` сохранены: `--llm --explain`, `--llm --opt-report`,
+`possible_alias`, `7`); `STATUS.md` — факты через `status.py --write`
+(`tests: 724 (integration: 582, unit: 142)`, `test_files: 70`, `src_files:
+54`, `src_loc: 42679` — без изменений) и новый рукописный пункт схемы 2
+(исторический пункт этапа 57 сохранён); `docs/ci.md` — суффикс
+`E63-01…E63-02` и `724 теста, 77 suites`. `src/**` не изменялся;
+`--dump-spec` — 38 792 Б, sha256
+`c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec`
+(не изменился), `src_files: 54`, `src_loc: 42679`.
+
+**Проверки hermes и исправления при приёмке.** Два бага, найденных приёмкой
+оркестратора и закрытых до коммита: (1) `argparse.REMAINDER` для `prog_args`
+заглатывал флаги после позиционных путей (`--out` молча игнорировался) —
+парсер переделан: разбиение по первому `--` до `argparse`, `prog_args` только
+после `--`, закреплено отдельным регрессионным тестом; (2) флак
+`output_mismatch` в режиме `instructions` — доказано замером на 1200–240
+параллельных прогонах, что `perf stat` иногда возвращает чужой код возврата
+(0 или посторонний вместо 42 у ELF `exit42`, ~0,25 % прогонов), а не код
+дочернего процесса. Поэтому наблюдения `(rc, stdout, stderr)` для проверки
+стабильности и `median_wall_ns` в режиме `instructions` теперь берутся из
+**прямых запусков ELF без `perf`**, а `perf` используется строго для счётчика
+`instructions` (с отсевом `<not` в counter-файле); значения `returncode` самого
+`perf` не используются. Добавлен 1 регрессионный тест к 724 → итого
+**725 passed / 0 failed** (**583** интеграционных + **142** unit), **77 suites**
+(обновлённый полный `cargo test` `/tmp/e63-02-fix-test.log` и финальный прогон
+после фикса `perf` `/tmp/e63-02-perf-fix-test.log`). Стресс-серии параллельных
+тестов `opt_loop`: hermes — 12/12 по `e2e_stage57` и 12/12 по `e2e_stage63`
+(лог `/tmp/e63-stress-loop.log`); независимо оркестратор — **8/8 и 8/8**.
+`ci.sh` — `=== CI OK ===` (`/tmp/e63-02-perf-fix-ci.log`), `status.py --check`,
+`ai-docs.py --check`, `cargo fmt --check` — OK.
+**Независимый смоук оркестратора в `/tmp`** (новые seed и программы): «хитрый»
+кандидат (совпадает при пустом `argv`, неверен на `argc-1 >= 2`) — код 3,
+`gate_failed` / `pair_mismatch`, 8 файлов repro сохранены в явном `--repro-dir`
+и пережили прогон; эквивалентный быстрый кандидат против тяжёлого цикла
+baseline — код 0, `accepted` по метрике `instructions`.
+Кодоген/IR/`--dump-spec`/golden `.asm` в этапе 63 не менялись; `bench/vs_c`
+не трогался, замер `run_all.py` будет сделан оркестратором на закрытии этапа.
+`GG.md` не тронут; `AGENTS.md` синхронизирован оркестратором (блок `opt-loop`).
+

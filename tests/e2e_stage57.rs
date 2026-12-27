@@ -1,11 +1,13 @@
 //! Этап 57: отчёт об оптимизациях (`--llm --opt-report`, схема 1) и
 //! измерительный контур для LLM (`scripts/opt-loop.sh`, `kind:
-//! "optimization_loop"`).
+//! "optimization_loop"`; с этапа 63 — схема 2).
 //!
 //! Проверяет схему отчёта и детерминизм, strategies/причины/категории и точные
 //! span, ошибки исходника без артефактов, CLI-конфликты и `capabilities.
-//! opt_report`, гейты контура (verify, sldiff, outputs), замер median и
-//! решение accepted/rejected по порогу, а также закрытие этапа в документации.
+//! opt_report`, гейты контура схемы 2 (компиляция, парный `slcmp`, опциональный
+//! `compiler_sldiff` выключен по умолчанию, `outputs`), замер `instructions`/
+//! `wall_ns` с шумовыми полями и решение accepted/rejected по порогу, а также
+//! закрытие этапа в документации.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -371,10 +373,22 @@ const POSSIBLE_ALIAS: &str = "(fn _start () void
   (sys.exit 0))
 ";
 
+// SLOW_BASELINE (~130 мс) и FAST_CANDIDATE (~25 мс) — эквивалентные программы
+// с одинаковым наблюдаемым исходом (пустой вывод, код 42): различие работы
+// намного выше шума и достаточно для дефолтного --min-wall-ms 30 в wall-режиме.
 const SLOW_BASELINE: &str = "(fn _start () void
   (let (i i64) 0)
   (let (s i64) 0)
-  (while (i64.lt i 4000000)
+  (while (i64.lt i 200000000)
+    (set s (i64.add s (i64.and i 7)))
+    (set i (i64.add i 1)))
+  (sys.exit 42))
+";
+
+const FAST_CANDIDATE: &str = "(fn _start () void
+  (let (i i64) 0)
+  (let (s i64) 0)
+  (while (i64.lt i 40000000)
     (set s (i64.add s (i64.and i 7)))
     (set i (i64.add i 1)))
   (sys.exit 42))
@@ -748,11 +762,23 @@ fn run_loop(args: &[&str]) -> Output {
         .expect("scripts/opt-loop.sh не запустился")
 }
 
+// Копия examples/exit42.sl в приватный каталог теста: sandyc пишет .asm/.o
+// рядом с исходником, поэтому параллельные тесты не должны компилировать один
+// и тот же файл репозитория одновременно.
+fn exit42_copy(dir: &Path) -> String {
+    let dst = dir.join("exit42.sl");
+    std::fs::copy(repo().join("examples/exit42.sl"), &dst).expect("копия exit42.sl");
+    dst.to_str().unwrap().to_string()
+}
+
 #[test]
 fn opt_loop_script_gates_measure_accept_reject() {
     let dir = workdir("loop");
 
-    // 1. measured: кандидат без baseline — только гейты и замер.
+    // 1. measured: кандидат без baseline — компиляция, замер и шумовые поля.
+    //    Старые флаги --levels/--sldiff-count принимаются, но sldiff не
+    //    запускается без --compiler-sldiff (enabled: false, ok: null).
+    let exit42 = exit42_copy(&dir);
     let out_json = dir.join("measured.json");
     let out = run_loop(&[
         "--levels",
@@ -763,7 +789,7 @@ fn opt_loop_script_gates_measure_accept_reject() {
         "3",
         "--out",
         out_json.to_str().unwrap(),
-        "examples/exit42.sl",
+        &exit42,
     ]);
     assert!(
         out.status.success(),
@@ -772,80 +798,153 @@ fn opt_loop_script_gates_measure_accept_reject() {
         String::from_utf8_lossy(&out.stderr)
     );
     let report = parse_json(&std::fs::read_to_string(&out_json).unwrap());
-    assert_eq!(report.get("schema_version").number(), 1);
+    assert_eq!(report.get("schema_version").number(), 2);
     assert_eq!(report.get("kind").string(), "optimization_loop");
     assert_eq!(report.get("status").string(), "measured");
     assert_eq!(report.get("reason").string(), "measured");
     assert_eq!(report.get("exit_code").number(), 0);
     assert!(report.get("baseline").is_null());
     assert_eq!(report.get("threshold").float(), 0.02);
+    assert!(!report.get("full_equivalence").bool());
+    assert_eq!(report.get("equivalence_basis").string(), "not_checked");
+    assert!(report.get("pair").is_null());
     let gates = report.get("gates");
-    assert!(gates.get("verify").get("ok").bool());
-    assert_eq!(gates.get("verify").get("status").string(), "verified");
-    assert_eq!(gates.get("verify").get("exit_code").number(), 0);
-    assert!(gates.get("sldiff").get("ok").bool());
-    assert_eq!(gates.get("sldiff").get("count").number(), 1);
-    assert_eq!(gates.get("sldiff").get("seed").number(), 9000);
-    let levels = gates.get("sldiff").get("levels").array();
-    assert_eq!(levels.len(), 1);
-    assert_eq!(levels[0].get("level").number(), 1);
-    assert_eq!(levels[0].get("fail").number(), 0);
-    assert_eq!(levels[0].get("ok").number(), 1);
+    assert!(gates.get("compile").get("ok").bool());
+    assert!(gates.get("compile").get("candidate").bool());
+    assert!(gates.get("compile").get("baseline").is_null());
+    assert!(!gates.get("pair").get("enabled").bool());
+    assert!(gates.get("pair").get("ok").is_null());
+    assert_eq!(
+        gates.get("pair").get("status").string(),
+        "skipped_no_baseline"
+    );
+    assert!(!gates.get("compiler_sldiff").get("enabled").bool());
+    assert!(gates.get("compiler_sldiff").get("ok").is_null());
+    assert!(
+        gates
+            .get("compiler_sldiff")
+            .get("levels")
+            .array()
+            .is_empty()
+    );
     assert!(gates.get("outputs").get("ok").is_null());
+    assert_eq!(gates.get("outputs").get("basis").string(), "not_checked");
     let meas = report.get("measurements");
+    let metric = meas.get("metric").string();
+    assert!(
+        metric == "instructions" || metric == "wall_ns",
+        "metric: {metric}"
+    );
     assert_eq!(meas.get("runs").number(), 3);
     assert_eq!(meas.get("cpu").string(), "2");
+    assert_eq!(meas.get("perf_available").is_null(), false);
     let cand = meas.get("candidate");
-    assert_eq!(cand.get("runs_ns").array().len(), 3);
-    assert!(cand.get("median_ns").number() > 0);
+    assert_eq!(cand.get("values").array().len(), 3);
+    assert!(cand.get("median").number() > 0);
+    assert!(cand.get("min").number() <= cand.get("median").number());
+    assert!(cand.get("max").number() >= cand.get("median").number());
     assert_eq!(cand.get("exit_code").number(), 42);
+    if metric == "wall_ns" {
+        assert_eq!(cand.get("median_ns").number(), cand.get("median").number());
+        assert_eq!(cand.get("runs_ns").array().len(), 3);
+    }
     assert!(meas.get("baseline").is_null());
     assert!(meas.get("speedup").is_null());
     assert!(meas.get("improvement").is_null());
+    let noise = meas.get("noise");
+    assert!(noise.get("baseline_rel_spread").is_null());
+    assert!(noise.get("candidate_rel_spread").float() >= 0.0);
+    assert!(noise.get("max_rel_spread").is_null());
+    assert_eq!(noise.get("max_spread").float(), 0.10);
+    assert_eq!(noise.get("noise_factor").float(), 2.0);
+    assert!(noise.get("noise_margin").is_null());
+    assert!(noise.get("required_improvement").is_null());
 
-    // 2. rejected: одинаковые программы, порог 100% недостижим.
+    // 2. rejected: одинаковые программы, порог 100% недостижим; парный гейт
+    //    slcmp при этом полностью зелёный (разница между семантическим гейтом
+    //    и порогом скорости). --min-wall-ms 0/--max-spread 1000 убирают
+    //    шумовые ветки, чтобы тест был детерминирован на metrics wall/instructions.
     let rej_json = dir.join("rejected.json");
     let out = run_loop(&[
-        "--levels",
-        "1",
-        "--sldiff-count",
-        "1",
         "--runs",
         "3",
         "--threshold",
         "1.0",
+        "--min-wall-ms",
+        "0",
+        "--max-spread",
+        "1000",
         "--out",
         rej_json.to_str().unwrap(),
-        "examples/exit42.sl",
-        "examples/exit42.sl",
+        &exit42,
+        &exit42,
     ]);
     assert_eq!(out.status.code(), Some(1));
     let report = parse_json(&std::fs::read_to_string(&rej_json).unwrap());
+    assert_eq!(report.get("schema_version").number(), 2);
     assert_eq!(report.get("status").string(), "rejected");
     assert_eq!(report.get("reason").string(), "below_threshold");
     assert_eq!(report.get("exit_code").number(), 1);
     assert_eq!(report.get("threshold").float(), 1.0);
-    assert!(report.get("gates").get("outputs").get("ok").bool());
+    assert!(!report.get("full_equivalence").bool());
+    assert_eq!(report.get("equivalence_basis").string(), "tested_inputs");
+    let gates = report.get("gates");
+    assert!(gates.get("compile").get("ok").bool());
+    assert!(gates.get("compile").get("candidate").bool());
+    assert!(gates.get("compile").get("baseline").bool());
+    let pair_gate = gates.get("pair");
+    assert!(pair_gate.get("enabled").bool());
+    assert!(pair_gate.get("ok").bool());
+    assert_eq!(
+        pair_gate.get("status").string(),
+        "equivalent_on_tested_inputs"
+    );
+    assert!(pair_gate.get("reason").is_null());
+    assert_eq!(pair_gate.get("exit_code").number(), 0);
+    let checked = pair_gate.get("checked_cases").number();
+    assert!(checked >= 24, "checked_cases: {checked}");
+    assert_eq!(pair_gate.get("passed_cases").number(), checked);
+    assert!(pair_gate.get("mismatches").array().is_empty());
+    assert!(gates.get("outputs").get("ok").bool());
+    assert_eq!(
+        gates.get("outputs").get("basis").string(),
+        "slcmp_tested_inputs"
+    );
+    assert_eq!(gates.get("outputs").get("checked_cases").number(), checked);
+    assert!(!gates.get("compiler_sldiff").get("enabled").bool());
+    let pair = report.get("pair");
+    assert_eq!(pair.get("schema_version").number(), 1);
+    assert_eq!(pair.get("kind").string(), "pair_compare");
+    assert_eq!(pair.get("status").string(), "equivalent_on_tested_inputs");
+    assert!(!pair.get("full_equivalence").bool());
+    assert_eq!(pair.get("equivalence_basis").string(), "tested_inputs");
+    assert!(pair.get("mismatches").array().is_empty());
+    assert!(pair.get("planned_cases").number() >= 24);
     let meas = report.get("measurements");
     let improvement = meas.get("improvement").float();
     assert!(improvement < 1.0, "improvement: {improvement}");
     assert!(meas.get("speedup").float() > 0.0);
     assert!(!meas.get("baseline").is_null());
 
-    // 3. accepted: быстрый кандидат против медленного baseline.
+    // 3. accepted: эквивалентный ускоренный кандидат против медленного baseline
+    //    (различие работы ~5x, выше шума и порога на обеих метриках).
     let slow = dir.join("slow.sl");
+    let fast = dir.join("fast.sl");
     std::fs::write(&slow, SLOW_BASELINE).unwrap();
+    std::fs::write(&fast, FAST_CANDIDATE).unwrap();
     let acc_json = dir.join("accepted.json");
     let out = run_loop(&[
-        "--levels",
-        "1",
-        "--sldiff-count",
-        "1",
         "--runs",
-        "3",
+        "5",
+        "--inputs",
+        "4",
+        "--max-spread",
+        "0.5",
+        "--noise-factor",
+        "1.0",
         "--out",
         acc_json.to_str().unwrap(),
-        "examples/exit42.sl",
+        fast.to_str().unwrap(),
         slow.to_str().unwrap(),
     ]);
     assert!(
@@ -855,52 +954,83 @@ fn opt_loop_script_gates_measure_accept_reject() {
         String::from_utf8_lossy(&out.stderr)
     );
     let report = parse_json(&std::fs::read_to_string(&acc_json).unwrap());
+    assert_eq!(report.get("schema_version").number(), 2);
     assert_eq!(report.get("status").string(), "accepted");
     assert_eq!(report.get("reason").string(), "accepted");
     assert_eq!(report.get("exit_code").number(), 0);
-    assert!(report.get("gates").get("outputs").get("ok").bool());
+    assert!(!report.get("full_equivalence").bool());
+    assert_eq!(report.get("equivalence_basis").string(), "tested_inputs");
+    let gates = report.get("gates");
+    assert!(gates.get("pair").get("ok").bool());
+    assert_eq!(gates.get("pair").get("checked_cases").number(), 4);
+    assert_eq!(gates.get("pair").get("passed_cases").number(), 4);
+    assert!(gates.get("outputs").get("ok").bool());
+    assert!(!gates.get("compiler_sldiff").get("enabled").bool());
     let meas = report.get("measurements");
+    let improvement = meas.get("improvement").float();
     assert!(
-        meas.get("improvement").float() >= 0.02,
+        improvement >= 0.02,
         "improvement: {}",
         meas.get("improvement").float()
     );
     assert!(meas.get("speedup").float() > 1.0);
+    let noise = meas.get("noise");
+    assert!(noise.get("max_rel_spread").float() <= 0.5);
+    assert!(
+        improvement > noise.get("noise_margin").float(),
+        "improvement {improvement} должно превышать шумовой запас"
+    );
     assert_eq!(
         meas.get("baseline").get("exit_code").number(),
         42,
         "вывод и код baseline должны совпадать с кандидатом"
     );
+    assert_eq!(meas.get("candidate").get("exit_code").number(), 42);
 }
 
 #[test]
 fn opt_loop_script_gate_failures() {
     let dir = workdir("loop_gate");
-    // verify-гейт: time.now_ns → статус nondeterministic, не verified.
+    // Парный гейт: time.now_ns кандидата → статический nondeterministic,
+    // code 3, measurements не заполняются.
     let ndt = dir.join("ndt.sl");
     std::fs::write(&ndt, NONDETERMINISTIC).unwrap();
+    let exit42 = exit42_copy(&dir);
     let out_json = dir.join("gate.json");
     let out = run_loop(&[
-        "--levels",
-        "1",
-        "--sldiff-count",
-        "1",
         "--runs",
         "1",
         "--out",
         out_json.to_str().unwrap(),
         ndt.to_str().unwrap(),
+        &exit42,
     ]);
     assert_eq!(out.status.code(), Some(3));
     let report = parse_json(&std::fs::read_to_string(&out_json).unwrap());
+    assert_eq!(report.get("schema_version").number(), 2);
     assert_eq!(report.get("status").string(), "gate_failed");
-    assert_eq!(report.get("reason").string(), "verify_failed");
+    assert_eq!(report.get("reason").string(), "pair_nondeterministic");
     assert_eq!(report.get("exit_code").number(), 3);
-    assert!(!report.get("gates").get("verify").get("ok").bool());
+    assert!(!report.get("full_equivalence").bool());
+    assert_eq!(report.get("equivalence_basis").string(), "tested_inputs");
+    let gates = report.get("gates");
+    assert!(gates.get("compile").get("ok").bool());
+    assert!(gates.get("pair").get("enabled").bool());
+    assert!(!gates.get("pair").get("ok").bool());
+    assert_eq!(gates.get("pair").get("status").string(), "nondeterministic");
     assert_eq!(
-        report.get("gates").get("verify").get("status").string(),
-        "nondeterministic"
+        gates.get("pair").get("reason").string(),
+        "candidate_static_nondeterministic"
     );
+    assert_eq!(gates.get("pair").get("exit_code").number(), 1);
+    assert!(!gates.get("outputs").get("ok").bool());
+    assert_eq!(
+        gates.get("outputs").get("basis").string(),
+        "slcmp_tested_inputs"
+    );
+    let pair = report.get("pair");
+    assert_eq!(pair.get("status").string(), "nondeterministic");
+    assert_eq!(pair.get("checked_cases").number(), 0);
     assert!(report.get("measurements").is_null());
 
     // Ошибки использования: нет файла кандидата, неверный уровень.

@@ -22,7 +22,7 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 718 (integration: 576, unit: 142)
+- tests: 725 (integration: 583, unit: 142)
 - test_files: 70
 - examples: 6
 - projects: 16
@@ -165,6 +165,20 @@
   L1–L6, совпадение вывода, медиана `taskset` (7 повторов), порог 2 %,
   JSON `optimization_loop`; документация — `docs/optimization-loop.md`.
   Новых преобразований и операций нет.
+* Измерительный контур отбора кандидатов (этап 63, E63-02, 27.12.2026):
+  `scripts/opt-loop.sh` (`scripts/opt_loop.py`) переведён на схему 2
+  (`schema_version: 2`, `kind: "optimization_loop"`): компиляция ELF,
+  парный семантический гейт `slcmp` при заданном baseline (эквивалентность
+  только на тестовых входах: `full_equivalence: false`, `equivalence_basis`
+  `"tested_inputs"`/`"not_checked"`, пользовательские `--cases`, `--inputs`
+  24 по умолчанию, `prog_args` как кейс `cli-args`, явный `--repro-dir`),
+  опциональный `--compiler-sldiff` (по умолчанию выключен), честный замер
+  `instructions` (`perf stat`) / `wall_ns` под `taskset` с шумовым контролем
+  (`--min-wall-ms` 30, `--max-spread` 0.10, `--noise-factor` 2.0) и
+  `measured_noisy` вместо `accepted`; коды 0 (`accepted`/`measured`),
+  1 (`rejected`/`measured_noisy`), 2 (CLI/IO), 3 (`gate_failed`); убийство
+  группы процессов по таймауту; документация — `docs/optimization-loop.md`,
+  `SPEC.md` §13.8.
 * Типизированное IR (этап 58, E58-01): `src/ir/` (`types`/`inst`/`block`/
   `builder`/`verify`/`dump`, позже `liveness.rs` E61-01) — `AST → IR` после
   `inline`/`vectorize` и верификация (типы, арность, определённость,

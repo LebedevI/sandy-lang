@@ -85,10 +85,15 @@ sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
 `target`, `options`, `summary` (`total`, `applied`, `rejected`),
 `optimizations[]` (заметки `vectorize` с `status`/`reason`/`category`/
 `strategy`/`span`/`loop_span`/…), `diagnostics[]`. Используется циклом
-подбора оптимизаций `scripts/opt-loop.sh` и `scripts/opt_loop.py`
-(гейты `--llm --verify --allow-exec`, `sldiff` L1–L6, совпадение вывода,
-медиана `taskset` из `--runs 7` прогонов по умолчанию, порог 2 %; детали —
-[`docs/optimization-loop.md`](../optimization-loop.md)).
+подбора оптимизаций `scripts/opt-loop.sh` и `scripts/opt_loop.py` (схема 2,
+`kind: "optimization_loop"`: компиляция ELF, парный гейт `slcmp` на наборе
+входов — только `equivalent_on_tested_inputs`, `full_equivalence: false`;
+опциональный `--compiler-sldiff` выключен по умолчанию; честный замер
+`instructions` (`perf stat`) / `wall_ns` под `taskset` из `--runs 7`
+прогонов по умолчанию с шумовым контролем `--min-wall-ms`/`--max-spread`/
+`--noise-factor`; коды 0/1/2/3, `measured_noisy` вместо `accepted` при шуме;
+детали — [`docs/optimization-loop.md`](../optimization-loop.md), `SPEC.md`
+§13.8).
 
 ## Практика
 

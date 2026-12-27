@@ -1966,8 +1966,8 @@ vectorize. Код 0 при `status: "ok"`, 1 при ошибке исходни�
   (`applied_masked`), `reduction` (`applied_reduction`), `scalar` (любой
   `rejected`).
 * `estimated_speedup` — всегда `null`: компилятор не выдаёт прогнозов;
-  выигрыш подтверждается только замером (`scripts/opt-loop.sh`,
-  [`docs/optimization-loop.md`](docs/optimization-loop.md)).
+  выигрыш подтверждается только замером (`scripts/opt-loop.sh`, схема 2,
+  §13.8, [`docs/optimization-loop.md`](docs/optimization-loop.md)).
 * `diagnostics[]` — диагностики схемы 3 (пусто при `status: "ok"`).
 * Флаг допустим только в JSON-режиме; без него — `E_CLI_USAGE`
   (`details.reason: "opt_report_requires_json_mode"`, `option:
@@ -2845,6 +2845,109 @@ JSON-объект отчёта (плюс перевод строки); при `-
 При успехе repro-файлы не создаются, `repro_dir: null`. Рабочий временный
 каталог `slcmp-work-…` с `.asm`, ELF и каталогами кейсов удаляется
 RAII-охранником при любом выходе.
+
+### 13.8. Измерительный контур отбора кандидатов opt-loop (схема 2)
+
+`scripts/opt-loop.sh` (обёртка `exec python3 scripts/opt_loop.py`) проверяет
+кандидата против baseline и измеряет его: компиляция ELF обеих сторон через
+`sandyc -o` (с `--bounds-check`, если задан флаг) → парный семантический гейт
+`slcmp` при заданном baseline (без baseline `gates.pair =
+{"enabled": false, "ok": null, "status": "skipped_no_baseline"}`, а
+`equivalence_basis: "not_checked"`) → опциональный `--compiler-sldiff` (гейт
+`sldiff` компилятора, по умолчанию **выключен**) → замер `--runs` повторов под
+`taskset -c <cpu>` и решение. Полное описание CLI и формул —
+[`docs/optimization-loop.md`](docs/optimization-loop.md), парный компаратор —
+§13.7.
+
+**CLI.** Позиционные `candidate`, `baseline?`; `prog_args` после `--`: все флаги `opt-loop` должны идти до `--`, а все элементы после первого `--` целиком передаются в `prog_args` и не разбираются как флаги.
+Флаги и дефолты: `--out opt-loop-report.json`, `--runs 7`, `--cpu 2`,
+`--threshold 0.02`, `--inputs 24`, `--seed 1`, `--cases FILE`,
+`--slcmp PATH`, `--sandyc PATH`, `--sldiff PATH`, `--compiler-sldiff`,
+`--levels 1-6`, `--sldiff-count 4`, `--sldiff-seed 9000`, `--model-check`,
+`--stderr-policy strict|ignore` (`strict`), `--metric auto|instructions|wall`
+(`auto`), `--min-wall-ms 30.0`, `--max-spread 0.10`, `--noise-factor 2.0`,
+`--bounds-check`, `--timeout-ms 5000`, `--repro-dir DIR` (по умолчанию
+`<out.parent>/<stem>-repro`), `--run-cwd DIR` (каталог запуска ELF при
+замере; по умолчанию cwd вызова). `--cases` имеет формат §13.7;
+`prog_args` добавляются первым кейсом `{"name": "cli-args", "argv": prog_args}`,
+затем кейсы `--cases`, затем `--inputs` сгенерированных кейсов по `--seed`.
+Ошибки CLI/IO, неверный `--levels` (вне `1..6`) и битый `--cases` — stderr,
+код **2**.
+
+**Парный гейт.** `slcmp` запускается с явным `--repro-dir` (repro переживает
+удаление временного каталога контура), таймаутом процесса
+`min(1800, max(120, planned_cases * timeout_ms/1000 * 3 + 60))` секунд и
+убийством группы процессов по таймауту. Код 0 и `status:
+"equivalent_on_tested_inputs"` → `gates.pair.ok: true`,
+`gates.outputs = {"ok": true, "basis": "slcmp_tested_inputs",
+"checked_cases": N}`. Код 1 → `gate_failed` (код 3), `measurements: null`:
+`mismatch` → `reason: "pair_mismatch"`; `nondeterministic` →
+`pair_nondeterministic`; `model_unsupported` → `pair_model_unsupported`;
+`unsupported` → `pair_unsupported`; `compile_error` → `reason` из `slcmp`
+(`baseline_compile_failed`/`candidate_compile_failed`); иначе
+`pair_gate_failed`. Код 2/таймаут/непарсящийся JSON → `pair_tool_error` (код
+3), `gates.pair.ok: false`, `stderr_preview`. `gates.pair` содержит
+`enabled`, `ok`, `status`, `reason`, `exit_code`, `checked_cases`,
+`passed_cases`, `mismatches`. Опциональный `gates.compiler_sldiff`: по
+умолчанию `{"enabled": false, "ok": null, "levels": []}`, при
+`--compiler-sldiff` — `{enabled: true, ok, count, seed, levels[{level, ok,
+fail, exit_code}]}`, провал — `gate_failed` /
+`compiler_sldiff_failed` (код 3).
+
+**Замер и шум.** Проба `taskset -c <cpu> perf stat -o <tmp> -e instructions --
+/bin/true` один раз на запуск даёт `perf_available` (bool). Метрика
+`instructions` (`perf stat -o <file> -e instructions`) при `perf_available`
+(в `auto`), иначе `wall_ns` (наносекунды Python вокруг `Popen`+`communicate`);
+`--metric wall` форсирует `wall_ns`, `--metric instructions` при недоступном
+`perf` откатывается на `wall_ns` (фактическая метрика — в
+`measurements.metric`). В режиме `instructions` на каждом шаге для каждой
+стороны выполняются два запуска в фиксированном порядке: сначала прямой запуск
+ELF без `perf` (его `returncode`/`stdout`/`stderr` — наблюдение стороны, его
+`wall_ns` — `median_wall_ns`), затем `perf stat -o <counter> -e instructions
+-- <ELF>` только для счётчика; `returncode` обёртки `perf` не используется ни
+в наблюдении, ни как критерий успеха (он нестабилен и не гарантирует код
+ребёнка). На каждом повторе сначала baseline, затем candidate;
+каждый запуск ограничен `--timeout-ms` с убийством группы процессов
+(`start_new_session` + `killpg`); таймаут — `gate_failed` /
+`measurement_timeout` (код 3), нечитаемый счётчик `perf` (нет числа
+`instructions` или есть `<not`) — `measurement_tool_error` (код 3).
+Наблюдения прямых запусков (вывод и код возврата) сторон обязаны быть
+одинаковы на всех повторах и между сторонами, иначе `output_mismatch` (код
+3). Редкие выбросы счётчика не фильтруются скрытыми порогами: медиана
+устойчива к одиночному выбросу, а выросший `rel_spread` выше `--max-spread`
+даёт `measured_noisy`. `rel_spread = (max-min)/median` (при `median <= 0` —
+бесконечный, в JSON
+`1e9`); `noise_margin = noise_factor * max(b_spread, c_spread)`;
+`required_improvement = max(threshold, noise_margin)`.
+
+**Решение.** Без baseline — `measured`/`measured` (код **0**). С baseline:
+(1) `wall_ns` и медиана baseline `< --min-wall-ms` → `measured_noisy` /
+`short_wall_runtime` (код **1**); (2) `max_rel_spread > --max-spread` →
+`measured_noisy` / `noisy_measurement` (код **1**); (3) `improvement =
+(base_median - cand_median)/base_median < --threshold` → `rejected` /
+`below_threshold` (код **1**); (4) `improvement <= max(1e-12, noise_factor *
+max_rel_spread)` → `measured_noisy` / `improvement_within_noise` (код **1**);
+(5) иначе `accepted` / `accepted` (код **0**). Коды возврата: `0` —
+accepted/measured; `1` — rejected/measured_noisy; `2` — ошибка CLI/IO; `3` —
+gate_failed.
+
+**JSON-отчёт** (`--out`): `schema_version: 2`, `kind:
+"optimization_loop"`, `status`, `reason`, `exit_code`, `candidate`,
+`baseline`, `threshold`, `full_equivalence: false`, `equivalence_basis`
+(`"tested_inputs"` при baseline, `"not_checked"` без него),
+`perf_available`, `gates` (`compile {ok, candidate, baseline, detail}`,
+`pair`, `compiler_sldiff`, `outputs {ok, basis, checked_cases}`), `pair`
+(полный отчёт `slcmp` `kind: "pair_compare"` или `null`), `measurements`
+(`null` до замера; иначе `{metric, runs, cpu, taskset, perf_available,
+candidate, baseline, noise, speedup, improvement}`). Сторона в
+`measurements`: `median`, `min`, `max`, `values` (в единицах `metric`),
+`exit_code`, `median_wall_ns`; для `wall_ns` дополнительно дубли `median_ns`
+и `runs_ns`. `noise`: `baseline_rel_spread`, `candidate_rel_spread`,
+`max_rel_spread`, `max_spread`, `noise_factor`, `noise_margin`,
+`required_improvement`. Эквивалентность никогда не называется полной
+(`full_equivalence: false`), среда запуска ограниченная, но не ОС-песочница
+(без seccomp/namespaces); `perf` может отсутствовать, тогда используется
+`wall_ns` с шумовыми порогами.
 
 ---
 

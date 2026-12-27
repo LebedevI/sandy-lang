@@ -182,12 +182,17 @@ cargo build --release
   `vectorize` с `reason`/`category`/`strategy` (`avx_256`/`masked`/
   `reduction`/`scalar`), `span`/`loop_span`, `target`, `summary`,
   `estimated_speedup: null`; артефактов нет. Альтернативу проверять и мерить
-  `scripts/opt-loop.sh [--out FILE] [--runs 7] [--cpu 2] [--threshold 0.02]
-  <candidate.sl> [<baseline.sl>]` — гейты `--llm --verify --allow-exec`
-  (только `verified`), `sldiff` L1–L6, совпадение вывода с baseline, медиана
-  `taskset`; коды 0 accepted/measured, 1 rejected (ниже порога), 2 ошибка
-  использования, 3 gate_failed; детали и границы (`full_equivalence: false`,
-  `memory_effects: not_compared`) — `docs/optimization-loop.md`. Принимать
+  `scripts/opt-loop.sh <candidate.sl> [<baseline.sl>] [флаги] [-- argv...]`
+  (схема 2, этап 63; все флаги строго до `--`): компиляция ELF → парный гейт
+  `slcmp` (при заданном baseline; `full_equivalence: false`,
+  `equivalence_basis: "tested_inputs"`, `--inputs`/`--seed`/`--cases`) →
+  опциональный `--compiler-sldiff` (по умолчанию выключен; случайный `sldiff`
+  в цикле не запускается) → замер `instructions` (`perf stat`; наблюдения и
+  `median_wall_ns` — из прямых запусков ELF) или `wall_ns` с шумовым контролем
+  (`--min-wall-ms`, `--max-spread`, `--noise-factor` → `measured_noisy`, не
+  `accepted`). Коды 0 `accepted`/`measured`, 1 `rejected`/`measured_noisy`,
+  2 ошибка использования, 3 `gate_failed`; детали и границы —
+  `docs/optimization-loop.md`, `SPEC.md` §13.8. Принимать
   правку только при `status: "accepted"`.
 - Верификация: `sandyc prog.sl --llm --verify` (модель, без запуска натива) или
   `--llm --verify --allow-exec` (только если политика исполнения это

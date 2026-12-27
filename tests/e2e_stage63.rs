@@ -1,7 +1,8 @@
-//! Этап 63 (E63-01): библиотечный запуск ELF с `argv`/`stdin`
-//! (`verify::run_elf_io_limited`) и парный компаратор `slcmp`.
+//! Этап 63 (E63-01, E63-02): библиотечный запуск ELF с `argv`/`stdin`
+//! (`verify::run_elf_io_limited`), парный компаратор `slcmp` и схема 2
+//! измерительного контура `opt-loop.sh` (`scripts/opt_loop.py`).
 //!
-//! Покрывает: argv/stdin/спецсимволы/NUL/лимиты в `run_elf_io_limited`;
+//! E63-01: argv/stdin/спецсимволы/NUL/лимиты в `run_elf_io_limited`;
 //! CLI и JSON-отчёт `slcmp`; формат `--cases` (`stdin`/`stdin_hex`/
 //! `files`/`files_hex`/`timeout_ms`, ошибки формата → код 2); «хитрый»
 //! кандидат (совпадает на штатном входе, расходится на других) и repro-пакет;
@@ -9,13 +10,21 @@
 //! `nondeterministic`; `--stderr-policy strict|ignore`; `--model` (сверка с
 //! `slref`, пропуск непустого stdin, `model_unsupported`); `compile_error`;
 //! `--bounds-check`; `--report`.
+//!
+//! E63-02: контур схемы 2 (`schema_version: 2`): «хитрый» кандидат ловится
+//! парным гейтом `slcmp` (код 3, `pair_mismatch`, repro переживает запуск);
+//! шумный/короткий wall-замер — `measured_noisy` (код 1), а не `accepted`;
+//! `run_group` убивает группу процессов по таймауту; `--compiler-sldiff`
+//! выключен по умолчанию и работает при явном включении; пользовательский
+//! `--cases` и `prog_args` объединяются в плановые кейсы `slcmp`; лимит
+//! baseline даёт `pair_unsupported`; таймаут замера — `measurement_timeout`.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sandyc::ast::Program;
 use sandyc::verify::{
@@ -99,6 +108,13 @@ impl Json {
     fn number(&self) -> u64 {
         match self {
             Json::Number(value) => *value as u64,
+            _ => panic!("ожидалось число: {self:?}"),
+        }
+    }
+
+    fn float(&self) -> f64 {
+        match self {
+            Json::Number(value) => *value,
             _ => panic!("ожидалось число: {self:?}"),
         }
     }
@@ -1533,4 +1549,716 @@ fn slcmp_detects_nondeterministic_op_in_imported_helper() {
         report.get("reason").string()
     );
     assert_eq!(report.get("checked_cases").number(), 0);
+}
+
+// ===========================================================================
+// E63-02: контур схемы 2 (scripts/opt-loop.sh)
+// ===========================================================================
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn run_loop(args: &[&str]) -> Output {
+    Command::new(repo_root().join("scripts/opt-loop.sh"))
+        .current_dir(repo_root())
+        .args(args)
+        .output()
+        .expect("scripts/opt-loop.sh не запустился")
+}
+
+fn loop_report(path: &Path) -> Json {
+    parse_json(&fs::read_to_string(path).expect("JSON-отчёт opt-loop"))
+}
+
+// Копия examples/exit42.sl в каталог теста: sandyc пишет .asm/.o рядом с
+// исходником, поэтому параллельные тесты не должны компилировать общий файл.
+fn exit42_copy(tmp: &Tmp) -> String {
+    let dst = tmp.join("exit42.sl");
+    fs::copy(repo_root().join("examples/exit42.sl"), &dst).expect("копия exit42.sl");
+    dst.to_str().unwrap().to_string()
+}
+
+const ARGV_SQUARE_BASE: &str = r#"
+(fn atoi ((p ptr)) i64
+  (let (i i64) 0)
+  (let (n i64) 0)
+  (let (c i64) 0)
+  (while (i64.ne (load.u8 p i) 0)
+    (set c (i64.sub (load.u8 p i) 48))
+    (if (i64.lt c 0) (ret n))
+    (if (i64.gt c 9) (ret n))
+    (set n (i64.add (i64.mul n 10) c))
+    (set i (i64.add i 1)))
+  (ret n))
+
+(fn _start () void
+  (let (n i64) 5)
+  (if (i64.gt (sys.argc) 1)
+    (set n (call atoi (sys.argv 1))))
+  (print.i64 (i64.add (i64.mul n n) 1))
+  (sys.exit 0))
+"#;
+
+const ARGV_SQUARE_TRICKY: &str = r#"
+(fn atoi ((p ptr)) i64
+  (let (i i64) 0)
+  (let (n i64) 0)
+  (let (c i64) 0)
+  (while (i64.ne (load.u8 p i) 0)
+    (set c (i64.sub (load.u8 p i) 48))
+    (if (i64.lt c 0) (ret n))
+    (if (i64.gt c 9) (ret n))
+    (set n (i64.add (i64.mul n 10) c))
+    (set i (i64.add i 1)))
+  (ret n))
+
+(fn _start () void
+  (let (n i64) 5)
+  (if (i64.gt (sys.argc) 1)
+    (set n (call atoi (sys.argv 1))))
+  (if (i64.eq n 5)
+    (print.i64 (i64.add (i64.mul n n) 1))
+    (else (print.i64 (i64.mul n n))))
+  (sys.exit 0))
+"#;
+
+// Эквивалентная пара с той же семантикой (переписана через цикл/функцию):
+// используется для проверки пользовательских --cases и prog_args.
+const ARGV_SQUARE_EQUIVALENT: &str = r#"
+(fn atoi ((p ptr)) i64
+  (let (i i64) 0)
+  (let (n i64) 0)
+  (let (c i64) 0)
+  (while (i64.eq 1 1)
+    (set c (i64.sub (load.u8 p i) 48))
+    (if (i64.lt c 0) (ret n))
+    (if (i64.gt c 9) (ret n))
+    (set n (i64.add (i64.mul n 10) c))
+    (set i (i64.add i 1)))
+  (ret n))
+
+(fn calc ((n i64)) i64
+  (ret (i64.add (i64.mul n n) 1)))
+
+(fn _start () void
+  (let (n i64) 5)
+  (if (i64.gt (sys.argc) 1)
+    (set n (call atoi (sys.argv 1))))
+  (print.i64 (call calc n))
+  (sys.exit 0))
+"#;
+
+// Зонд аргументов: exit 7, если argv[2] ровно "--" (второй разделитель
+// сохранён в prog_args), иначе exit 0.
+const DASHDASH_PROBE: &str = r#"
+(fn is_dashdash ((p ptr)) i64
+  (let (b0 i64) (load.u8 p 0))
+  (let (b1 i64) (load.u8 p 1))
+  (let (b2 i64) (load.u8 p 2))
+  (if (i64.ne b0 45) (ret 0))
+  (if (i64.ne b1 45) (ret 0))
+  (if (i64.ne b2 0) (ret 0))
+  (ret 1))
+
+(fn _start () void
+  (let (code i64) 0)
+  (if (i64.gt (sys.argc) 2)
+    (set code (i64.mul (call is_dashdash (sys.argv 2)) 7)))
+  (sys.exit code))
+"#;
+
+#[test]
+fn opt_loop_tricky_candidate_rejected_with_repro() {
+    let tmp = Tmp::new("tricky-loop");
+    let base_sl = tmp.join("base.sl");
+    let cand_sl = tmp.join("cand.sl");
+    write(&base_sl, ARGV_SQUARE_BASE);
+    write(&cand_sl, ARGV_SQUARE_TRICKY);
+    let cases = tmp.join("cases.json");
+    write(
+        &cases,
+        r#"{"cases":[{"name":"default"},{"argv":["2"]},{"argv":["3"]},{"argv":["7"]}]}"#,
+    );
+
+    // Свойство «хитрого» кандидата: на штатном входе (пустой argv) вывод
+    // совпадает, а минимум на трёх других входах различается.
+    let base_elf = build_elf(tmp.path(), "tricky_base", ARGV_SQUARE_BASE);
+    let cand_elf = build_elf(tmp.path(), "tricky_cand", ARGV_SQUARE_TRICKY);
+    let run_out = |elf: &Path, args: &[&str]| -> Vec<u8> {
+        Command::new(elf)
+            .args(args)
+            .output()
+            .expect("запуск ELF")
+            .stdout
+    };
+    assert_eq!(
+        run_out(&base_elf, &[]),
+        run_out(&cand_elf, &[]),
+        "на пустом argv кандидат обязан совпадать (старый одноточечный тест прошёл бы)"
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out(&base_elf, &[])), "26\n");
+    let mut differing = 0;
+    for arg in ["2", "3", "7"] {
+        assert_ne!(
+            run_out(&base_elf, &[arg]),
+            run_out(&cand_elf, &[arg]),
+            "на argv={arg} вывод обязан различаться"
+        );
+        differing += 1;
+    }
+    assert!(differing >= 3);
+
+    let out_json = tmp.join("report.json");
+    let repro = tmp.join("repro");
+    let out = run_loop(&[
+        "--cases",
+        cases.to_str().unwrap(),
+        "--inputs",
+        "8",
+        "--runs",
+        "3",
+        "--repro-dir",
+        repro.to_str().unwrap(),
+        "--out",
+        out_json.to_str().unwrap(),
+        cand_sl.to_str().unwrap(),
+        base_sl.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = loop_report(&out_json);
+    assert_eq!(report.get("schema_version").number(), 2);
+    assert_eq!(report.get("kind").string(), "optimization_loop");
+    assert_eq!(report.get("status").string(), "gate_failed");
+    assert_eq!(report.get("reason").string(), "pair_mismatch");
+    assert_eq!(report.get("exit_code").number(), 3);
+    assert!(!report.get("full_equivalence").bool());
+    assert_eq!(report.get("equivalence_basis").string(), "tested_inputs");
+    assert!(report.get("measurements").is_null());
+    let pair_gate = report.get("gates").get("pair");
+    assert!(pair_gate.get("enabled").bool());
+    assert!(!pair_gate.get("ok").bool());
+    assert_eq!(pair_gate.get("status").string(), "mismatch");
+    assert!(pair_gate.get("checked_cases").number() >= 1);
+    assert!(!pair_gate.get("mismatches").array().is_empty());
+    assert!(!report.get("gates").get("outputs").get("ok").bool());
+    assert_eq!(
+        report.get("gates").get("outputs").get("basis").string(),
+        "slcmp_tested_inputs"
+    );
+    let pair = report.get("pair");
+    assert!(!pair.get("full_equivalence").bool());
+    assert!(!pair.get("mismatches").array().is_empty());
+
+    // Repro-пакет лежит по явному --repro-dir и пережил удаление временного
+    // каталога opt-loop; в case.json — сбойный argv.
+    assert!(repro.is_dir(), "нет каталога repro {}", repro.display());
+    for name in [
+        "case.json",
+        "baseline.stdout",
+        "baseline.stderr",
+        "candidate.stdout",
+        "candidate.stderr",
+        "report.txt",
+    ] {
+        assert!(repro.join(name).is_file(), "нет repro-файла {name}");
+    }
+    assert_eq!(pair.get("repro_dir").string(), repro.to_str().unwrap());
+    let case_json = parse_json(&fs::read_to_string(repro.join("case.json")).unwrap());
+    assert_eq!(case_json.get("argv").strings(), vec!["2"]);
+    let report_txt = fs::read_to_string(repro.join("report.txt")).unwrap();
+    assert!(report_txt.contains("stdout_mismatch"));
+}
+
+#[test]
+fn opt_loop_noisy_short_wall_is_measured_noisy() {
+    let tmp = Tmp::new("noisy-wall");
+    let exit42 = exit42_copy(&tmp);
+    let out_json = tmp.join("report.json");
+    // Один и тот же exit42 в wall-режиме с порогом 0: даже без улучшения
+    // короткий (< --min-wall-ms 30) замер обязан быть measured_noisy (код 1),
+    // а не accepted.
+    let out = run_loop(&[
+        "--metric",
+        "wall",
+        "--threshold",
+        "0.0",
+        "--runs",
+        "5",
+        "--out",
+        out_json.to_str().unwrap(),
+        &exit42,
+        &exit42,
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = loop_report(&out_json);
+    assert_eq!(report.get("schema_version").number(), 2);
+    assert_eq!(report.get("status").string(), "measured_noisy");
+    assert_eq!(report.get("reason").string(), "short_wall_runtime");
+    assert_eq!(report.get("exit_code").number(), 1);
+    assert!(!report.get("full_equivalence").bool());
+    assert!(report.get("gates").get("pair").get("ok").bool());
+    let meas = report.get("measurements");
+    assert_eq!(meas.get("metric").string(), "wall_ns");
+    let base_med_ns = meas.get("baseline").get("median_ns").number();
+    assert!(
+        base_med_ns < 30_000_000,
+        "медиана wall exit42 обязана быть < 30 мс: {base_med_ns} нс"
+    );
+    let noise = meas.get("noise");
+    assert_eq!(noise.get("max_spread").float(), 0.10);
+    assert_eq!(noise.get("noise_factor").float(), 2.0);
+    assert!(!noise.get("max_rel_spread").is_null());
+}
+
+#[test]
+fn opt_loop_timeout_kills_process_group() {
+    let tmp = Tmp::new("timeout-group");
+    let runner = tmp.join("run_group_probe.py");
+    write(
+        &runner,
+        r#"
+import importlib.util, json, sys, time
+spec = importlib.util.spec_from_file_location("opt_loop", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+pidfile = sys.argv[2]
+child = "import os,time; open(%r,'w').write(str(os.getpid())); time.sleep(60)" % pidfile
+started = time.monotonic()
+res = m.run_group(["python3", "-c", child], 0.3, None)
+print(json.dumps({
+    "elapsed": time.monotonic() - started,
+    "timed_out": res["timed_out"],
+    "rc": res["returncode"],
+}))
+"#,
+    );
+    let pidfile = tmp.join("child.pid");
+    let script = repo_root().join("scripts/opt_loop.py");
+    let out = Command::new("python3")
+        .arg(&runner)
+        .arg(&script)
+        .arg(&pidfile)
+        .output()
+        .expect("python3 probe");
+    assert!(
+        out.status.success(),
+        "probe: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result = parse_json(String::from_utf8(out.stdout).unwrap().trim());
+    assert!(result.get("timed_out").bool(), "ожидался таймаут");
+    assert!(
+        result.get("elapsed").float() < 5.0,
+        "run_group завис: {} с",
+        result.get("elapsed").float()
+    );
+    assert!(result.get("rc").float() < 0.0, "процесс обязан быть убит");
+    let pid_text = fs::read_to_string(&pidfile).expect("pid-файл потомка");
+    let pid = pid_text.trim().to_string();
+    assert!(!pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()));
+    let proc_entry = PathBuf::from("/proc").join(&pid);
+    let mut gone = false;
+    for _ in 0..40 {
+        if !proc_entry.exists() {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(gone, "дочерний процесс {pid} остался жив после таймаута");
+
+    // Таймаут одиночного замера ELF: бесконечный цикл без baseline →
+    // gate_failed measurement_timeout (код 3), процесс не зависает.
+    let loop_sl = tmp.join("loop.sl");
+    write(
+        &loop_sl,
+        r#"
+(fn _start () void
+  (let (i i64) 0)
+  (while (i64.eq i i)
+    (set i (i64.add i 1)))
+  (sys.exit 0))
+"#,
+    );
+    let loop_json = tmp.join("loop.json");
+    let started = Instant::now();
+    let out = run_loop(&[
+        "--timeout-ms",
+        "200",
+        "--runs",
+        "1",
+        "--out",
+        loop_json.to_str().unwrap(),
+        loop_sl.to_str().unwrap(),
+    ]);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "opt-loop завис на таймауте замера: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(out.status.code(), Some(3));
+    let report = loop_report(&loop_json);
+    assert_eq!(report.get("status").string(), "gate_failed");
+    assert_eq!(report.get("reason").string(), "measurement_timeout");
+    assert_eq!(report.get("exit_code").number(), 3);
+    assert!(!report.get("gates").get("pair").get("enabled").bool());
+    assert!(!report.get("measurements").is_null());
+}
+
+#[test]
+fn opt_loop_compiler_sldiff_is_optional() {
+    let tmp = Tmp::new("sldiff-opt");
+    let exit42 = exit42_copy(&tmp);
+    // Без --compiler-sldiff даже несуществующий --sldiff не вызывается:
+    // гейты компиляции и пары проходят, итог — rejected по порогу 1.0.
+    let base_json = tmp.join("base.json");
+    let out = run_loop(&[
+        "--sldiff",
+        "/nonexistent/sldiff-binary",
+        "--runs",
+        "3",
+        "--threshold",
+        "1.0",
+        "--min-wall-ms",
+        "0",
+        "--max-spread",
+        "1000",
+        "--out",
+        base_json.to_str().unwrap(),
+        &exit42,
+        &exit42,
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = loop_report(&base_json);
+    assert_eq!(report.get("status").string(), "rejected");
+    assert_eq!(report.get("reason").string(), "below_threshold");
+    assert!(report.get("gates").get("pair").get("ok").bool());
+    let sldiff_gate = report.get("gates").get("compiler_sldiff");
+    assert!(!sldiff_gate.get("enabled").bool());
+    assert!(sldiff_gate.get("ok").is_null());
+    assert!(sldiff_gate.get("levels").array().is_empty());
+
+    // С --compiler-sldiff запускается реальный sldiff (1 уровень, 1 seed),
+    // гейт зелёный, итог по-прежнему rejected после всех гейтов.
+    let sldiff_bin = env!("CARGO_BIN_EXE_sldiff");
+    let with_json = tmp.join("with.json");
+    let out = run_loop(&[
+        "--compiler-sldiff",
+        "--levels",
+        "1",
+        "--sldiff-count",
+        "1",
+        "--sldiff-seed",
+        "9000",
+        "--sldiff",
+        sldiff_bin,
+        "--runs",
+        "3",
+        "--threshold",
+        "1.0",
+        "--min-wall-ms",
+        "0",
+        "--max-spread",
+        "1000",
+        "--out",
+        with_json.to_str().unwrap(),
+        &exit42,
+        &exit42,
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = loop_report(&with_json);
+    assert_eq!(report.get("status").string(), "rejected");
+    assert_eq!(report.get("reason").string(), "below_threshold");
+    let sldiff_gate = report.get("gates").get("compiler_sldiff");
+    assert!(sldiff_gate.get("enabled").bool());
+    assert!(sldiff_gate.get("ok").bool());
+    assert_eq!(sldiff_gate.get("count").number(), 1);
+    assert_eq!(sldiff_gate.get("seed").number(), 9000);
+    let levels = sldiff_gate.get("levels").array();
+    assert_eq!(levels.len(), 1);
+    assert_eq!(levels[0].get("level").number(), 1);
+    assert_eq!(levels[0].get("ok").number(), 1);
+    assert_eq!(levels[0].get("fail").number(), 0);
+}
+
+#[test]
+fn opt_loop_user_cases_and_prog_args_count_planned_cases() {
+    let tmp = Tmp::new("user-cases");
+    let base_sl = tmp.join("base.sl");
+    let cand_sl = tmp.join("cand.sl");
+    write(&base_sl, ARGV_SQUARE_BASE);
+    write(&cand_sl, ARGV_SQUARE_EQUIVALENT);
+    let cases = tmp.join("cases.json");
+    write(
+        &cases,
+        r#"[{"name":"two","argv":["2"]},{"name":"three","argv":["3"]}]"#,
+    );
+
+    let out_json = tmp.join("cases.json.out");
+    let out = run_loop(&[
+        "--cases",
+        cases.to_str().unwrap(),
+        "--inputs",
+        "5",
+        "--runs",
+        "2",
+        "--threshold",
+        "1.0",
+        "--min-wall-ms",
+        "0",
+        "--max-spread",
+        "1000",
+        "--out",
+        out_json.to_str().unwrap(),
+        cand_sl.to_str().unwrap(),
+        base_sl.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = loop_report(&out_json);
+    assert_eq!(report.get("status").string(), "rejected");
+    let pair = report.get("pair");
+    assert_eq!(pair.get("status").string(), "equivalent_on_tested_inputs");
+    assert_eq!(pair.get("planned_cases").number(), 7);
+    assert_eq!(pair.get("checked_cases").number(), 7);
+    assert_eq!(pair.get("passed_cases").number(), 7);
+    assert_eq!(
+        report
+            .get("gates")
+            .get("pair")
+            .get("checked_cases")
+            .number(),
+        7
+    );
+    assert!(!pair.get("full_equivalence").bool());
+
+    // prog_args после -- добавляются первым кейсом cli-args: 1 + --inputs 2.
+    let args_json = tmp.join("args.out.json");
+    let out = run_loop(&[
+        "--inputs",
+        "2",
+        "--runs",
+        "2",
+        "--threshold",
+        "1.0",
+        "--min-wall-ms",
+        "0",
+        "--max-spread",
+        "1000",
+        "--out",
+        args_json.to_str().unwrap(),
+        cand_sl.to_str().unwrap(),
+        base_sl.to_str().unwrap(),
+        "--",
+        "7",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let report = loop_report(&args_json);
+    assert_eq!(report.get("status").string(), "rejected");
+    let pair = report.get("pair");
+    assert_eq!(pair.get("planned_cases").number(), 3);
+    assert_eq!(pair.get("checked_cases").number(), 3);
+    assert_eq!(pair.get("passed_cases").number(), 3);
+}
+
+// Регрессия REMAINDER: флаги opt-loop после позиционных candidate/baseline
+// не должны попадать в prog_args (иначе --out игнорируется, а флаги утекают
+// в argv программы); всё после первого `--` целиком идёт в prog_args.
+#[test]
+fn opt_loop_options_after_positionals_not_swallowed_by_prog_args() {
+    let tmp = Tmp::new("options-after-positionals");
+    let exit42 = exit42_copy(&tmp);
+    // Последний доступный CPU, а не дефолтный 2: wall-замер не должен
+    // отбирать ядро у параллельных инструкционных замеров других тестов.
+    let cpu = std::thread::available_parallelism()
+        .map(|n| n.get().saturating_sub(1))
+        .unwrap_or(0)
+        .to_string();
+
+    let out_json = tmp.join("after.json");
+    let out = run_loop(&[
+        &exit42,
+        &exit42,
+        "--out",
+        out_json.to_str().unwrap(),
+        "--runs",
+        "3",
+        "--inputs",
+        "5",
+        "--metric",
+        "wall",
+        "--cpu",
+        &cpu,
+        "--threshold",
+        "1.0",
+        "--min-wall-ms",
+        "0",
+        "--max-spread",
+        "1000",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out_json.is_file(),
+        "отчёт обязан лежать по --out, а не в opt-loop-report.json cwd"
+    );
+    let report = loop_report(&out_json);
+    assert_eq!(report.get("status").string(), "rejected");
+    assert_eq!(report.get("reason").string(), "below_threshold");
+    assert_eq!(report.get("threshold").float(), 1.0);
+    assert_eq!(report.get("measurements").get("metric").string(), "wall_ns");
+    let pair = report.get("pair");
+    assert_eq!(pair.get("planned_cases").number(), 5);
+    assert_eq!(pair.get("checked_cases").number(), 5);
+    assert_eq!(
+        report
+            .get("gates")
+            .get("pair")
+            .get("checked_cases")
+            .number(),
+        5
+    );
+
+    // После первого `--` — prog_args программы, даже начинающиеся с `--`:
+    // добавляется ровно один кейс cli-args (1 + --inputs 5). Второй `--`
+    // остаётся честным аргументом программы (argv[2] == "--" → exit 7).
+    let probe_sl = tmp.join("probe.sl");
+    write(&probe_sl, DASHDASH_PROBE);
+    let probe_arg = probe_sl.to_str().unwrap();
+    let dash_json = tmp.join("after-dash.json");
+    let out = run_loop(&[
+        probe_arg,
+        probe_arg,
+        "--out",
+        dash_json.to_str().unwrap(),
+        "--runs",
+        "3",
+        "--inputs",
+        "5",
+        "--metric",
+        "wall",
+        "--cpu",
+        &cpu,
+        "--threshold",
+        "1.0",
+        "--min-wall-ms",
+        "0",
+        "--max-spread",
+        "1000",
+        "--",
+        "--flag-like",
+        "--",
+        "bar",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = loop_report(&dash_json);
+    assert_eq!(report.get("status").string(), "rejected");
+    let pair = report.get("pair");
+    assert_eq!(pair.get("planned_cases").number(), 6);
+    assert_eq!(pair.get("checked_cases").number(), 6);
+    assert_eq!(
+        report
+            .get("gates")
+            .get("pair")
+            .get("checked_cases")
+            .number(),
+        6
+    );
+    let measurements = report.get("measurements");
+    assert_eq!(measurements.get("candidate").get("exit_code").number(), 7);
+    assert_eq!(measurements.get("baseline").get("exit_code").number(), 7);
+}
+
+#[test]
+fn opt_loop_baseline_limit_maps_to_pair_unsupported() {
+    let tmp = Tmp::new("baseline-limit");
+    let exit42 = exit42_copy(&tmp);
+    let loop_sl = tmp.join("loop.sl");
+    write(
+        &loop_sl,
+        r#"
+(fn _start () void
+  (let (i i64) 0)
+  (while (i64.eq i i)
+    (set i (i64.add i 1)))
+  (sys.exit 0))
+"#,
+    );
+    let out_json = tmp.join("unsupported.json");
+    let out = run_loop(&[
+        "--timeout-ms",
+        "200",
+        "--inputs",
+        "1",
+        "--runs",
+        "1",
+        "--out",
+        out_json.to_str().unwrap(),
+        &exit42,
+        loop_sl.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = loop_report(&out_json);
+    assert_eq!(report.get("schema_version").number(), 2);
+    assert_eq!(report.get("status").string(), "gate_failed");
+    assert_eq!(report.get("reason").string(), "pair_unsupported");
+    assert_eq!(report.get("exit_code").number(), 3);
+    assert!(!report.get("full_equivalence").bool());
+    assert_eq!(report.get("equivalence_basis").string(), "tested_inputs");
+    assert!(report.get("measurements").is_null());
+    let pair_gate = report.get("gates").get("pair");
+    assert!(pair_gate.get("enabled").bool());
+    assert!(!pair_gate.get("ok").bool());
+    assert_eq!(pair_gate.get("status").string(), "unsupported");
+    assert_eq!(pair_gate.get("reason").string(), "baseline_limit_timeout");
+    let pair = report.get("pair");
+    assert_eq!(pair.get("status").string(), "unsupported");
+    assert_eq!(pair.get("reason").string(), "baseline_limit_timeout");
 }
