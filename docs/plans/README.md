@@ -9,14 +9,16 @@
 недоверенного ввода, объяснимость оптимизаций, MCP-интеграция и `docs/ai/*`
 с итоговой приёмкой; этапы **46–53 завершены** (этап 53 — [`stage-53.md`](stage-53.md),
 завершён 26.12.2026, релиз v3.1.0), дорожная карта AI-native выполнена;
-этап **54** завершён 26.12.2026 (E54-01…E54-08); следующий этап не назначен.
-Этап **61 «Глобальный аллокатор регистров (Linear Scan)» заведён 26.12.2026**
-(план — [`stage-61.md`](stage-61.md)): подэтапы **E61-01…E61-05 запланированы
-(не начаты)** — liveness и Live Intervals на IR (`src/ir/liveness.rs`), пулы
-caller/callee-saved и клобберы (`src/target/`, `abi.rs`), Linear Scan со spill
-(`src/backend/x86_64/regalloc.rs`), перевод `lower.rs`/`codegen.rs` на
-`RegAllocMap` и удаление `CAP_SCHEDULE`/`promoted`/LIFO-скретч-пула,
-замеры/документация. Нумерация: этап 60 по
+этап **54** завершён 26.12.2026 (E54-01…E54-08); этап **61** (план —
+[`stage-61.md`](stage-61.md)) **завершён 27.12.2026**: E61-01…E61-05 закрыты —
+liveness и Live Intervals на IR (`src/ir/liveness.rs`), регистровые пулы и
+клобберы (`src/target/`, `abi.rs`, `spec_version` 4 → 5 с ключом `registers`),
+Linear Scan со spill и hole-aware интервалами (`src/backend/x86_64/regalloc.rs`),
+эмиттер `emit_ra.rs` по `RegAllocMap` и удаление старого механизма кодогена
+(`CAP_SCHEDULE`/продвижение слотов/LIFO-скретч-пул; `E_CODEGEN` исключён из
+публичного каталога — 22 кода / 18 `kind`), 624 теста, `check.py` 7/7,
+`sldiff` L1–L6 900/900, `--dump-spec` 38 792 Б sha256 `c4dda67d…`, сводный
+sha256 29 `.asm` `0c9e1d40…`; следующий этап не назначен. Нумерация: этап 60 по
 [`../architecture/multi-target-design.md`](../architecture/multi-target-design.md)
 остаётся за ARM64/NEON.
 Этап **59 «Разделение документации и универсальные `vec.*` операции» завершён
@@ -197,7 +199,7 @@ benchmark-инфраструктура» завершён 21.12.2026.
 | [57](stage-57.md) | Optimization Report и измерительный контур для LLM | Завершён 24.12.2026; `--llm --opt-report` (схема 1), `scripts/opt-loop.sh`, `docs/optimization-loop.md`, 454 теста, 67 suites |
 | [58](stage-58.md) | Typed IR и перенос оптимизаций | Завершён 25.12.2026; IR-путь единственный и по умолчанию (`src/ir/` + `lower.rs`), AST-кодоген/AST-оптимизации/флаг `--ir` удалены; 498 тестов, 68 suites |
 | [59](stage-59.md) | Разделение документации и универсальные `vec.*` операции | Завершён 25.12.2026; три контракта `SPEC.md`, ADR-001 и переносимые `vec.*`, схема 4, 519 тестов, 70 suites (E59-01 и E59-02) |
-| [61](stage-61.md) | Глобальный аллокатор регистров (Linear Scan) вместо продвижения слотов | Запланирован (заведён 26.12.2026); E61-01…E61-05: `src/ir/liveness.rs`, пулы caller/callee-saved, `src/backend/x86_64/regalloc.rs`, перевод `lower.rs`/`codegen.rs`; этап 60 — ARM64 по RFC |
+| [61](stage-61.md) | Глобальный аллокатор регистров (Linear Scan) вместо продвижения слотов | Завершён 27.12.2026; E61-01…E61-05: `src/ir/liveness.rs`, пулы caller/callee-saved и клобберы, `src/backend/x86_64/regalloc.rs` (Linear Scan + spill), `emit_ra.rs` по `RegAllocMap`, удаление `CAP_SCHEDULE`/промоции/LIFO-скретч-пула; 624 теста, `--dump-spec` схема 5 (38 792 Б), `check.py` 7/7, `sldiff` 900/900; этап 60 — ARM64 по RFC |
 
 Новые этапы добавляются по шаблону имени `stage-N.md` и регистрируются в этой
 таблице. Фактические результаты записываются в [`docs/results.md`](../results.md).

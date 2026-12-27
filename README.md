@@ -70,8 +70,8 @@ echo $?    # 45 — сумма чисел от 0 до 9
 
 | Файл | Строк | Что делает |
 |---|---|---|
-| `src/target/mod.rs` | — | описание цели сборки (этап 55): `TargetDescription`, `Registers`, `active()`, `display()`; модуль `sandybridge` — единственное место с фактами цели |
-| `src/target/sandybridge.rs` | — | профиль Sandy Bridge: `SANDYBRIDGE` (features/forbidden, 256 бит, кэш-линия 64 Б, ABI, NASM, заголовок `.asm`) и регистровые пулы `INT_POOL*`/`VEC_POOL` |
+| `src/target/mod.rs` | — | описание цели сборки (этап 55): `TargetDescription`, `Registers`, `PhysReg`, `RegClass` (E61-01), `active()`, `display()`; модуль `sandybridge` — единственное место с фактами цели |
+| `src/target/sandybridge.rs` | — | профиль Sandy Bridge: `SANDYBRIDGE` (features/forbidden, 256 бит, кэш-линия 64 Б, ABI, NASM, заголовок `.asm`) и регистровые пулы: `PhysReg` с формами 64/32/16/8, `GPR_ALL` (14: 9 caller-saved + 5 callee-saved), скретч `GPR_SCRATCH` (`rcx`/`r11`), `VEC_CALLER_SAVED`/`VEC_SCRATCH` (`xmm14`/`xmm15`), исторический `INT_POOL*` (9 caller-saved) |
 | `src/lexer.rs` | — | токены: числа (`0x`/`0b`), строки с escape, комментарии `;` |
 | `src/ast.rs` | — | типы и узлы AST |
 | `src/parser.rs` | 535 | рекурсивный разбор S-выражений; восстановление по балансу скобок (одна диагностика на битую форму) |
@@ -81,13 +81,15 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/vec.rs` | 162 | переносимые операции `vec.*` (E59-02, ADR-001): имена, арность, `ELEM_TYPES`, `concrete_sig`, схема `params`/`result`, `elem(T)` |
 | `src/spec.rs` | 897 | versioned JSON-манифест схемы 5: типы, операции с категориями (у `vec.*` — параметрический вид `T`/`elem(T)`, `type_parameter`/`type_arguments`), каталоги, грамматика, семантика, память, лимиты (включая `verification`), автовекторизация, неподдерживаемое, `capabilities`, регистровые пулы цели (`registers`); `pub(crate)`-построители секций |
 | `src/context.rs` | 735 | контекстная помощь LLM (этап 48): глобальный и локальный контекст `--context` (схема 1), 5 проверяемых примеров (пример `vec8f_loop` — на переносимых `vec.*`), бюджет токенов `ceil(len/4)` и усечение, `--dump-capabilities` |
-| `src/ir/` | 8 892 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла, `defer_latch_increment`); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями; журналы объяснений (E51-01): `loops::analyze_explained`/`run_explained` (`LoopExplanation`: `affected`/`target_forms`/`alias`/`alias_checked`), `inline::run_logged` (`InlineSite`), `opt::optimize_logged` (`PassSite`, 6 стабильных id проходов) |
+| `src/ir/` | 10 153 | типизированное IR (этап 58): `types.rs`/`inst.rs`/`block.rs`/`builder.rs`/`verify.rs`/`dump.rs` — `AST → IR` (явное присваивание, CFG, `if`/`while`/`Spawn`), верификатор (типы, определённость, достижимость, арность, запрещённые целью операции), детерминированный дамп; `liveness.rs` (E61-01) — liveness и Live Intervals на IR (сегменты с «дырами», `crosses_call`, точки клобберов, `RegClass` цели); `opt.rs` (E58-03) — IR-проходы `vec_swap`/`mul_scale`/`left_spine_only`/`cmov_rombus`/`zero_add_arms` (`Select`/`MulAddConst`, подъём инвариантов цикла, `defer_latch_increment`); `inline.rs` (E58-04) — встраивание функций на IR; `loops.rs` + `plan.rs` (E58-05) — анализ естественных циклов по CFG, выбор стратегии по цели (12 причин/точные `span`) и lowering плана в IR-блоки с `avx.*`-операциями; журналы объяснений (E51-01): `loops::analyze_explained`/`run_explained` (`LoopExplanation`: `affected`/`target_forms`/`alias`/`alias_checked`), `inline::run_logged` (`InlineSite`), `opt::optimize_logged` (`PassSite`, 6 стабильных id проходов) |
 | `src/backend/mod.rs` | 58 | граница «frontend → backend» (этап 56): трейт `Backend` (`name`, `target`, `emit`, `emit_ir`), `Artifact`, `EmitOptions`, `active()` |
 | `src/backend/x86_64/mod.rs` | 46 | backend `x86_64` (этап 56): `X86_64Backend`/`X86_64`, делегация в `codegen::lower::generate_ir` (единственный путь кодогена, E58-07) |
-| `src/backend/x86_64/codegen.rs` | 3 558 | эмиссия операций/регистров/рантайма для IR-lowering (после E58-07 AST-кодоген удалён): `eval_op` (171 архитектурная операция + понижение 5 переносимых `vec.*` в sse/avx), VEX/SSE/AES, рантайм-хелперы, `reason`-теги ошибок кодогенерации |
-| `src/backend/x86_64/lower.rs` | 2 128 | понижение IR → NASM — единственный путь (E58-02…E58-07): слоты IR в кадре `[rbp-N]`, промоция/пиннинг и свёртка выражений (fold/dead, без утечки `load`/вызовов), планировщик блоков (тело перед заголовком), `Select` → `test`+`cmovnz`, `MulAddConst` → `lea`, `ir::opt::optimize` перед понижением |
-| `src/backend/x86_64/abi.rs` | 11 | таблицы System V AMD64: `ARG_REGS`, `XMM_REGS` |
-| `src/backend/x86_64/registers.rs` | 78 | классификация векторных операций: `vec_mnemonic`, `vec_commutative` |
+| `src/backend/x86_64/codegen.rs` | 369 | эмиссия операций/рантайма для IR-lowering (AST-кодоген удалён в E58-07; старый механизм `CAP_SCHEDULE`/продвижение слотов/LIFO-скретч-пул удалён в E61-04b): `eval_op` (171 архитектурная операция + понижение 5 переносимых `vec.*` в sse/avx), VEX/SSE/AES, рантайм-хелперы, `reason`-теги ошибок кодогенерации |
+| `src/backend/x86_64/lower.rs` | 224 | вход в IR-lowering (E61-04): применяет `ir::opt::optimize`, `compute_layout` (тело цикла перед заголовком) и вызывает эмиттер `emit_ra::emit_module_ra`; старый путь понижения удалён в E61-04b |
+| `src/backend/x86_64/regalloc.rs` | 3 451 | глобальный аллокатор регистров (E61-03): Linear Scan с «дырами» (active/inactive, сегменты `[start,end]`, IR не SSA), отдельные проходы GPR/XMM, `crosses_call` → callee-saved/спил, фиксированные ограничения и параллельные пересылки через скретч, `RegAllocMap`/`InstPlan` (`entry`/`pre`/`post`), `FRAME_ALIGN = 16`, детерминированный дамп |
+| `src/backend/x86_64/emit_ra.rs` | 4 955 | эмиттер по `RegAllocMap` (E61-04a): операнды из регистров/кадров, `pre`/`post`/`entry`-пересылки, пролог/эпилог с сохранением только использованных callee-saved, `rsp` кратен 16, guard `--bounds-check` на скретчах, сохранение/восстановление `rdi`/`rsi` в `guard`, спец-понижения (`Select`/CF-чётность, `MulAddConst`), точечная свёртка одноразовых временных и адресов `[base+index*scale+disp]` |
+| `src/backend/x86_64/abi.rs` | 58 | System V AMD64 и фиксированные ограничения (E61-02): `ARG_REGS`, `XMM_REGS`, `INT_RETURN`/`VEC_RETURN`, `DIV_LOW`/`DIV_HIGH`, `SHIFT_COUNT`, `ATOMIC_FIXED_REGS`, `SYSCALL_ARG_REGS`/`SYSCALL_RETURN`/`SYSCALL_CLOBBERS`, `SPAWN_REGS`/`SPAWN_CLOBBERS`, консервативные `CALL_GPR_CLOBBERS`/`CALL_VEC_CLOBBERS` |
+| `src/backend/x86_64/registers.rs` | 52 | классификация векторных операций: `vec_mnemonic` |
 | `src/backend/x86_64/runtime.rs` | 682 | asm-шаблоны рантайм-хелперов (`RT_CHECK_BOUNDS_HEAD`, `RT_PRINT_*`, `RT_MMAP_TABLE`, `MMAP_CAP`) |
 | `src/platform/mod.rs` | 9 | платформенный слой (этап 56): ОС/ABI-зависимые части отдельно от backend |
 | `src/platform/linux_x86_64.rs` | 118 | тулчейн linux/x86-64: `find_assembler`/`find_linker` (`SANDY_NASM`/`SANDY_LD`), `assemble` (`nasm -f elf64`), `link` (`ld`, `--strip`), `ToolRun` |
@@ -145,21 +147,30 @@ AST-оптимизации (`src/inline.rs`, `src/vectorize.rs`, `peephole.rs`, 
   индекс младшего бита — `bsf` вместо `tzcnt`, AES — `aesenc` вместо `vaesenc`.
   Ловушки реального Sandy Bridge (регистровая форма `vbroadcastss`, `vaesenc`)
   проверены на живом железе и закреплены тестами.
-* **Стековый регистровый аллокатор:** 9 GPR (`rax`, `rcx`, `rdx`, `rsi`, `rdi`,
-  `r8`–`r11`) и 16 XMM/YMM. Переменные живут в слотах кадра, промоция в регистры
-  включается для тел циклов, прижатие — для коротких выражений; освобождение
-  строго LIFO (на этом стоит внутренний `assert`).
+* **Глобальный аллокатор регистров (Linear Scan):** 14 GPR (9 caller-saved
+  `rax`, `rcx`, `rdx`, `rsi`, `rdi`, `r8`–`r11` и 5 callee-saved `rbx`,
+  `r12`–`r15`; скретч `rcx`/`r11` → 12 аллоцируемых) и 16 XMM/YMM (все
+  caller-saved; скретч `xmm14`/`xmm15` → 14 аллоцируемых). Liveness и Live
+  Intervals на типизированном IR (`src/ir/liveness.rs`), Linear Scan с «дырами»
+  и spill (`src/backend/x86_64/regalloc.rs`, `RegAllocMap`), эмиттер
+  `src/backend/x86_64/emit_ra.rs`. Живые через вызов целые интервалы
+  получают callee-saved (пролог сохраняет только реально использованные),
+  избыток и все XMM/YMM через вызов спиливаются в слоты кадра; `rsp` кратен 16
+  перед `call`; старые `CAP_SCHEDULE`, промоция/пиннинг и LIFO-скретч-пул
+  удалены (E61-04b).
 * **До 98.3 % пика кремния** на одном ядре: 2 × 256-битных FP-операции за такт
   (порты 0 и 1) без FMA — 56.96 GFLOPS при 3.56 ГГц; замеренный максимум
   `projects/self_bench` — 52.7–56.0 GFLOPS.
-* **Оптимизации:** AST-инлайнинг `inline fn`, сквозная промоция вложенных
-  циклов, **in-place векторная аккумуляция** (`(set acc (op ... acc ...))`
-  считается прямо в регистр `acc`, без `vmovaps` — это дало ×2 на горячем цикле
-  `self_bench`), свёртка `imm32` и операндов памяти в одну инструкцию,
-  `(i64.xor x x)` → `xor reg, reg`, *zero-latency* `vxorps`/`vxorpd`,
-  64-байтное выравнивание под кэш-линию (`alloc_aligned`).
+* **Оптимизации:** инлайнинг `inline fn` и автоинлайнинг на IR, **in-place
+  векторная аккумуляция** (`(set acc (op ... acc ...))` считается прямо в
+  регистр `acc`, без `vmovaps` — это дало ×2 на горячем цикле `self_bench`),
+  свёртка `imm32` и операндов памяти в одну инструкцию (точечная свёртка
+  одноразовых временных и адресов `[base+index*scale+disp]` в `emit_ra.rs`,
+  под `--bounds-check` отключена), `(i64.xor x x)` → `xor reg, reg`,
+  *zero-latency* `vxorps`/`vxorpd`, выравнивание под кэш-линию 64 Б
+  (`alloc_aligned`).
 * **Автовекторизация элемент-wise циклов `f64`/`f32`:** скалярные циклы без
-  перекрёстных зависимостей переписываются на AST в `vec4d`/`vec8f` (AVX 1.0)
+  перекрёстных зависимостей переписываются на IR в `vec4d`/`vec8f` (AVX 1.0)
   плюс скалярный хвост на `0..3`/`0..7` итераций. Преобразование бит-точное,
   инвариантные broadcast-ы выносятся до цикла, смещения `i*2/4/8` сворачиваются
   в `[base+idx*scale]`. Отключается флагом `--no-vec` и автоматически при
@@ -273,7 +284,8 @@ YMM-аккумулятора под флагом `--vec-reduce` (разреша�
 Аудит ([`docs/audit-stage-36.md`](docs/audit-stage-36.md)) подтвердил пять
 дефектов; четыре критических закрыты регрессиями этапа 37:
 
-* `int_bin` при исчерпании 9 GPR вычислял `and/or/xor` как вычитание;
+* `int_bin` при исчерпании пула GPR (тогда 9 caller-saved) вычислял
+  `and/or/xor` как вычитание;
 * свёрнутые memory-операнды обходили `--bounds-check` — под флагом
   складка загрузок в арифметику/векторные инструкции отключена;
 * автовекторизация считала разные имена указателей независимыми — теперь
@@ -517,7 +529,7 @@ SIGABRT компилятора на 50 000 вложенных выражений
 у каждой диагностики массив структурированных `suggestions` (`kind`,
 `description`, `safe`, `certainty`, `example`; 21 вид `SuggestionKind`;
 `safe=true` только для снятия `inline`), вычисляемый из `code` и `details`
-без чтения `message`; у всех 23 кодов непустые `details` (`reason`-теги,
+без чтения `message`; у всех 22 кодов непустые `details` (`reason`-теги,
 `option`/`argument`/`value`, `flag`/`conflicts_with`, `operation`/`path`,
 `prefix`, `expected`/`found_kind`/`found`, `did_you_mean`, `first_line`/
 `first_column`, `after_line`/`after_column`, `env`). Каскады устранены:
@@ -540,8 +552,9 @@ A/B-дифф — две замены `2`→`3`); закрыт `A46-05`, част
 достижимость, определённость чтения); `dump` — детерминированный дамп.
 `sema::unsupported_feature` — обёртка над `hint_unsupported`; `check_ir()` в
 `src/main.rs` после `inline`/`vectorize` перед `backend::active().emit`
-(ошибка IR → `E_CODEGEN` с `details.reason` `ir_build_failed`/
-`ir_verify_failed`).
+(ошибка IR → внутренняя ошибка кодогенерации с `details.reason`
+`ir_build_failed`/`ir_verify_failed`; `E_CODEGEN` исключён из публичного
+каталога в E61-04a).
 
 Этап 58, E58-02 (закрыт 25.12.2026): понижение IR → x86_64 и флаг `--ir`.
 `src/backend/x86_64/lower.rs` (`codegen::lower::generate_ir`) читает
@@ -755,7 +768,7 @@ unit), 72 suites, 66 тест-файлов.
 Этап 53 завершён (26.12.2026): каталог `docs/ai/*` по ARCH.md §11 —
 `README.md` (индекс и компактный системный промпт), `language-overview.md`,
 `generation-guide.md` (рецепты, корректные и некорректные примеры, конверсии,
-память, SIMD, syscall'ы), `diagnostics.md` (все 23 кода), `verification.md`,
+память, SIMD, syscall'ы), `diagnostics.md` (все 22 кода), `verification.md`,
 `optimization.md`, `agent-integration.md` (MCP, этап 52); генерируемые
 `language-spec.json`/`capabilities.json` — побайтовые копии `--dump-spec`/
 `--dump-capabilities` (`scripts/ai-docs.py --write/--check`, шаг CI
@@ -806,7 +819,8 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 о цели сборки. Новый `src/target/` (`mod.rs`, `sandybridge.rs`): ОС, архитектура,
 микроархитектура, разрешённые/запрещённые наборы ISA, ширина вектора (256),
 кэш-линия (64), ABI (`System V AMD64 ABI`), синтаксис (`NASM`), регистровые пулы
-(9 GPR / 16 XMM-YMM) и строка-заголовок `.asm`; `active()` — единственная точка
+(E61-02: 14 GPR / 16 XMM-YMM, скретч `rcx`/`r11` и `xmm14`/`xmm15`) и
+строка-заголовок `.asm`; `active()` — единственная точка
 выбора профиля. Кодоген (пулы и заголовок), `spec` (`target`,
 `unsupported.instruction_sets`, правило `unsupported_instruction`), `sema`,
 диагностика, `suggestions`, `simd` и справка читают профиль; тексты сообщений и

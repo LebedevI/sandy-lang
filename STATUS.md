@@ -41,9 +41,11 @@
   E58-07; старый AST-кодоген и AST-оптимизации удалены) → NASM `.asm` →
   `nasm` + `ld` → статический ELF64 без libc, детерминированная сборка
   (`.asm` и ELF побайтово повторяются).
-* Кодогенератор под Intel Xeon E3-1270 (Sandy Bridge, AVX 1.0): регистровый
-  аллокатор (9 целочисленных / 16 векторных), промоция и пиннинг локальных,
-  `cmov` для простых ромбов, `inline fn` и автоинлайнинг (`--no-inline`).
+* Кодогенератор под Intel Xeon E3-1270 (Sandy Bridge, AVX 1.0): глобальный
+  аллокатор регистров **Linear Scan** на типизированном IR (liveness/Live
+  Intervals → `regalloc.rs`/`RegAllocMap` → эмиттер `emit_ra.rs`; пулы 14 GPR
+  / 16 XMM-YMM, 12/14 аллоцируемых, callee-saved для `crosses_call`, spill в
+  кадр), `cmov` для простых ромбов, `inline fn` и автоинлайнинг (`--no-inline`).
 * Автовекторизация `f64`/`f32`-циклов: поэлементная (`applied_elementwise`),
   ветвления через AVX-маски (`applied_masked`), редукции сумм под `--vec-reduce`
   (`applied_reduction`); отключается `--no-vec` и под `--bounds-check`.
@@ -57,12 +59,12 @@
   (`schema_version` 3: диагностика с `code`/`kind`/`severity`/`stage`/`message`/
   `span`/`details`/`recommendation`/`suggestions` — `suggestions` с полями
   `kind`/`description`/`safe`/`certainty`/`example`, 21 вид, 1–3 элемента,
-  вычисляются только из `code`+`details`; у всех 23 кодов непустые `details`),
-  манифест `--dump-spec` схемы 3 (`spec_version` 3, `report_schema_version` 3):
+  вычисляются только из `code`+`details`; у всех 22 кодов непустые `details`),
+  манифест `--dump-spec` схемы 5 (`spec_version` 5, `report_schema_version` 3):
   12 ключей схемы 2 + `grammar`, `semantics`, `memory`, `limits`,
-  `vectorization`, `unsupported`, `capabilities`; `operations[].category`,
-  `diagnostic_catalog[].stages`; `--llm --dump-spec` разрешён; `-h`/`--help`
-  всегда в stdout с кодом 0.
+  `vectorization`, `unsupported`, `capabilities`, `registers` (пулы цели);
+  `operations[].category`, `diagnostic_catalog[].stages`; `--llm --dump-spec`
+  разрешён; `-h`/`--help` всегда в stdout с кодом 0.
 * Структурированные диагностики и исправления (этап 49,
   [`src/suggestions.rs`](src/suggestions.rs)): `suggestions` — только
   рекомендательные (исходник не изменяется, флага `--fix` нет); `safe=true`
@@ -107,12 +109,12 @@
 * Описание цели сборки (этап 55, [`src/target/`](src/target/mod.rs)):
   `TargetDescription` — единственный источник истины о платформе (ОС, `arch`,
   микроархитектура, `features`/`forbidden`, ширина вектора 256, кэш-линия 64,
-  ABI, синтаксис NASM, пулы 9 GPR / 16 XMM-YMM, заголовок `.asm`); профиль
-  `sandybridge` — в `src/target/sandybridge.rs`; `target::active()` — точка
-  выбора. Кодоген, `spec` (`--dump-spec`), `context`, `sema`, диагностика,
-  `suggestions`, `simd` и справка читают профиль; `--dump-spec` и `.asm` не
-  изменились побайтово; тест-страж запрещает некомментарные литералы цели вне
-  `src/target/`.
+  ABI, синтаксис NASM, пулы 14 GPR / 16 XMM-YMM, скретч `rcx`/`r11` и
+  `xmm14`/`xmm15`, заголовок `.asm`); профиль `sandybridge` — в
+  `src/target/sandybridge.rs`; `target::active()` — точка выбора. Кодоген,
+  `spec` (`--dump-spec`), `context`, `sema`, диагностика, `suggestions`, `simd`
+  и справка читают профиль; `--dump-spec` и `.asm` не изменились побайтово;
+  тест-страж запрещает некомментарные литералы цели вне `src/target/`.
 * Backend и платформа (этап 56): трейт `sandyc::backend::Backend` (`name`,
   `target`, `emit`; `Artifact`, `EmitOptions`, `active()` → `X86_64`),
   кодогенератор в `src/backend/x86_64/` (`codegen.rs` перенесён 1:1; `abi.rs`,
@@ -133,10 +135,12 @@
   JSON `optimization_loop`; документация — `docs/optimization-loop.md`.
   Новых преобразований и операций нет.
 * Типизированное IR (этап 58, E58-01): `src/ir/` (`types`/`inst`/`block`/
-  `builder`/`verify`/`dump`) — `AST → IR` после `inline`/`vectorize` и
-  верификация (типы, арность, определённость, достижимость, запрещённые
-  целью операции; 21 код ошибки) перед `backend::active().emit`; ошибка IR —
-  `E_CODEGEN` с `details.reason` `ir_build_failed`/`ir_verify_failed`.
+  `builder`/`verify`/`dump`, позже `liveness.rs` E61-01) — `AST → IR` после
+  `inline`/`vectorize` и верификация (типы, арность, определённость,
+  достижимость, запрещённые целью операции; 21 код ошибки) перед
+  `backend::active().emit`; ошибка IR — внутренняя ошибка кодогенерации
+  `ir_build_failed`/`ir_verify_failed` — `E_CODEGEN` исключён из публичного
+  каталога в E61-04a, reason `scratch_exhausted` удалён).
 * Понижение IR → x86_64 и флаг `--ir` (E58-02): `src/backend/x86_64/lower.rs`
   (`codegen::lower::generate_ir`), `Backend::emit_ir`; путь по умолчанию
   по-прежнему AST-кодоген байт-в-байт прежний, `.asm` `--ir` детерминирован,
@@ -406,17 +410,17 @@
 ## Бенчмарки
 
 <!-- status:bench:begin -->
-Последний прогон стенда: 2026-12-26T18:25:55+00:00, git `b6a6472` (dirty: да), медианы из `bench/vs_c/results.json`:
+Последний прогон стенда: 2026-12-27T06:17:12+00:00, git `b52faba` (dirty: да), медианы из `bench/vs_c/results.json`:
 
 | Бенчмарк | sandy инструкции | c_O2_sb инструкции | sandy такты | c_O2_sb такты |
 |---|---|---|---|---|
-| b1_int | 1200233528 | 1200365767 | 424192697 | 418455463 |
-| b2_dot | 286999726 | 278914540 | 426983292 | 412710115 |
-| b3_collatz | 797822023 | 566500376 | 687135725 | 619212069 |
-| b4_axpy_f64 | 295443755 | 295399055 | 395521572 | 396873622 |
-| b5_scale_f32 | 295997994 | 295649058 | 344601501 | 351230219 |
-| b6_dot_f64 | 184694624 | 590223606 | 352405690 | 591465053 |
-| b7_mask_f32 | 541767014 | 4029175691 | 401401905 | 1668897980 |
+| b1_int | 1200233497 | 1200365739 | 417689733 | 405554332 |
+| b2_dot | 286999696 | 278914506 | 421394418 | 409107277 |
+| b3_collatz | 797822035 | 566500379 | 684770154 | 613614996 |
+| b4_axpy_f64 | 295443763 | 295399057 | 387366024 | 388142443 |
+| b5_scale_f32 | 295998006 | 295649064 | 341134668 | 341963076 |
+| b6_dot_f64 | 184694613 | 590223635 | 328805809 | 592771393 |
+| b7_mask_f32 | 541767026 | 4029175664 | 392861464 | 1634100855 |
 <!-- status:bench:end -->
 
 Методика: `taskset -c 2` (или `0-3` для многопоточных), минимум/медиана из
@@ -460,12 +464,15 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
    (`SPEC.md`, `docs/spec/target-sandybridge.md`,
    `docs/spec/platform-linux-x86_64.md`), ADR-001 по `vec8f`/`vec4d` и
    переносимые `vec.*`; следующий по RFC — этап 60 (ARM64/NEON,
-   экспериментальный backend; предусловия — IR и семантика `vec.*`). Заведён
-   план **этапа 61 «Глобальный аллокатор регистров (Linear Scan)»**
-   ([`docs/plans/stage-61.md`](docs/plans/stage-61.md), E61-01…E61-05
-   запланированы, не начаты): замена `CAP_SCHEDULE`/продвижения слотов и
-   LIFO-скретч-пула на liveness и Linear Scan на IR; номер 60 (ARM64)
-   сохраняется.
+   экспериментальный backend; предусловия — IR и семантика `vec.*`). Этап 61
+   **завершён 27.12.2026** (E61-01…E61-05; план —
+   [`docs/plans/stage-61.md`](docs/plans/stage-61.md)): liveness и Live
+   Intervals на IR, пулы caller/callee-saved и клобберы, Linear Scan со spill
+   и hole-aware интервалами (`regalloc.rs`), эмиттер `emit_ra.rs` по
+   `RegAllocMap`, удаление `CAP_SCHEDULE`/продвижения слотов/LIFO-скретч-пула
+   и старого механизма кодогена; `--dump-spec` схема 5 (`registers`), каталог
+   22 кода / 18 `kind`; номер 60 (ARM64) сохраняется.
+
 2. Дорожная карта AI-native 46–53 выполнена (этап 53 завершён 26.12.2026:
    `docs/ai/*`, компактный промпт, автоприёмка ARCH.md §18, релиз **v3.1.0**;
    реестр пробелов `A46-01…A46-12` — в
@@ -477,8 +484,9 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
    `--bounds-check` PANIC, спил/liveness, области видимости (`src/scope.rs`),
    `const` (`src/consts.rs`), `import` (`src/frontend.rs`), `lib/std.sl`,
    f32-литералы с точными битами, документация ловушек `(if c a b)` и
-   `alloc_aligned` в воркере. План этапа 61 заведён 26.12.2026 (не начат,
-   [`docs/plans/stage-61.md`](docs/plans/stage-61.md)).
+   `alloc_aligned` в воркере. Этап 61 завершён 27.12.2026 (E61-01…E61-05,
+   [`docs/plans/stage-61.md`](docs/plans/stage-61.md)): глобальный аллокатор
+   регистров Linear Scan, `emit_ra.rs`, удаление старого механизма кодогена.
 4. `A36-07` — явная модель эффектов инструкций только при появлении
    подтверждённого класса ошибок, который точечные исправления не закрывают.
 5. Новые виды автовекторизации (целочисленные циклы, float→int) — только

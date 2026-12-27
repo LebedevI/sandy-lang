@@ -111,7 +111,7 @@
 
 | Что | Флаг | Схема | `kind` |
 |---|---|---|---|
-| манифест языка | `--dump-spec` | 4 | — |
+| манифест языка | `--dump-spec` | 5 | — |
 | контекст для LLM | `[файл] --llm --context [--token-budget N]` | 1 | `context` |
 | возможности | `--dump-capabilities` | 1 | `capabilities` |
 | check/сборка | `--llm --check`, `--llm` | 3 | отчёт сборки (`diagnostics`, `artifact`, `optimizations`) |
@@ -126,6 +126,9 @@
 * Ошибки: 22 кода (`E_CLI_*`, `E_IO`, `E_LEX_*`, `E_PARSE_*`, `E_SEMA_*`,
   `E_TOOL_*`), поля диагностики и `suggestions` —
   [`diagnostics.md`](diagnostics.md) и `--dump-spec.diagnostic_catalog`.
+  Внутренняя ошибка кодогенерации (`E_CODEGEN`, вне публичного каталога)
+  возможна только при нарушении инварианта IR; глубокие выражения компилируются
+  (аллокатор спиливает значения в кадр).
 * Эталонная модель семантики — L1–L5 (`slref`, `slgen` L1–L6, `sldiff`);
   см. [`verification.md`](verification.md) и `SPEC.md` §13.
 * MCP-обёртка над теми же контрактами — [`agent-integration.md`](agent-integration.md).

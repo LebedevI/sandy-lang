@@ -55,7 +55,8 @@ MCP-путь (JSON-RPC 2.0 stdio, те же JSON без изменений):
 Источники истины (не выдумывай конструкции и флаги):
 - `docs/ai/language-spec.json` == `sandyc --dump-spec` (схема 5): типы, 176
   операций с сигнатурами, грамматика, семантика, лимиты, коды диагностик,
-  `capabilities`;
+  `capabilities`; регистровые пулы цели (`registers`: 14 GPR / 16 XMM-YMM,
+  скретч `rcx`/`r11`, `xmm14`/`xmm15`);
 - `docs/ai/capabilities.json` == `sandyc --dump-capabilities` (схема 1);
 - `docs/ai/generation-guide.md` (рецепты и примеры), `docs/ai/diagnostics.md`
   (коды и поля ошибок), `docs/ai/verification.md`, `docs/ai/optimization.md`;

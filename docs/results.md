@@ -2665,3 +2665,125 @@ GitHub Actions: run 51908821236 — success (`475c31a`); локально `CI OK
   сборок, `check-elf` 44/0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`,
   `status.py --check`, MCP, AI-документация); GitHub Actions run 51942848007
   (`78cbab6`) — success.
+
+## Этап 61 — глобальный аллокатор регистров (Linear Scan) — 26–27.12.2026
+
+**Итог этапа: E61-01…E61-05 закрыты 26–27.12.2026** (план —
+[`plans/stage-61.md`](plans/stage-61.md)); коммиты локального `master`
+(`HEAD b52faba`): `bf00507`, `86eb63c`, `eb5fc28`, `b6a6472`, `f1c36ac`,
+`b52faba`.
+
+* **E61-01 (`bf00507`)**: `src/ir/liveness.rs` — liveness и Live Intervals на
+  типизированном IR (`ProgramPoint`, use/def, `live_in`/`live_out`, сегменты с
+  «дырами» для не-SSA переопределений, `crosses_call`, точки клобберов);
+  `RegClass` (`Gpr`/`Xmm`) — в `src/target/mod.rs`.
+* **E61-02 (`86eb63c`)**: регистровые пулы/ABI/клобберы — `PhysReg` с формами
+  64/32/16/8 и `Registers` в `src/target/`, `gpr_pool` 14 (9 caller-saved + 5
+  callee-saved `rbx`, `r12`–`r15`), `vec_pool` 16 (все caller-saved, общий для
+  `f32`/`f64`/`vec*`), скретч `rcx`/`r11` → 12 аллоцируемых GPR и `xmm14`/
+  `xmm15` → 14 аллоцируемых XMM/YMM; `src/backend/x86_64/abi.rs` — фиксированные
+  ограничения и консервативные клобберы; `spec_version` 4 → 5 (аддитивный ключ
+  `registers` в `--dump-spec`, `report_schema_version` 3).
+* **E61-03 (`eb5fc28`)**: `src/backend/x86_64/regalloc.rs` — Linear Scan,
+  расширение Poletto–Sarkar с «дырами» (active/inactive, сегменты, IR не SSA),
+  отдельные проходы GPR/XMM, `crosses_call` → callee-saved/спил в кадр
+  (интервал не спасается save/restore вокруг вызова), фиксированные ограничения
+  и параллельные пересылки через скретч, коалесцирование `Copy`, `RegAllocMap`
+  (`entry`/`pre`/`post`), `FRAME_ALIGN = 16` (слоты 8/16/32 Б, 32-байтные
+  векторы — невыровненные `vmovups`/`vmovdqu`).
+* **E61-04a (`b6a6472`)**: новый эмиттер `src/backend/x86_64/emit_ra.rs` по
+  `RegAllocMap`, переключение `lower.rs::generate_ir`; пролог сохраняет только
+  реально использованные callee-saved, `rsp` кратен 16 перед `call`; `E_CODEGEN`
+  исключён из публичного каталога диагностик (22 кода / 18 `kind`), reason
+  `scratch_exhausted` удалён; глубокое выражение компилируется и совпадает с
+  моделью (`tests/e2e_stage54.rs::deep_single_expression_compiles_and_matches_model`).
+* **E61-04a perf (`f1c36ac`)**: после `b6a6472` замер выявил регрессию
+  `bench/vs_c`; возвращена точечная локальная свёртка одноразовых чистых
+  временных слотов внутри блока и адресов `[base+index*scale+disp]` (включая
+  memory-операнды FP/vector) в `emit_ra.rs`; под `--bounds-check` свёртка
+  адресов/загрузок отключена. Golden `.asm` обновлены после `sldiff`.
+* **E61-04b (`b52faba`)**: удалён старый механизм кодогена (−5 226 строк):
+  `lower.rs` 2 128 → 224, `codegen.rs` 3 585 → 369; удалены `CAP_SCHEDULE`,
+  `emit_module_with_caps`, `promoted`/промоция слотов, LIFO-скретч-пул
+  (`alloc`/`alloc_or`/`free`, `spill_reg`/`spill_named`),
+  `save_live_for_call`/`restore_live`, мёртвая `vec_commutative` (в
+  `registers.rs` 78 → 52 строки).
+
+### Бенчмарки (`bench/vs_c`)
+
+`python3 bench/vs_c/run_all.py` — exit 0; `python3 bench/vs_c/check.py` — **7/7 в
+допуске** (пороги ≤ +3 % инструкций, ≤ +5 % тактов к `baseline.json`;
+`baseline.json` не перезаписан). Сравнение `check.py` к `baseline.json`
+(второй контрольный прогон, медианы):
+
+| Бенчмарк | Инструкции (baseline → check) | Отношение | Такты (baseline → check) | Отношение |
+|---|---|---|---|---|
+| `b1_int` | 1 200 274 182 → 1 200 233 480 | 1.000× | 401 325 768 → 404 899 992 | 1.009× |
+| `b2_dot` | 287 048 326 → 286 999 624 | 1.000× | 404 819 059 → 393 028 659 | 0.971× |
+| `b3_collatz` | 799 862 710 → 797 822 021 | 0.997× | 712 237 974 → 684 291 982 | 0.961× |
+| `b4_axpy_f64` | 295 502 462 → 295 443 755 | 1.000× | 387 257 962 → 388 206 269 | 1.002× |
+| `b5_scale_f32` | 296 062 708 → 295 998 006 | 1.000× | 340 946 856 → 342 150 424 | 1.004× |
+| `b6_dot_f64` | 184 756 309 → 184 694 614 | 1.000× | 328 748 883 → 329 356 618 | 1.002× |
+| `b7_mask_f32` | 541 843 725 → 541 767 023 | 1.000× | 389 644 751 → 389 558 533 | 1.000× |
+
+Медианы `run_all.py` (блок `bench` в `STATUS.md`,
+2026-12-27T06:17:12+00:00):
+
+| Бенчмарк | sandy инструкции / такты | c_O2_sb инструкции / такты | sandy / c_O2_sb (инстр. / такты) |
+|---|---|---|---|
+| `b1_int` | 1 200 233 497 / 417 689 733 | 1 200 365 739 / 405 554 332 | 1.000× / 1.030× |
+| `b2_dot` | 286 999 696 / 421 394 418 | 278 914 506 / 409 107 277 | 1.029× / 1.030× |
+| `b3_collatz` | 797 822 035 / 684 770 154 | 566 500 379 / 613 614 996 | ≈1.41× / ≈1.12× |
+| `b4_axpy_f64` | 295 443 763 / 387 366 024 | 295 399 057 / 388 142 443 | 1.000× / 0.998× |
+| `b5_scale_f32` | 295 998 006 / 341 134 668 | 295 649 064 / 341 963 076 | 1.001× / 0.998× |
+| `b6_dot_f64` | 184 694 613 / 328 805 809 | 590 223 635 / 592 771 393 | 0.313× / 0.555× |
+| `b7_mask_f32` | 541 767 026 / 392 861 464 | 4 029 175 664 / 1 634 100 855 | 0.134× / 0.240× |
+
+`b3_collatz`: на старте этапа 799 861 851 инстр. / 717 586 463 такта (1.41× /
+1.16× к `c_O2_sb`), стало 797 822 035 / 684 770 154 (≈1.41× / ≈1.12×).
+Паритет 1.00× с gcc — желаемая цель, **не** критерий приёмки этапа. Тело цикла
+(`__ir_bb_0_6`, 6 инструкций: `lea 0x1(%rdx,%rdx,2),%rcx; shr $1,%rdx;
+cmovb %rcx,%rdx; add $0x1,%rsi; cmp $0x1,%rdx; jg`) не содержит обращений к
+кадру (`rbp`/`rsp`) — 0 ссылок (`objdump -d bench/vs_c/b3_collatz_sandy`);
+прежние 2 обращения к `[rbp-40]` на итерацию устранены.
+
+### Тесты, счётчики, артефакты
+
+* `env -u DISPLAY cargo test` — **624 passed / 0 failed** (533 интеграционных
+  + 91 unit, 68 тест-файлов). `src_files: 52`, `src_loc: 37461`,
+  `diagnostic_codes: 22` (18 `kind`), `operations: 176`, `types: 11`,
+  `spec_version: 5`, `report_schema_version: 3`; строки ключевых файлов:
+  `lower.rs` 224, `codegen.rs` 369, `regalloc.rs` 3 451, `emit_ra.rs` 4 955,
+  `registers.rs` 52, `src/ir/liveness.rs` 1 185.
+* `--dump-spec`: **38 792 Б**, sha256
+  `c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec`
+  (до этапа 61: 39 043 Б sha256
+  `65a9e3aa00c32795f8f83368c88abb501d554d626d4dc69f0b4fcbf346c2569e`,
+  `spec_version` 4).
+* Golden `.asm`: сводный sha256 29 файлов (порядок `source_list()`) —
+  `0c9e1d40026425e29e577de473d4dc65d56bb7e133a571318285fdd5f4b11e48` (до
+  этапа 61: `d47f103b4ef038f580e4c2547c9845797e1de7479a53b139487bb5a1c4803e1f`);
+  `02_while_sum` — `fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba`,
+  `03_vec8f` — `00da08cdcc67610d5e56c2ca38e71dee9dbcb7c915e08845c99c21484f6bc799`.
+  В E61-04b golden `.asm` и `--dump-spec` побайтово не изменились.
+
+### Проверки
+
+* `scripts/diff-fuzz.sh` L1–L6 по 150 seed (`seed0=1`, все 6 вариантов:
+  `default`, `no-vec`, `no-inline`, `vec-reduce`, `no-vec-reduce`,
+  `bounds-check`) — **900/900 ok, 0 расхождений** (150/150 на каждом уровне);
+  дополнительные серии seed 4242, 8888, 9999 — 0 расхождений.
+* 22 программы (`projects/` 16 + `examples/` 6) собраны в `default` и
+  `--bounds-check` (44 бинарника); `scripts/check-elf.py` — **44 файла, 0
+  нарушений** (статический ELF без libc/PT_INTERP/PT_DYNAMIC и без инструкций
+  вне ISA Sandy Bridge).
+* `scripts/check-determinism.sh` — OK (`.asm` и ELF побайтово совпали в
+  `default` и `--bounds-check` для `fastgrep` и `mlp_engine`).
+* `python3 scripts/status.py --check` — OK; `python3 scripts/ai-docs.py
+  --check` — OK (11 файлов каталога, JSON совпадают с компилятором, 7 + 4
+  примера).
+* Полные `scripts/ci.sh` и `env -u DISPLAY ./scripts/check-sandybridge.sh`
+  (оркестратор, 27.12.2026 на дереве E61-05) — оба `CI OK`
+  (включая `status.py --check`, `ai-docs.py --check`, сборку 44 бинарников,
+  `check-elf`, детерминизм и `sldiff` L1–L6). GitHub Actions — ожидает
+  push/прогон (номер run фиксируется после пуша).
