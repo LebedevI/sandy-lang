@@ -400,10 +400,9 @@ LIFO-скретч-пул, `save_live_for_call`/`restore_live`, `vec_commutative`
   собраны в `default` и `--bounds-check` (44 бинарника), `scripts/check-elf.py`
   — **44 файла, 0 нарушений**; `scripts/check-determinism.sh` — OK (`fastgrep`,
   `mlp_engine`, `default` и `--bounds-check`); `python3 scripts/status.py
-  --check` и `python3 scripts/ai-docs.py --check` — OK. Полный прогон
-  полный `scripts/ci.sh` — `CI OK` (27.12.2026, прогон оркестратора на дереве
-  E61-05 перед коммитом); GitHub Actions — ожидает push/прогон (номер run
-  после пуша фиксируется здесь и в `docs/results.md`).
+  --check` и `python3 scripts/ai-docs.py --check` — OK. Полный `scripts/ci.sh`
+  — `CI OK` (27.12.2026, прогон оркестратора на дереве E61-05 перед коммитом);
+  GitHub Actions run `52069641469` (`800a32e`, `master`) — `success`.
 
 ## Итоговый чек-лист приёмки
 
