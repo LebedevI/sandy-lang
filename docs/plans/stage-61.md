@@ -417,5 +417,5 @@ LIFO-скретч-пул, `save_live_for_call`/`restore_live`, `vec_commutative`
 * [x] `scripts/check-determinism.sh` чистый.
 * [x] Документация (`SPEC.md`, `docs/spec/*`, `docs/ai/*`, `STATUS.md`,
   `docs/plans/README.md`, `docs/results.md`) согласована со счётчиками и
-  `--dump-spec`; полный `scripts/ci.sh` — `CI OK`; GitHub Actions — ожидает
-  push/прогон.
+  `--dump-spec`; полный `scripts/ci.sh` — `CI OK`; GitHub Actions run
+  `52069641469` (`800a32e`) — `success`.

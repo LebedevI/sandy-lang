@@ -2785,5 +2785,5 @@ cmovb %rcx,%rdx; add $0x1,%rsi; cmp $0x1,%rdx; jg`) не содержит обр
 * Полные `scripts/ci.sh` и `env -u DISPLAY ./scripts/check-sandybridge.sh`
   (оркестратор, 27.12.2026 на дереве E61-05) — оба `CI OK`
   (включая `status.py --check`, `ai-docs.py --check`, сборку 44 бинарников,
-  `check-elf`, детерминизм и `sldiff` L1–L6). GitHub Actions — ожидает
-  push/прогон (номер run фиксируется после пуша).
+  `check-elf`, детерминизм и `sldiff` L1–L6). GitHub Actions run `52069641469`
+  (`800a32e`, `master`) — `success`.
