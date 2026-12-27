@@ -579,7 +579,7 @@ fn ir_module_is_target_neutral_and_deterministic() {
     let mut files = Vec::new();
     collect_rs(&repo().join("src/ir"), &mut files);
     files.sort();
-    assert_eq!(files.len(), 12, "ожидались 12 файлов src/ir: {files:?}");
+    assert_eq!(files.len(), 13, "ожидались 13 файлов src/ir: {files:?}");
     let names: BTreeSet<String> = files
         .iter()
         .map(|file| file.file_name().unwrap().to_string_lossy().to_string())
@@ -593,6 +593,7 @@ fn ir_module_is_target_neutral_and_deterministic() {
         "verify.rs",
         "dump.rs",
         "opt.rs",
+        "pipeline.rs",
         "inline.rs",
         "loops.rs",
         "plan.rs",
@@ -833,6 +834,18 @@ fn backend_emit_ir_matches_cli() {
         ir::loops::Options { vec_reduce: false },
     );
     ir::verify(&module, target::active()).expect("verify");
+    // E62-01: единый явный конвейер IR-проходов перед `emit_ir` (раньше
+    // `opt` вызывался скрыто в lowering'е); CLI проходит тот же пакет.
+    ir::pipeline::optimize_module(
+        &mut module,
+        &ir::pipeline::PipelineOptions {
+            bounds_check: false,
+            disabled: BTreeSet::new(),
+            verify_each_pass: true,
+        },
+        None,
+    )
+    .expect("конвейер IR-проходов");
     let artifact = backend::active()
         .emit_ir(&module, &EmitOptions::default())
         .expect("emit_ir");

@@ -198,27 +198,18 @@ pub(crate) fn compute_layout(f: &ir::Func) -> Vec<usize> {
 /// Понижение `ir::Module` в NASM с теми же настройками, что у прежнего
 /// AST-кодогена.
 ///
-/// Перед понижением к копии модуля применяются IR-проходы
-/// [`crate::ir::opt::optimize_opts`] (детерминированно, по одной функции) и
-/// повторная верификация результата.
+/// Контракт (E62-01): эмиттер принимает IR, уже обработанный явным конвейером
+/// [`crate::ir::pipeline::optimize_module`] (из `main` или из теста), и сам
+/// оптимизационные проходы не запускает — только верифицирует инварианты и
+/// понижает.
 pub fn generate_ir(module: &ir::Module, cfg: CodegenConfig) -> Result<String, Vec<CodegenError>> {
-    let mut module = module.clone();
-    crate::ir::opt::optimize_opts(
-        &mut module,
-        crate::ir::opt::OptOptions {
-            bounds_check: cfg.bounds_check,
-        },
-    );
-    if let Err(errors) = crate::ir::verify(&module, crate::target::active()) {
+    if let Err(errors) = crate::ir::verify(module, crate::target::active()) {
         let error = &errors[0];
         return Err(vec![codegen_error_reason(
             "ir_verify_failed",
-            format!(
-                "IR после оптимизации не прошёл верификацию: {}",
-                error.message
-            ),
+            format!("IR не прошёл верификацию: {}", error.message),
             error.span.unwrap_or_else(|| Span::new(1, 1)),
         )]);
     }
-    emit_ra::emit_module_ra(&module, &cfg)
+    emit_ra::emit_module_ra(module, &cfg)
 }

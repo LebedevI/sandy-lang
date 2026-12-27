@@ -1,5 +1,6 @@
 //! CLI-компилятор SandyLang: `.sl` -> NASM `.asm` -> ELF64 через nasm и ld.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -32,6 +33,7 @@ struct Options {
     bounds_check: bool,
     no_inline: bool,
     no_vec: bool,
+    opt_disable: BTreeSet<String>,
     vec_reduce: bool,
     strip: bool,
     verify: bool,
@@ -157,6 +159,13 @@ const USAGE_BODY: &str = "\
   --no-inline     отключить автоинлайнинг малых функций (явные `inline fn`
                   встраиваются как раньше)
   --no-vec        отключить автовекторизацию элемент-wise циклов f64/f32
+  --opt-disable <id,...>  отключить перечисленные IR-проходы (ID через
+                  запятую: commutative_canonicalization, mul_add_fusion,
+                  left_spine_coalescing, select_diamond,
+                  loop_invariant_hoisting, latch_increment_deferral; повтор
+                  флага объединяет список); только для сборки ELF/-S,
+                  несовместим с --check, --verify, --opt-report, --explain,
+                  --context, --dump-spec, --dump-capabilities
   --vec-reduce    разрешить реассоциацию сумм f64/f32 в редукциях (AVX);
                   меняет порядок округления float (при --no-vec/--bounds-check игнорируется)
   --strip         минимальный ELF: ld -s -z noseparate-code (без таблицы
@@ -239,6 +248,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
     let mut bounds_check = false;
     let mut no_inline = false;
     let mut no_vec = false;
+    let mut opt_disable: BTreeSet<String> = BTreeSet::new();
     let mut vec_reduce = false;
     let mut strip = false;
     let mut verify = false;
@@ -333,6 +343,57 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
             "--bounds-check" => bounds_check = true,
             "--no-inline" => no_inline = true,
             "--no-vec" => no_vec = true,
+            "--opt-disable" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err(cli_diagnostic_details(
+                        DiagnosticCode::CliUsage,
+                        "после `--opt-disable` требуется список ID проходов через запятую",
+                        &[
+                            ("reason", "missing_value".to_string()),
+                            ("option", "--opt-disable".to_string()),
+                        ],
+                    ));
+                };
+                let raw = value.to_string_lossy().into_owned();
+                let Some(text) = value.to_str() else {
+                    return Err(cli_diagnostic_details(
+                        DiagnosticCode::CliUsage,
+                        "`--opt-disable` ожидает список ID проходов через запятую",
+                        &[
+                            ("reason", "invalid_value".to_string()),
+                            ("option", "--opt-disable".to_string()),
+                            ("value", raw),
+                        ],
+                    ));
+                };
+                let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+                if parts.iter().any(|id| id.is_empty()) {
+                    return Err(cli_diagnostic_details(
+                        DiagnosticCode::CliUsage,
+                        "`--opt-disable` ожидает непустой список ID проходов через запятую",
+                        &[
+                            ("reason", "invalid_value".to_string()),
+                            ("option", "--opt-disable".to_string()),
+                            ("value", raw),
+                        ],
+                    ));
+                }
+                for id in parts {
+                    if !ir::pipeline::is_known_pass(id) {
+                        return Err(cli_diagnostic_details(
+                            DiagnosticCode::CliUsage,
+                            format!("неизвестный IR-проход `{id}`"),
+                            &[
+                                ("reason", "unknown_opt_pass".to_string()),
+                                ("option", "--opt-disable".to_string()),
+                                ("value", id.to_string()),
+                            ],
+                        ));
+                    }
+                    opt_disable.insert(id.to_string());
+                }
+            }
             "--vec-reduce" => vec_reduce = true,
             "--strip" => strip = true,
             "--verify" => verify = true,
@@ -465,6 +526,35 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         index += 1;
     }
 
+    if !opt_disable.is_empty() {
+        let conflict = if check {
+            Some("--check")
+        } else if verify {
+            Some("--verify")
+        } else if opt_report {
+            Some("--opt-report")
+        } else if explain {
+            Some("--explain")
+        } else if context {
+            Some("--context")
+        } else if dump_spec {
+            Some("--dump-spec")
+        } else if dump_capabilities {
+            Some("--dump-capabilities")
+        } else {
+            None
+        };
+        if let Some(other) = conflict {
+            return Err(cli_diagnostic_details(
+                DiagnosticCode::CliConflict,
+                format!("`--opt-disable` несовместим с `{other}`"),
+                &[
+                    ("flag", "--opt-disable".to_string()),
+                    ("conflicts_with", other.to_string()),
+                ],
+            ));
+        }
+    }
     if verify {
         let json_mode = llm || diagnostics == DiagnosticsMode::Json;
         let conflict = if output.is_some() {
@@ -854,6 +944,7 @@ fn parse_args(args: &[OsString]) -> Result<Options, Diagnostic> {
         bounds_check,
         no_inline,
         no_vec,
+        opt_disable,
         vec_reduce,
         strip,
         verify,
@@ -1065,27 +1156,29 @@ fn check_ir(prog: &sandyc::ast::Program) -> Result<ir::Module, Diagnostic> {
 /// Проверка IR после проходов (E58-01/E58-04): ошибка — `E_CODEGEN` с
 /// `details.reason = "ir_verify_failed"`.
 fn verify_ir_checked(module: &ir::Module) -> Result<(), Diagnostic> {
-    if let Err(errors) = ir::verify(module, target::active()) {
-        let first = &errors[0];
-        let message = if errors.len() > 1 {
-            format!(
-                "IR не прошёл верификацию: {} (+{} ошибок)",
-                first.message,
-                errors.len() - 1
-            )
-        } else {
-            format!("IR не прошёл верификацию: {}", first.message)
-        };
-        return Err(Diagnostic::new(
-            DiagnosticCode::Codegen,
-            Stage::Codegen,
-            first.span,
-            &message,
+    ir::verify(module, target::active()).map_err(|errors| ir_verify_diagnostic(&errors))
+}
+
+/// Диагностика ошибки верификатора IR (`E_CODEGEN`, `reason: "ir_verify_failed"`).
+fn ir_verify_diagnostic(errors: &[ir::IrError]) -> Diagnostic {
+    let first = &errors[0];
+    let message = if errors.len() > 1 {
+        format!(
+            "IR не прошёл верификацию: {} (+{} ошибок)",
+            first.message,
+            errors.len() - 1
         )
-        .with_detail("reason", "ir_verify_failed")
-        .with_detail("operation", first.code));
-    }
-    Ok(())
+    } else {
+        format!("IR не прошёл верификацию: {}", first.message)
+    };
+    Diagnostic::new(
+        DiagnosticCode::Codegen,
+        Stage::Codegen,
+        first.span,
+        &message,
+    )
+    .with_detail("reason", "ir_verify_failed")
+    .with_detail("operation", first.code)
 }
 
 fn compile(opts: Options) -> CompileReport {
@@ -1200,6 +1293,23 @@ fn compile(opts: Options) -> CompileReport {
             report.fail(diagnostic, message);
             return report;
         }
+    }
+    if verbose {
+        println!("      IR-проходы (единый конвейер)");
+    }
+    // E62-01: IR-проходы применяются явно здесь, а не скрыто в lowering'е;
+    // `--opt-disable` отключает перечисленные проходы (`opt_disable`).
+    let pipeline_options = ir::pipeline::PipelineOptions {
+        bounds_check: opts.bounds_check,
+        disabled: opts.opt_disable.clone(),
+        verify_each_pass: ir::pipeline::VERIFY_EACH_PASS_DEFAULT,
+    };
+    if let Err(errors) = ir::pipeline::optimize_module(&mut module, &pipeline_options, None) {
+        let mut diagnostic = ir_verify_diagnostic(&errors);
+        frontend::annotate_diagnostic(&mut diagnostic, &files);
+        let message = diagnostic.message.clone();
+        report.fail(diagnostic, message);
+        return report;
     }
     if verbose {
         println!("      кодоген: IR-lowering");

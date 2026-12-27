@@ -74,11 +74,15 @@ pub struct OptOptions {
 
 /// Журнал сайтов IR-проходов (этап 51, E51-01). Когда журнал не запрошен
 /// (`sites: None`), проходы не делают лишних аллокаций и клонов.
-struct PassLog<'a> {
+pub(crate) struct PassLog<'a> {
     sites: Option<&'a mut Vec<PassSite>>,
 }
 
-impl PassLog<'_> {
+impl<'a> PassLog<'a> {
+    pub(crate) fn new(sites: Option<&'a mut Vec<PassSite>>) -> Self {
+        Self { sites }
+    }
+
     fn enabled(&self) -> bool {
         self.sites.is_some()
     }
@@ -118,23 +122,34 @@ fn optimize_impl(
     opts: OptOptions,
     sites: Option<&mut Vec<PassSite>>,
 ) -> Stats {
-    let mut stats = Stats::default();
-    let mut log = PassLog { sites };
-    for f in &mut module.fns {
-        optimize_fn(f, opts, &mut stats, &mut log);
-    }
-    stats
+    // Единый конвейер (E62-01): те же 6 проходов в порядке `PASS_ORDER`,
+    // функция-за-функцией; `verify_each_pass=false` не возвращает ошибок.
+    let pipeline_opts = crate::ir::pipeline::PipelineOptions {
+        bounds_check: opts.bounds_check,
+        disabled: BTreeSet::new(),
+        verify_each_pass: false,
+    };
+    crate::ir::pipeline::optimize_module(module, &pipeline_opts, sites)
+        .expect("verify_each_pass=false не возвращает ошибок верификатора")
 }
 
-fn optimize_fn(f: &mut Func, opts: OptOptions, stats: &mut Stats, log: &mut PassLog<'_>) {
-    canonicalize_commutative(f, stats, log);
-    fuse_mul_add(f, stats, log);
-    coalesce_left_spine(f, stats, log);
-    if !opts.bounds_check {
-        select_diamonds(f, stats, log);
+/// Выполнить один именованный проход `pass_id` над функцией `f`
+/// (реестр пасов для [`crate::ir::pipeline::optimize_module`], E62-01).
+pub(crate) fn run_named_pass(
+    f: &mut Func,
+    pass_id: &str,
+    stats: &mut Stats,
+    log: &mut PassLog<'_>,
+) {
+    match pass_id {
+        PASS_COMMUTATIVE => canonicalize_commutative(f, stats, log),
+        PASS_MUL_ADD => fuse_mul_add(f, stats, log),
+        PASS_LEFT_SPINE => coalesce_left_spine(f, stats, log),
+        PASS_SELECT_DIAMOND => select_diamonds(f, stats, log),
+        PASS_HOIST => hoist_loop_invariants(f, stats, log),
+        PASS_LATCH => defer_latch_increment(f, stats, log),
+        _ => {}
     }
-    hoist_loop_invariants(f, stats, log);
-    defer_latch_increment(f, stats, log);
 }
 
 // ---------- общие помощники над IR ----------

@@ -129,12 +129,25 @@ fn backend_trait_contract() {
     assert_eq!(sandyc::backend::x86_64::X86_64.name(), "x86_64");
 
     let prog = parse_program(SAMPLE);
-    let mut module = ir::build(&prog).expect("build");
-    ir::inline::run(&mut module, ir::inline::Options { auto_inline: true });
-    ir::verify(&module, target::active()).expect("verify");
+    // E62-01: IR-проходы применяются явным конвейером перед `emit_ir`
+    // (backend сам оптимизации не запускает); базовый модуль — до проходов,
+    // чтобы каждый вариант (`bounds_check`/`plain`) оптимизировался со свежего.
+    let mut base_module = ir::build(&prog).expect("build");
+    ir::inline::run(&mut base_module, ir::inline::Options { auto_inline: true });
+    ir::verify(&base_module, target::active()).expect("verify");
+    let run_pipeline = |module: &mut ir::Module, bounds_check: bool| {
+        let opts = ir::pipeline::PipelineOptions {
+            bounds_check,
+            disabled: std::collections::BTreeSet::new(),
+            verify_each_pass: true,
+        };
+        ir::pipeline::optimize_module(module, &opts, None).expect("конвейер IR-проходов");
+    };
     let dir = workdir("emit_ir");
     std::fs::write(dir.join("sample.sl"), SAMPLE).unwrap();
     for bounds_check in [false, true] {
+        let mut module = base_module.clone();
+        run_pipeline(&mut module, bounds_check);
         let opts = EmitOptions {
             bounds_check,
             source_path: Some("sample.sl".to_string()),
@@ -160,8 +173,10 @@ fn backend_trait_contract() {
     let defaults = EmitOptions::default();
     assert!(!defaults.bounds_check);
     assert!(defaults.source_path.is_none());
+    let mut plain_module = base_module.clone();
+    run_pipeline(&mut plain_module, false);
     let plain = active
-        .emit_ir(&module, &defaults)
+        .emit_ir(&plain_module, &defaults)
         .expect("emit_ir defaults");
     assert!(plain.asm.contains("default rel"));
 }

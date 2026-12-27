@@ -157,7 +157,8 @@
 
 ### E62-01. Единый явный конвейер IR-проходов и флаг `--opt-disable`
 
-Статус: **запланирован**. Размер: S–M. Ожидание по `.asm` при пустом `disabled`:
+Статус: **завершён 27.12.2026** (реализация hermes, независимая проверка и коммит
+оркестратора; 636 тестов / 75 suites, golden `.asm` и `--dump-spec` sha не менялись). Размер: S–M. Ожидание по `.asm` при пустом `disabled`:
 **побайтово без изменений** (чистый перенос места вызова уже существующих 6 проходов).
 
 * Где: `src/ir/opt.rs` (или новый `src/ir/pipeline.rs` с реэкспортом в `src/ir/mod.rs` —
@@ -497,7 +498,28 @@
 
 ## Результат этапа (заполняется по факту)
 
-Пока не заполнено — этап в работе. Сюда вносить по каждому подэтапу: коммиты, число
+В работе — закрытые подэтапы:
+
+* **E62-00** (`9be868e`): 625 тестов (534 интегр. + 91 unit), 75 suites; счётчики
+  `docs/ci.md` сверяются тестом с `STATUS.md`, md-ссылки проверяются в CI, порог
+  `>35 GFLOPS` вынесен в локальный `scripts/check-perf-local.sh`.
+* **E62-01**: модуль `src/ir/pipeline.rs` (`PASS_ORDER` 6 прежних ID в прежнем порядке
+  «функция-за-функцией», `optimize_module`), `opt::optimize_*` делегирует в него;
+  `lower::generate_ir` только `ir::verify` + `emit_ra`; `--opt-disable` в CLI
+  (конфликты с `--check`/`--verify`/`--opt-report`/`--explain`/`--context`/`--dump-spec`/
+  `--dump-capabilities`, `E_CLI_USAGE` `missing_value`/`invalid_value`/`unknown_opt_pass`);
+  `verify_func_known` по сигнатурам функций без клона модуля. Замер оверхеда
+  `verify_each_pass` (медиана 7 прогонов `optimize_module` на 10 файлах): +0.047…
+  +21.6 мс, что составляет **33–114 % от времени `emit_ir`** (от +33 % на `03_vec8f`
+  до +61 % на `mlp_train` и +114 % на `train_evo.sl`) — принят дефолт
+  `VERIFY_EACH_PASS_DEFAULT = false` (финальный `ir::verify` в `lower`/`main` всегда),
+  в тестах конвейера `verify_each_pass: true`. Проверки оркестратора: 636/636 тестов
+  (75 suites), `--dump-spec` 38 792 Б sha256 `c4dda67d…` прежний, `ci.sh` `CI OK`,
+  `sldiff` 150 seed L1–L6 на `seed0=1` (hermes) и независимо на `seed0=4242` (оркестратор)
+  — по 900/900, 0 расхождений; на пробнике `--opt-disable select_diamond` убирает
+  `cmov` (1 → 0). Хэш коммита дописывается при закрытии этапа.
+
+Остальные подэтапы дописываются по факту. Шаблон: коммиты, число
 тестов (`STATUS.md` facts) и suites, sha256 `--dump-spec` и сводный sha256 29 `.asm`
 (и golden `02_while_sum`/`03_vec8f`) до/после, оверхед времени компиляции от
 `verify_each_pass`, итоги `diff-fuzz` и pass-differential, числа `bench/vs_c`

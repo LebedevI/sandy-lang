@@ -1396,6 +1396,7 @@ reload/store spill-слотов.
 sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check]
                  [--diagnostics=text|json] [--llm] [--bounds-check]
                  [--no-vec] [--no-inline] [--vec-reduce] [--strip]
+                 [--opt-disable <id,...>]
 sandyc <файл.sl> --llm --verify [--allow-exec] [--repro-dir DIR]
                  [--compile-timeout-ms N] [--compile-memory-bytes N]
                  [--timeout-ms N] [--memory-bytes N]
@@ -1434,6 +1435,7 @@ sandy-mcp [--sandyc PATH] [--root DIR] [--timeout-ms N] [--allow-exec]
 | `--bounds-check` | проверять границы обращений к памяти; нарушение — `PANIC` и код 101; отключает автовекторизацию |
 | `--no-inline` | отключить автоинлайнинг; явные `inline fn` встраиваются всегда |
 | `--no-vec` | отключить автовекторизацию |
+| `--opt-disable <id,...>` | отключить перечисленные IR-проходы конвейера: список стабильных ID через запятую, пробелы вокруг элементов допускаются (`trim`), пустой список или пустой элемент — `E_CLI_USAGE` (`option: "--opt-disable"`, `reason: "invalid_value"`), неизвестный ID — `E_CLI_USAGE` (`reason: "unknown_opt_pass"`, `value: "<id>"`), нет значения — `E_CLI_USAGE` (`reason: "missing_value"`); повтор флага разрешён и объединяет множество, дубликаты дедуплицируются. Известные ID (в порядке применения): `commutative_canonicalization`, `mul_add_fusion`, `left_spine_coalescing`, `select_diamond`, `loop_invariant_hoisting`, `latch_increment_deferral`. Только для кодогенерации IR: обычная сборка ELF, `-S`, `-o`, включая сочетание с `--bounds-check`, `--llm`/`--diagnostics=json`, `-v`; несовместим с `--check`, `--verify`, `--opt-report`, `--explain`, `--context`, `--dump-spec`, `--dump-capabilities` (`E_CLI_CONFLICT`, `flag: "--opt-disable"`, `conflicts_with: "<флаг>"`). Пример: `sandyc prog.sl -S --opt-disable select_diamond,latch_increment_deferral` |
 | `--vec-reduce` | разрешить реассоциацию float-сумм; игнорируется с `--no-vec`/`--bounds-check` |
 | `--strip` | минимальный ELF: компоновка `ld -s -z noseparate-code` (без таблицы символов и без раздельного выравнивания кода/данных на страницы); поведение программы и ISA не меняются, символы для отладки (в т.ч. `buf_*`) в бинарнике отсутствуют; с `-S`/`--check` не действует, так как компоновки нет |
 | `-h`, `--help` | справка в stdout, код 0, в любом режиме (в том числе с `--diagnostics=json`/`--llm`/`--dump-spec`); JSON при этом не печатается — документированное исключение |
@@ -1463,7 +1465,11 @@ JSON-режима (`--llm`/`--diagnostics=json`) — `E_CLI_USAGE`
 несёт первый по порядку проверки флаг), а без входного файла — с
 `--no-inline`, `--no-vec`, `--vec-reduce` (`conflicts_with: "input"`); без
 JSON-режима — `E_CLI_USAGE` (`option: "--explain"`, `reason:
-"explain_requires_json_mode"`). Флаги
+"explain_requires_json_mode"`). `--opt-disable` несовместим с `--check`,
+`--verify`, `--opt-report`, `--explain`, `--context`, `--dump-spec`,
+`--dump-capabilities` (`E_CLI_CONFLICT`, `flag: "--opt-disable"`,
+`conflicts_with: "<флаг>"`, проверка по этому порядку); повтор флага
+разрешён и объединяет множество. Флаги
 `--allow-exec`, лимиты верификатора и `--repro-dir` без `--verify` —
 `E_CLI_USAGE` (`option`, `reason: "requires_verify"`). Некорректное значение
 лимита — `E_CLI_USAGE` (`option`, `value`, `reason: "invalid_value"`).

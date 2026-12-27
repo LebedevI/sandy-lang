@@ -30,13 +30,11 @@ use crate::target::TargetDescription;
 
 /// Проверить модуль IR на инварианты.
 pub fn verify(module: &Module, target: &TargetDescription) -> Result<(), Vec<IrError>> {
-    let mut verifier = Verifier {
-        target,
-        fns: BTreeMap::new(),
-        errors: Vec::new(),
-    };
+    let signatures = FnSignatures::from_module(module);
+    let mut verifier = Verifier::new(target, &signatures);
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     for f in &module.fns {
-        if verifier.fns.insert(f.name.as_str(), f).is_some() {
+        if !seen.insert(f.name.as_str()) {
             verifier.error(
                 "duplicate_fn",
                 format!("функция `{}` объявлена дважды", f.name),
@@ -54,13 +52,78 @@ pub fn verify(module: &Module, target: &TargetDescription) -> Result<(), Vec<IrE
     }
 }
 
+/// Сигнатура функции для проверки межфункциональных ссылок (`Call`/`Spawn`):
+/// типы параметров и тип возврата.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FnSig {
+    params: Vec<crate::ast::Ty>,
+    ret: crate::ast::Ty,
+}
+
+impl FnSig {
+    fn of(f: &Func) -> Self {
+        let params = f
+            .params
+            .iter()
+            .map(|pid| match f.slots.get(pid.0) {
+                Some(slot) => slot.ty,
+                None => crate::ast::Ty::Void,
+            })
+            .collect();
+        Self { params, ret: f.ret }
+    }
+}
+
+/// Сигнатуры всех функций модуля: позволяют проверить одну функцию
+/// (`verify_func_known`) без клонирования всего модуля (E62-01).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FnSignatures {
+    fns: BTreeMap<String, FnSig>,
+}
+
+impl FnSignatures {
+    pub(crate) fn from_module(module: &Module) -> Self {
+        let mut fns = BTreeMap::new();
+        for f in &module.fns {
+            fns.insert(f.name.clone(), FnSig::of(f));
+        }
+        Self { fns }
+    }
+}
+
+/// Проверить одну функцию `f` (типы, слоты, CFG, достижимость,
+/// `use_before_def`, терминаторы), считая существующими функции из
+/// `signatures` — для конвейера проходов с `verify_each_pass` (E62-01).
+pub(crate) fn verify_func_known(
+    f: &Func,
+    signatures: &FnSignatures,
+    target: &TargetDescription,
+) -> Vec<IrError> {
+    let mut verifier = Verifier::new(target, signatures);
+    verifier.verify_fn(f);
+    verifier.errors
+}
+
 struct Verifier<'a> {
     target: &'a TargetDescription,
-    fns: BTreeMap<&'a str, &'a Func>,
+    fns: BTreeMap<&'a str, &'a FnSig>,
     errors: Vec<IrError>,
 }
 
 impl<'a> Verifier<'a> {
+    fn new(target: &'a TargetDescription, signatures: &'a FnSignatures) -> Self {
+        let fns = signatures
+            .fns
+            .iter()
+            .map(|(name, sig)| (name.as_str(), sig))
+            .collect();
+        Self {
+            target,
+            fns,
+            errors: Vec::new(),
+        }
+    }
+
     fn error(&mut self, code: &'static str, message: impl Into<String>, span: Option<Span>) {
         self.errors.push(IrError {
             code,
@@ -595,13 +658,7 @@ impl<'a> Verifier<'a> {
             );
             return;
         };
-        let mut param_tys = Vec::with_capacity(callee.params.len());
-        for pid in &callee.params {
-            match callee.slots.get(pid.0) {
-                Some(slot) => param_tys.push(slot.ty),
-                None => param_tys.push(crate::ast::Ty::Void),
-            }
-        }
+        let param_tys = &callee.params;
         if args.len() != param_tys.len() {
             self.error(
                 "arity_mismatch",
@@ -646,11 +703,7 @@ impl<'a> Verifier<'a> {
                 Some(span),
             ),
             Some(callee) => {
-                let param_ty = callee
-                    .params
-                    .first()
-                    .and_then(|pid| callee.slots.get(pid.0))
-                    .map(|slot| slot.ty);
+                let param_ty = callee.params.first().copied();
                 if callee.params.len() != 1
                     || param_ty != Some(crate::ast::Ty::Ptr)
                     || callee.ret != crate::ast::Ty::Void
@@ -1047,6 +1100,68 @@ mod tests {
         let errors = verify(&module, &scalar_only).expect_err("вектор без векторных регистров");
         assert!(
             errors.iter().any(|e| e.code == "type_not_supported"),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn verify_func_known_accepts_valid_function_with_calls() {
+        let module = module(
+            "(fn f ((n i64)) i64 (ret (i64.add n 1)))\n\
+             (fn _start () void (let (x i64) (call f 3)) (sys.exit x))",
+        );
+        let signatures = FnSignatures::from_module(&module);
+        for f in &module.fns {
+            let errors = verify_func_known(f, &signatures, target::active());
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+    }
+
+    #[test]
+    fn verify_func_known_reports_broken_function() {
+        let module = module(
+            "(fn f ((n i64)) i64 (ret (i64.add n 1)))\n\
+             (fn _start () void (let (x i64) (call f 3)) (sys.exit x))",
+        );
+        let signatures = FnSignatures::from_module(&module);
+
+        // Несуществующая цель `Call` (`unknown_fn`) — проверяется по
+        // сигнатурам модуля, без самого вызываемого `Func`.
+        let mut bad_call = module.clone();
+        for block in &mut bad_call.fns[1].blocks {
+            for inst in &mut block.insts {
+                if let InstKind::Assign {
+                    value: Rvalue::Call { callee, .. },
+                    ..
+                } = &mut inst.kind
+                {
+                    *callee = "nope".to_string();
+                }
+            }
+        }
+        let errors = verify_func_known(&bad_call.fns[1], &signatures, target::active());
+        assert!(errors.iter().any(|e| e.code == "unknown_fn"), "{errors:?}");
+
+        // Битая цель ветвления (`bad_target`).
+        let mut bad_branch = module.clone();
+        bad_branch.fns[1].blocks[0].term = Term::Branch {
+            cond: Operand::Const(Const::int(1, crate::ast::Ty::I64)),
+            then_bb: BlockId(99),
+            else_bb: BlockId(0),
+            span: Span::default(),
+        };
+        let errors = verify_func_known(&bad_branch.fns[1], &signatures, target::active());
+        assert!(errors.iter().any(|e| e.code == "bad_target"), "{errors:?}");
+
+        // Чтение слота до присваивания (`use_before_def`).
+        let mut undef = module;
+        undef.fns[0].blocks[0].insts[0].kind = InstKind::Assign {
+            dst: SlotId(0),
+            value: Rvalue::Copy(SlotId(0)),
+        };
+        let errors = verify_func_known(&undef.fns[0], &signatures, target::active());
+        assert!(
+            errors.iter().any(|e| e.code == "use_before_def"),
             "{errors:?}"
         );
     }

@@ -3,9 +3,10 @@
 //! Единственный путь кодогенерации (E58-07): AST → `ir::build` → `ir::verify`
 //! → `ir::inline` → `ir::loops` (автовекторизация циклов на IR: план цикла
 //! понижается в целевые операции `avx.*`/`sse.*` в `Rvalue::Builtin`) →
-//! `ir::opt` (IR-проходы перед понижением) → backend (`regalloc` →
-//! `emit_ra`). Оптимизации не зависят от AST-форм и имён инструкций x86, а
-//! backend получает типизированные операции, базовые блоки и CFG.
+//! `ir::pipeline`/`ir::opt` (единый явный конвейер IR-проходов перед
+//! понижением) → backend (`regalloc` → `emit_ra`). Оптимизации не зависят
+//! от AST-форм и имён инструкций x86, а backend получает типизированные
+//! операции, базовые блоки и CFG.
 //!
 //! Устройство:
 //! * [`types`] — типы значений (`ast::Ty`) и предикаты классов/поддержки целью;
@@ -14,7 +15,9 @@
 //! * [`builder`] — `AST → IR` (тем же порядком вычислений и trap-поведением);
 //! * [`verify`] — проверки типов, арности, определённости, достижимости и
 //!   запрещённых целью операций;
-//! * [`dump`] — детерминированный текстовый дамп.
+//! * [`dump`] — детерминированный текстовый дамп;
+//! * [`pipeline`] — единый список IR-проходов (`PASS_ORDER`), отключение
+//!   (`--opt-disable`) и опциональная проверка после каждого прохода.
 //!
 //! Инварианты (этап 58): представление слотов/CFG/типов архитектурно-
 //! нейтрально (нет имён регистров и микроархитектуры), но `ir::loops` может
@@ -31,6 +34,7 @@ pub mod inst;
 pub mod liveness;
 pub mod loops;
 pub mod opt;
+pub mod pipeline;
 pub mod plan;
 pub mod types;
 pub mod verify;
@@ -44,6 +48,7 @@ pub use liveness::{
     analyze as analyze_liveness, dump as dump_liveness,
 };
 pub use opt::optimize;
+pub use pipeline::{PipelineOptions, is_known_pass, optimize_module};
 pub use verify::verify;
 
 use crate::ast::{Span, Ty};
