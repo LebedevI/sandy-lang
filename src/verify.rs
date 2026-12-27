@@ -708,27 +708,64 @@ fn read_capped(path: &Path, cap: u64) -> Vec<u8> {
 /// опрос раз в 1 мс на таймаут и превышение размера вывода. Возвращает
 /// `RunOutcome` с обрезанным до лимита выводом; процесс всегда reap-ается
 /// (`kill` + `wait`), зомби не остаются.
+///
+/// Эквивалентна `run_elf_io_limited(exe, workdir, &[], &[], limits)` — прежнее
+/// поведение путей `--llm --verify` и `sldiff` сохранено побайтово.
 pub fn run_elf_limited(
     exe: &Path,
     workdir: &Path,
     limits: &RunLimits,
 ) -> Result<RunOutcome, String> {
+    run_elf_io_limited(exe, workdir, &[], &[], limits)
+}
+
+/// Запустить ELF с лимитами, произвольными `argv` и `stdin` (этап 63, общий
+/// движок `slcmp`). `argv` — данные для `argv[1..]`; `argv[0]` всегда
+/// `"prog"` (как в модели `run_model_limited`: `sys.argc` = `1 + argv.len()`,
+/// `sys.argv 0` = `"prog"`). Строка с NUL внутри `argv` отвергается до
+/// создания файлов и `spawn`. При пустом `stdin_bytes` stdin — `Stdio::null()`
+/// (лишний файл в `workdir` не создаётся); при непустом байты пишутся в
+/// `workdir/run.stdin`, и этот файл передаётся как stdin (не pipe — нет
+/// deadlock на длинном вводе). Остальные механизмы (`env_clear`,
+/// `current_dir(workdir)`, `RLIMIT_AS/CORE/CPU/FSIZE`, таймаут с `kill`+`wait`,
+/// лимит вывода `run.out`/`run.err`) общие с `run_elf_limited`.
+pub fn run_elf_io_limited(
+    exe: &Path,
+    workdir: &Path,
+    argv: &[String],
+    stdin_bytes: &[u8],
+    limits: &RunLimits,
+) -> Result<RunOutcome, String> {
+    if argv.iter().any(|arg| arg.contains('\0')) {
+        return Err("аргумент argv содержит NUL байт".to_string());
+    }
     let out_path = workdir.join("run.out");
     let err_path = workdir.join("run.err");
     let out_file = File::create(&out_path).map_err(|e| format!("создание файла вывода: {e}"))?;
     let err_file = File::create(&err_path).map_err(|e| format!("создание файла ошибок: {e}"))?;
+    let stdin_file = if stdin_bytes.is_empty() {
+        None
+    } else {
+        let stdin_path = workdir.join("run.stdin");
+        fs::write(&stdin_path, stdin_bytes).map_err(|e| format!("запись run.stdin: {e}"))?;
+        Some(File::open(&stdin_path).map_err(|e| format!("открытие run.stdin: {e}"))?)
+    };
     let fsize = if limits.max_output_bytes != 0 {
         limits.max_output_bytes.saturating_add(4096)
     } else {
         0
     };
     let mut cmd = Command::new(exe);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::from(out_file))
-        .stderr(Stdio::from(err_file))
-        .current_dir(workdir)
-        .env_clear();
+    cmd.stdin(match stdin_file {
+        Some(file) => Stdio::from(file),
+        None => Stdio::null(),
+    })
+    .stdout(Stdio::from(out_file))
+    .stderr(Stdio::from(err_file))
+    .current_dir(workdir)
+    .env_clear();
     cmd.arg0("prog");
+    cmd.args(argv);
     apply_rlimits(&mut cmd, limits.memory_bytes, fsize, limits.timeout_ms);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -1787,4 +1824,84 @@ pub fn run_verify(
         }
     }
     state.finish(input, repro_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path = std::env::temp_dir().join(format!(
+                "sandyc-verify-unit-{}-{}-{}",
+                std::process::id(),
+                name,
+                nanos
+            ));
+            fs::create_dir_all(&path).expect("временный каталог");
+            Temp(path)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn limits() -> RunLimits {
+        RunLimits {
+            timeout_ms: 5_000,
+            memory_bytes: 0,
+            max_output_bytes: 1_048_576,
+        }
+    }
+
+    #[test]
+    fn io_limited_rejects_nul_in_argv() {
+        let dir = Temp::new("nul");
+        let err = run_elf_io_limited(
+            Path::new("/bin/cat"),
+            &dir.0,
+            &["a\0b".to_string()],
+            &[],
+            &limits(),
+        )
+        .expect_err("NUL в argv обязан дать Err");
+        assert!(err.contains("NUL"), "сообщение: {err}");
+        assert!(
+            !dir.0.join("run.out").exists(),
+            "до ошибки файлы запуска не должны создаваться"
+        );
+    }
+
+    #[test]
+    fn io_limited_passes_stdin_and_null_stdin() {
+        if !Path::new("/bin/cat").exists() {
+            return;
+        }
+        let dir = Temp::new("stdin");
+        let outcome = run_elf_io_limited(Path::new("/bin/cat"), &dir.0, &[], b"abc\n", &limits())
+            .expect("запуск cat");
+        assert_eq!(outcome.verdict, Verdict::Exit(0));
+        assert_eq!(outcome.stdout, b"abc\n");
+        assert!(outcome.stderr.is_empty());
+
+        let dir2 = Temp::new("null");
+        let outcome2 = run_elf_io_limited(Path::new("/bin/cat"), &dir2.0, &[], &[], &limits())
+            .expect("запуск cat без stdin");
+        assert_eq!(outcome2.verdict, Verdict::Exit(0));
+        assert!(outcome2.stdout.is_empty());
+        assert!(
+            !dir2.0.join("run.stdin").exists(),
+            "при пустом stdin run.stdin не создаётся"
+        );
+    }
 }

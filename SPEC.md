@@ -2464,8 +2464,8 @@ Differential-стенд сравнивает эталонную модель и 
 `parser`, `sema`, `inline`, `vectorize`, `codegen`, `diagnostic`, `spec`,
 `context`, `suggestions`, `interp`, `memory`, `simd`, `slgen`, `limits`,
 `verify`) и тонких CLI `src/main.rs` (`sandyc`),
-`src/bin/slref.rs` (`slref`), `src/bin/slgen.rs` (`slgen`) и
-`src/bin/sldiff.rs` (`sldiff`).
+`src/bin/slref.rs` (`slref`), `src/bin/slgen.rs` (`slgen`),
+`src/bin/sldiff.rs` (`sldiff`) и `src/bin/slcmp.rs` (`slcmp`, §13.7).
 
 Модель:
 * `sandyc::interp`: `eval(op, &[Value]) -> Result<Value, ModelError>` для
@@ -2488,10 +2488,13 @@ Differential-стенд сравнивает эталонную модель и 
   `TempDir` (приватный 0700, RAII-удаление), `safe_stem(input)`,
   `write_new(dir, name, bytes)` (без перезаписи/симлинков);
 * `sandyc::verify`: `run_elf_limited(exe, workdir, &RunLimits)` (rlimit,
-  таймаут, лимит вывода, `argv[0] = "prog"`), `run_model_limited`,
+  таймаут, лимит вывода, `argv[0] = "prog"`), `run_elf_io_limited(exe,
+  workdir, argv, stdin_bytes, &RunLimits)` (то же плюс произвольные
+  `argv[1..]` и `stdin` через файл `workdir/run.stdin`; NUL в `argv` —
+  `Err`; используется `slcmp`, §13.7), `run_model_limited`,
   `compare_observables`, `collect_coverage`, `Verdict`, `RunOutcome`,
   `VerifyLimits`, `ExecutePolicy`, `run_verify` (отчёт схемы 1, §10.4) — общий
-  движок `sldiff` (§13.6) и `--llm --verify`.
+  движок `sldiff` (§13.6), `slcmp` (§13.7) и `--llm --verify`.
 
 ### 13.5. Интерпретатор `slref` (уровни L1–L5)
 
@@ -2619,6 +2622,229 @@ ASCII-буквы, далее только ASCII-буквы, цифры, `_` ил
 `--extra-variant` поведение и вывод `sldiff` прежние. Pass-differential
 (сравнение pass вкл/выкл через эталонную модель):
 `sldiff --seed 1 --count 150 --level 6 --variants default,p_off --extra-variant 'p_off=--opt-disable dead_code_elimination'`.
+
+### 13.7. Парное сравнение программ `slcmp`
+
+```
+slcmp --baseline <base.sl> --candidate <cand.sl> [--sandyc <path>]
+      [--inputs <N>] [--seed <S>] [--cases <cases.json>]
+      [--timeout-ms <ms>] [--memory-bytes <bytes>] [--max-output-bytes <bytes>]
+      [--max-steps <N>] [--model] [--bounds-check]
+      [--stderr-policy strict|ignore] [--repro-dir <dir>] [--report <path>]
+slcmp -h
+```
+
+`slcmp` — отдельный бинарник (этап 63, E63-01) для парного сравнения двух
+конкретных программ SandyLang на явном наборе входов. Он не меняет CLI
+`sandyc --llm --verify` (тот по-прежнему запускает ELF без произвольных
+`argv`/stdin); `slcmp` использует библиотечный `verify::run_elf_io_limited`
+(`argv[0] = "prog"`, `argv[1..]` — пользовательские аргументы, `stdin` —
+файл `run.stdin` в приватном рабочем каталоге запуска). Примеры:
+
+```
+slcmp --baseline base.sl --candidate cand.sl --sandyc ./target/release/sandyc
+slcmp --baseline base.sl --candidate cand.sl --inputs 24 --seed 7 --cases cases.json
+slcmp --baseline base.sl --candidate cand.sl --model --stderr-policy strict --report r.json
+```
+
+Параметры и значения по умолчанию:
+* `--baseline <file>`, `--candidate <file>` — обязательные исходники; пути
+  проверяются (обычный файл) и приводятся к каноническим абсолютным путям.
+  Собираются сами оригиналы `sandyc` (плюс `--bounds-check`, если задан
+  флагом `slcmp`), ELF пишется в приватный временный каталог
+  `slcmp-work-<pid>-…` (0700, RAII-удаление); относительные `(import ...)`
+  разрешаются от реального каталога исходника штатно, артефакты не остаются
+  рядом с исходниками.
+* `--sandyc <path>` — компилятор (по умолчанию `$SANDYC` или `sandyc` из
+  `PATH`).
+* `--inputs <N>` — число детерминированно сгенерированных кейсов
+  (`0..=10000`, по умолчанию 24). `--seed <S>` — seed генератора (u64, по
+  умолчанию 1).
+* `--cases <file.json>` — файл явных кейсов (UTF-8).
+* `--timeout-ms <ms>` — таймаут ELF на кейс (`1..=600000`, по умолчанию
+  5000); `--memory-bytes <N>` — `RLIMIT_AS` (0 — без лимита, по умолчанию
+  268435456); `--max-output-bytes <N>` — лимит вывода в байтах (0 — без
+  лимита, по умолчанию 1048576); `--max-steps <N>` — лимит шагов модели
+  (`1..=1000000000`, по умолчанию 5000000). Значения флагов проверяются;
+  нечисловые/вне диапазона — код 2.
+* `--model` — дополнительно сверять нативный baseline с эталонной моделью
+  `slref` (по умолчанию модель не вызывается).
+* `--bounds-check` — собирать обе программы с `--bounds-check`.
+* `--stderr-policy strict|ignore` — сравнивать ли `stderr` побайтово (по
+  умолчанию `strict`; при `ignore` `stderr` не сравнивается и это явно
+  записывается в отчёт).
+* `--repro-dir <dir>` — каталог repro-пакета при сбое; `--report <path>` —
+  дополнительно записать тот же JSON-отчёт в файл.
+
+**Набор кейсов.** Итоговый список — сначала все кейсы `--cases` (если задан),
+затем `--inputs` сгенерированных кейсов по `--seed`. Первый сгенерированный
+кейс (`gen-0`) всегда имеет пустые `argv`, пустой `stdin` и пустые `files`
+(штатный вход по умолчанию). `--inputs 0` допустим, если `--cases` даёт хотя
+бы один кейс; если оба списка пусты — ошибка CLI (код 2).
+
+Формат `--cases` JSON: массив верхнего уровня `[ ... ]` или объект
+`{"cases": [ ... ]}` (лишние поля верхнего уровня объекта не используются).
+Поля элемента кейса (типы известных полей проверяются строго; неизвестные
+поля кейса допускаются и игнорируются):
+* `name` — необязательная строка; по умолчанию для явного кейса
+  `"case-<глобальный_индекс>"` (глобальный индекс — позиция в итоговом
+  списке, 0-based). NUL в имени отвергается.
+* `argv` — необязательный массив строк (по умолчанию `[]`): не более 256
+  аргументов и не более 64 КиБ суммарно; NUL внутри строки — ошибка.
+* `stdin` (строка UTF-8) XOR `stdin_hex` (чётная hex-строка байт, регистр
+  hex-цифр любой); одновременно оба — ошибка. По умолчанию stdin пуст.
+  Лимит — 4 МиБ.
+* `files` (объект «имя → UTF-8 строка») и/или `files_hex` (объект
+  «имя → hex-строка»): имена — относительные имена файлов без `/`, `\`, NUL,
+  не `.` и не `..`; один и тот же ключ в `files` и `files_hex` — ошибка; не
+  более 64 файлов и не более 4 МиБ суммарно. Файлы создаются в корне
+  рабочего каталога каждого запуска кейса.
+* `timeout_ms` — необязательное целое `1..=600000`, переопределяет таймаут
+  ELF для этого кейса.
+Дубликаты ключей в любом JSON-объекте — ошибка; глубина вложенности JSON
+≤ 32; строки поддерживают `\" \\ \/ \b \f \n \r \t \uXXXX` (суррогатные
+пары UTF-16 декодируются; непарный суррогат — ошибка); числа — только целые.
+Любая ошибка формата `--cases`, NUL в `argv`/имени файла, ошибка
+CLI/IO — код 2, stdout пуст, в stderr `slcmp: error: …`.
+
+**Генератор кейсов.** Детерминированный SplitMix64 (константы
+`0x9E3779B97F4A7C15`, `0xBF58476D1CE4E5B9`, `0x94D049BB133111EB`; состояние
+инициализируется `seed`). Кроме `gen-0` (пустой) каждый кейс получает
+`argv` длины `0..=4`: около 20 % элементов — из фиксированного пула граничных
+целых `0, 1, -1, 2, 3, 5, 10, 16, 32, 100, 127, 256, 1000, 65535, 2147483647,
+-2147483648`, 60 % — случайное значение PRNG в диапазоне `-10000..=10000` в
+десятичной записи, 20 % — `"a"` или `"test"`. `stdin` в большинстве кейсов
+пуст, примерно в четверти случаев берётся из пула `"0\n"`, `"1\n"`,
+`"5 7\n"`, `"abc\n"`. Файлов сгенерированные кейсы не задают.
+
+**Запуск и сравнение.** Для каждого кейса создаётся свежий каталог
+`case-<i>` с подкаталогами `base-1`, `base-2`, `cand-1`; в каждый
+записываются одинаковые входные `files` кейса, и именно подкаталог является
+`workdir` запуска. Лимиты — `timeout_ms` кейса (или глобальный), глобальные
+`memory_bytes`/`max_output_bytes`. `verdict` — код выхода, сигнал или
+инфраструктурный лимит (`timeout`, `memory_limit`, `output_limit`).
+1. `base-1` запускается первым. Если его `verdict` — `Timeout`,
+   `MemoryLimit` или `OutputLimit`, кейс непригоден как эталон: статус
+   `unsupported` (код 1), `reason` = `baseline_limit_timeout` /
+   `baseline_limit_memory` / `baseline_limit_output`; кандидат на этом кейсе
+   не запускается, `checked_cases`/`passed_cases` не увеличиваются.
+2. `base-2` запускается вторым на том же входе в своём чистом каталоге (та же
+   проверка лимита). Если `base-1` и `base-2` различаются по `verdict`,
+   `stdout` или (при `strict`) `stderr` — статус `nondeterministic` (код 1),
+   `reason: "baseline_runtime_nondeterministic"`, в `mismatches` попадает
+   кейс с обоими прогонами baseline (`baseline_*` и `baseline_second_*`).
+3. `cand-1` запускается один раз с теми же `argv`/`stdin`/файлами и
+   сравнивается с `base-1`: обязательны совпадение `verdict` и побайтовое
+   совпадение `stdout`; при `strict` — ещё и побайтовое совпадение `stderr`
+   (при `ignore` `stderr` не сравнивается). Любой лимит кандидата
+   (`Timeout`/`MemoryLimit`/`OutputLimit`) — это отличающийся `verdict` →
+   `mismatch`. При первом содержательном сбое сравнение прекращается
+   (early stop): `status: "mismatch"`, `reason` = `verdict_mismatch` /
+   `stdout_mismatch` / `stderr_mismatch` (код 1).
+4. При `--model` для кейсов с **пустым** `stdin` после успешного сравнения
+   ELF-пары исполняется модель `run_model_limited(&base_prog, max_steps,
+   max_output_bytes, &case.argv)` на исходнике baseline. Ошибка модели
+   (`Unsupported`/`Undefined`/лимит шагов/вывода) → статус
+   `model_unsupported` (код 1), текст ошибки в `reason`. Расхождение
+   модели с нативным `base-1` по тем же правилам (с учётом
+   `--stderr-policy`) → статус `mismatch`, `reason:
+   "model_vs_baseline_mismatch"`. Кейсы с непустым `stdin` моделью не
+   проверяются (модель не получает произвольный поток stdin): в
+   `limitations` добавляется одна строка об этом, `model_checked_cases` для
+   них не увеличивается. Без `--model` модель не вызывается.
+5. Статическая проверка до запусков: оба исходника (по каноническому пути)
+   проходят полный front-end `sandyc` с развёртыванием импортов:
+   `frontend::load_module` → `consts::resolve` → `sema::check` →
+   `scope::resolve`; полученный развёрнутый `Program` (включая функции
+   импортированных модулей) используется и для `verify::collect_coverage`, и
+   для модели `--model`. Если у любой программы непуст
+   `coverage.nondeterministic` (`time.now_ns`, `sys.clock_gettime`,
+   `thread.spawn`, `sys.futex_wait`, `sys.futex_wake`), ELF не запускаются:
+   статус `nondeterministic` (код 1), `reason` =
+   `baseline_static_nondeterministic` или `candidate_static_nondeterministic`,
+   `checked_cases: 0`. Операции `EXTERNAL_EFFECT_OPS` (`sys.open`, `sys.read`,
+   `sys.write`, …) сравнение не блокируют, но перечисляются в `coverage` и
+   `limitations`.
+
+**Счётчики кейсов.** `planned_cases` — полное число кейсов в итоговом списке.
+`checked_cases` — число кейсов, для которых парный запуск ELF (`base-1` и
+`cand-1`) и сравнение реально выполнены (включая сбойный кейс, где сравнение
+дало `mismatch` или `model_unsupported`/`model_vs_baseline_mismatch`; при
+раннем завершении на лимите/недетерминизме baseline сбойный кейс в
+`checked_cases` не входит). `passed_cases` — число кейсов, где совпала
+ELF-пара и (если `--model` применим к кейсу, то есть `stdin` пуст) модель
+тоже совпала. `model_checked_cases` — число кейсов, где модель успешно
+выполнилась и сравнилась с `base-1` (при расхождении модели счётчик тоже
+увеличивается; без `--model` — 0). На полностью зелёном прогоне без ошибок
+модели `passed_cases == checked_cases`, а при `--model` на кейсах с пустым
+`stdin` `model_checked_cases == checked_cases`.
+
+**Статусы и коды выхода.** При кодах 0 и 1 stdout содержит ровно один
+JSON-объект отчёта (плюс перевод строки); при `--report <path>` тот же JSON
+пишется в файл. Код 2 — только stderr `slcmp: error: …` (и справка), stdout
+пуст, JSON не печатается. `-h`/`--help` — справка в stdout, код 0.
+| Статус | Код | Смысл / `reason` |
+|---|---|---|
+| `equivalent_on_tested_inputs` | 0 | все кейсы прошли; `reason: null` |
+| `mismatch` | 1 | `verdict_mismatch` / `stdout_mismatch` / `stderr_mismatch` / `model_vs_baseline_mismatch` |
+| `nondeterministic` | 1 | `baseline_static_nondeterministic` / `candidate_static_nondeterministic` / `baseline_runtime_nondeterministic` |
+| `unsupported` | 1 | baseline упёрся в лимит: `baseline_limit_timeout` / `baseline_limit_memory` / `baseline_limit_output` |
+| `model_unsupported` | 1 | модель не поддерживает программу/лимит; `reason` — текст ошибки модели |
+| `compile_error` | 1 | `baseline_compile_failed` / `candidate_compile_failed`; текст компилятора — в поле `compile_error` |
+| `error` | 2 | ошибка CLI/IO/формата `--cases`/NUL; только stderr `slcmp: error: …` |
+
+**JSON-отчёт** (`schema_version: 1`, `kind: "pair_compare"`, фиксированный
+порядок ключей):
+* `schema_version` (int, 1), `kind` (строка, `"pair_compare"`),
+* `status` (строка из таблицы), `reason` (строка или `null`),
+* `exit_code` (int, 0 или 1 — совпадает с кодом процесса),
+* `compile_error` (строка с preview вывода компилятора ≤ 2000 символов или
+  `null`; непусто только при `compile_error`),
+* `baseline`, `candidate` — объекты `{"path": строка, "source_bytes": int}`,
+* `options` — объект `{"inputs", "seed", "timeout_ms", "memory_bytes",
+  "max_output_bytes", "max_steps", "model", "bounds_check"}` (числа/bool —
+  фактические значения после разбора CLI),
+* `full_equivalence: false`, `equivalence_basis: "tested_inputs"`,
+* `stderr_policy` (`"strict"` или `"ignore"`),
+* `checked_cases`, `passed_cases`, `planned_cases`, `model_checked_cases`
+  (int, смысл — выше),
+* `mismatches` — массив объектов (пустой при успехе; при early stop не более
+  одного элемента). Поля элемента: `case_index` (int, глобальный индекс),
+  `case_name` (строка), `reason` (строка), `argv` (массив строк), `stdin_len`
+  (int, байт), `files` (массив имён), `baseline_verdict`,
+  `baseline_second_verdict`, `candidate_verdict`, `model_verdict` (строки
+  `exit:<N>` / `signal:<N>` / `timeout` / `memory_limit` / `output_limit` или
+  `null`), `baseline_stdout_len`, `baseline_stderr_len`,
+  `baseline_stdout_hex_prefix`, `baseline_stderr_hex_prefix`, те же поля
+  `baseline_second_*`, `candidate_*`, `model_*`, `repro_dir` (строка или
+  `null`). Сырые `stdout`/`stderr` (произвольные байты, возможно не UTF-8)
+  в JSON не вставляются: в `mismatches` даются только длины байт и hex-превью
+  первых 64 байт (`[0-9a-f]`); полные байты — в repro-файлах.
+* `repro_dir` — путь к repro-пакету (строка) или `null`;
+* `coverage` — объект с массивами имён операций (в порядке появления,
+  дедуплицированно): `baseline_nondeterministic`, `candidate_nondeterministic`,
+  `baseline_external_effects`, `candidate_external_effects`;
+* `limitations` — массив честных строк: эквивалентность только на тестовых
+  входах (`full_equivalence: false`), ограниченная среда запуска (rlimits,
+  таймаут, `env_clear`, приватный cwd; **не** ОС-песочница — seccomp и
+  namespaces не используются, сетевые/файловые syscall вне cwd не
+  запрещены), политика `stderr: ignore`, отсутствие/пропуск модели,
+  присутствие внешних операций, а при сбое — что `mismatches` содержит
+  конкретный сбойный кейс (вход, на котором поймано расхождение) из набора,
+  без утверждения глобальной минимальности длины входа.
+
+**Repro-пакет.** При сбое кейса (`mismatch`, `nondeterministic` рантайма,
+`unsupported`, `model_unsupported`) сохраняются `case.json` (`case_index`,
+`name`, `argv`, `stdin_hex`, `timeout_ms`, `files` — массив имён,
+`files_hex` — объект «имя → hex»), `baseline.stdout`, `baseline.stderr`,
+`candidate.stdout`, `candidate.stderr`, `report.txt` (краткое описание
+расхождения), а также `baseline.second.stdout`/`.stderr` (если выполнялся
+повтор baseline) и `model.stdout`/`.stderr` (если выполнялась модель).
+Каталог — `--repro-dir`, если задан, иначе отдельный временный
+`<temp_dir>/slcmp-repro-<pid>` (не удаляется, путь отдаётся в `repro_dir`).
+При успехе repro-файлы не создаются, `repro_dir: null`. Рабочий временный
+каталог `slcmp-work-…` с `.asm`, ELF и каталогами кейсов удаляется
+RAII-охранником при любом выходе.
 
 ---
 

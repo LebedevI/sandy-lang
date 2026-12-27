@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **700 тестами**: 560 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 140 — unit-теста.
+закреплена **718 тестами**: 576 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 142 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -100,16 +100,17 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/memory.rs` | 165 | модель памяти L3: регионы, `alloc_aligned` по месту вызова, read-only литералы, `MAX_MEMORY` |
 | `src/simd.rs` | 769 | модель SIMD L4: `vec*` (включая `eval_vec` для слоя 1 `vec.*`), `sse.*`/`avx.*`/`aes.*`/`sse4.crc32_u64` |
 | `src/limits.rs` | 303 | лимиты недоверенного ввода (этап 50): `read_source_limited` (жёсткий предел 2 МиБ, `E_IO` с `reason`), приватный `TempDir` (0700, RAII), `safe_stem`, `write_new` (без перезаписи/симлинков) |
-| `src/verify.rs` | 1 731 | верификация и общий движок (этап 50): `run_elf_limited` (rlimit/таймаут/лимит вывода), `run_model_limited`, `compare_observables`, `collect_coverage`, отчёт схемы 1 `--llm --verify` с политикой `--allow-exec` и repro |
+| `src/verify.rs` | 1 907 | верификация и общий движок (этап 50): `run_elf_limited` (rlimit/таймаут/лимит вывода), `run_elf_io_limited` (argv/stdin, E63-01), `run_model_limited`, `compare_observables`, `collect_coverage`, отчёт схемы 1 `--llm --verify` с политикой `--allow-exec` и repro |
 | `src/optreport.rs` | 249 | отчёт об оптимизациях (этап 57): `--llm --opt-report` схема 1 `kind: "optimization_report"` — `build`/`Options`, `strategy` (`avx_256`/`masked`/`reduction`/`scalar`), `estimated_speedup: null`; заметки — из `ir::loops::analyze` (E58-05/E58-07, `span`/причины прежние) |
 | `src/explain.rs` | 554 | объяснение оптимизаций (этап 51, E51-02): `--llm --explain [<файл.sl>]` схема 1 `kind: "explain"` — `catalog()` (12 видов, 12 причин, 6 ограничений, `target`) и `build()`/`Options` (кандидаты с `affected`/`target_forms`/`alias`/`constraints`, `passes[]` со `sites` инлайна/IR, `constraints_for` — исчерпывающий маппинг 12 причин) |
 | `src/bin/slref.rs` | 171 | CLI эталонного интерпретатора `slref` (L1–L5, `-- арг…`) |
 | `src/slgen.rs` | 1 481 | генератор типизированных случайных программ (L1–L6; L4 включает переносимые `vec.*`) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
 | `src/bin/sldiff.rs` | 971 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 встроенных вариантов и пользовательских `--extra-variant` (pass-differential через `--opt-disable`) → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
+| `src/bin/slcmp.rs` | 2 205 | парный компаратор `slcmp` (этап 63, E63-01): baseline vs candidate на явных/сгенерированных входах (`--cases` JSON, `--inputs`/`--seed`), двойной прогон baseline, `--stderr-policy`, опциональный `--model` (сверка с `slref`), `--bounds-check`, отчёт схемы 1 `kind: "pair_compare"` (`full_equivalence: false`, `equivalence_basis: "tested_inputs"`), repro-пакет |
 | `mcp/sandy-mcp` | — | MCP-сервер (этап 52, вне ядра компилятора): исполняемый stdlib-скрипт Python 3, JSON-RPC 2.0 stdio (`initialize`/`ping`/`tools/list`/`tools/call`), инструменты `dump_spec`/`context`/`check`/`compile`/`verify`/`explain` поверх CLI `sandyc` без изменения JSON, корень путей `--root`, политика `--allow-exec` только на сервере, таймаут/лимиты/коды ошибок (SPEC §10.7, `docs/ai/agent-integration.md`) |
 | `docs/ai/` | — | каталог документации для AI-агента (этап 53, ARCH.md §11): `README.md` (индекс и компактный системный промпт), `language-overview.md`, генерируемые `language-spec.json`/`capabilities.json` (`scripts/ai-docs.py --write/--check`), `generation-guide.md`, `diagnostics.md`, `verification.md`, `optimization.md`, `agent-integration.md` и исполняемые `examples/` с `manifest.json` (7 корректных + 4 некорректных) |
-| `tests/` | — | e2e по этапам 2–53, 54–62, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**560** интеграционных + 140 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–53, 54–63, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**576** интеграционных + 142 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -861,13 +862,14 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 700 теста: 560 интеграционных (ELF, differential, модель L1–L5, стенд) + 140 unit
+cargo test    # 718 теста: 576 интеграционных (ELF, differential, модель L1–L5, стенд) + 142 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
 cargo run -q --bin slgen -- --seed 1 --level 3 --out prog.sl   # генератор программ (L1–L6)
 scripts/diff-fuzz.sh 2 100 1          # расширенный differential-прогон (вне cargo test)
 scripts/opt-loop.sh candidate.sl baseline.sl   # гейты verify+sldiff и замер медиан (JSON, этап 57)
+cargo run -q --bin slcmp -- --baseline base.sl --candidate cand.sl --sandyc ./target/release/sandyc   # парное сравнение на наборе входов (JSON, SPEC §13.7)
 
 sandyc prog.sl --llm --check          # то же, что --check --diagnostics=json (схема 3)
 sandyc prog.sl --llm                  # полная сборка, JSON-отчёт с artifact
@@ -1078,7 +1080,7 @@ MCP-интеграция, генерируемые `language-spec.json`/`capabil
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
 зависимостей, с детерминированной сборкой, обязательным CI, MCP-сервером
 `mcp/sandy-mcp`, каталогом `docs/ai/*` с компактным системным промптом и
-автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 700 тестами, включая 560 проверок
+автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 718 тестами, включая 576 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

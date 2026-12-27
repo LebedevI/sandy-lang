@@ -3295,3 +3295,125 @@ on/off прогоны ELF на независимых seed — 480+ пар на 
 `docs/plans/ROADMAP-NEXT.md` — этап 63 (рекомендуемый порядок `62 → 63 → 64 → 65`,
 66 можно ставить сразу после 62; 64 можно менять местами с 63).
 
+## Этап 63 — надёжный контур сравнения и отбора кандидатов (opt-loop) — 27.12.2026
+
+### E63-01 — парный компаратор slcmp и run_elf_io_limited — 27.12.2026
+
+**Библиотека.** В `src/verify.rs` добавлена публичная функция
+`run_elf_io_limited(exe, workdir, argv, stdin_bytes, &RunLimits) ->
+Result<RunOutcome, String>`: `argv[0]` всегда `"prog"`, `argv[1..]` —
+пользовательские строки (NUL внутри отвергается до создания файлов и
+`spawn`), непустой `stdin_bytes` пишется в `workdir/run.stdin` и передаётся
+дескриптором (не pipe — без deadlock на длинном вводе), пустой `stdin` —
+`Stdio::null()` (файл `run.stdin` не создаётся). Общие механизмы прежние:
+`env_clear`, `current_dir(workdir)`, `RLIMIT_AS/CORE/CPU/FSIZE` в
+`pre_exec`, таймаут и лимит вывода с `kill`+`wait` (зомби не остаются),
+чтение `run.out`/`run.err` с обрезкой. `run_elf_limited` теперь делегирует в
+`run_elf_io_limited(exe, workdir, &[], &[], limits)` — поведение `sandyc
+--llm --verify`, `sldiff` и их тестов не изменилось. Добавлены 2 unit-теста
+в `src/verify.rs` (NUL в argv отклоняется до создания файлов; передача
+stdin и null-stdin на `/bin/cat`).
+
+**`src/bin/slcmp.rs`** (новый бинарник, ~2 205 строк, без внешних crate и без
+`unsafe`): CLI `slcmp --baseline <base.sl> --candidate <cand.sl> [--sandyc
+<path>] [--inputs <N>] [--seed <S>] [--cases <cases.json>] [--timeout-ms <ms>]
+[--memory-bytes <bytes>] [--max-output-bytes <bytes>] [--max-steps <N>]
+[--model] [--bounds-check] [--stderr-policy strict|ignore] [--repro-dir <dir>]
+[--report <path>]`. Пути исходников проверяются (обычный файл) и приводятся к
+каноническим абсолютным; собираются сами оригиналы `sandyc` (с `--bounds-check`
+по флагу), ELF пишется в приватный временный каталог `slcmp-work-<pid>-…`
+(0700, RAII-удаление при любом выходе), копий исходников в нём нет —
+относительные `(import ...)` разрешаются штатно от реального каталога файла;
+артефакты не попадают в репозиторий.
+Локальный рекурсивный descent-парсер JSON (`--cases`: массив или
+`{"cases":[…]}`; строки с `\uXXXX` и суррогатными парами, целые числа,
+детекция дубликатов ключей, глубина ≤ 32) и unit-тесты к нему; NUL в
+`argv`/имени файла и ошибки формата/CLI/IO дают код 2, stderr
+`slcmp: error: …`, пустой stdout. Набор кейсов — явные из `--cases` (имя по
+умолчанию `case-<глобальный_индекс>`, `argv` ≤ 256 аргументов/64 КиБ,
+`stdin` XOR `stdin_hex`, `files`/`files_hex` без `/`, `\`, NUL, `.`/`..`,
+`timeout_ms` 1..=600000), затем `--inputs` (0..=10000, по умолчанию 24)
+детерминированных кейсов SplitMix64 по `--seed` (по умолчанию 1); первый
+сгенерированный кейс `gen-0` всегда пустой. Статическая проверка по
+каноническому пути через полный front-end `sandyc` с развёртыванием
+импортов (`frontend::load_module` → `consts::resolve` → `sema::check` →
+`scope::resolve`), затем `collect_coverage` по развёрнутому модулю:
+непустой `coverage.nondeterministic` (`time.now_ns` и др.) — статус
+`nondeterministic` (код 1, `checked_cases: 0`, ELF не запускаются);
+`EXTERNAL_EFFECT_OPS` не блокируют сравнение, но фиксируются в `coverage` и
+`limitations`. Каждый запуск кейса — в отдельном свежем подкаталоге
+(`case-<i>/base-1`, `base-2`, `cand-1`), куда заново записываются входные
+`files`; baseline запускается дважды (несовпадение → `nondeterministic`,
+`reason: baseline_runtime_nondeterministic`; попадание baseline в
+`Timeout`/`MemoryLimit`/`OutputLimit` → `unsupported`, `reason:
+baseline_limit_timeout|memory|output`, код 1). Candidate сравнивается с
+`base-1` чистой функцией `compare_pair_outcomes` (вердикт, stdout
+побайтово, stderr побайтово при `strict`; при `ignore` stderr не
+сравнивается и это явно в `stderr_policy`/`limitations`). `--model`
+дополнительно сверяет модель `slref` (`run_model_limited` +
+`outcome_to_run`) с нативным baseline только для кейсов с пустым `stdin`;
+непустой `stdin` пропускается с одной записью в `limitations`;
+ошибка/лимит модели → `model_unsupported` (код 1), расхождение модели с
+baseline → `mismatch`, `reason: model_vs_baseline_mismatch`; модель
+сравнивается тем же `compare_pair_outcomes` с учётом `--stderr-policy`.
+Раннее завершение на первом сбойном кейсе (early stop) с сохранением
+repro-пакета: `case.json` (`case_index`, `name`, `argv`, `stdin_hex`,
+`timeout_ms`, `files`, `files_hex`), `baseline.stdout`/`.stderr`,
+`candidate.stdout`/`.stderr`, `report.txt` (+ `baseline.second.*` при
+повторе baseline и `model.*` при модельной проверке); каталог — `--repro-dir`
+или отдельный временный `<temp_dir>/slcmp-repro-<pid>` (не удаляется, путь в
+`repro_dir`); при успехе repro-файлы не создаются, `repro_dir: null`.
+Сообщения `sandyc` при сборке захватываются через `.output()` (в stdout
+суда не протекают); при кодах 0/1 stdout содержит ровно один JSON-объект
+(`schema_version: 1`, `kind: "pair_compare"`, фиксированный порядок ключей:
+`schema_version`, `kind`, `status`, `reason`, `exit_code`, `compile_error`,
+`baseline`, `candidate`, `options`, `full_equivalence: false`,
+`equivalence_basis: "tested_inputs"`, `stderr_policy`, `checked_cases`,
+`passed_cases`, `planned_cases`, `model_checked_cases`, `mismatches`,
+`repro_dir`, `coverage`, `limitations`; при `--report <path>` тот же JSON
+пишется в файл). Сырые stdout/stderr в JSON не вставляются: в `mismatches`
+длины байт и hex-превью первых 64 байт. Статусы/коды: `0` —
+`equivalent_on_tested_inputs`; `1` — `mismatch`, `nondeterministic`,
+`unsupported`, `model_unsupported`, `compile_error` (`reason:
+baseline_compile_failed|candidate_compile_failed`, текст компилятора ≤ 2000
+символов в `compile_error`); `2` — ошибка CLI/IO/формата (`error`, только
+stderr `slcmp: error: …`, stdout пуст). Безопасность запуска — ограниченная
+среда `verify` (rlimits, таймаут, `env_clear`, приватный cwd, лимит вывода),
+**не** ОС-песочница: seccomp/namespaces не используются (честно записано в
+`limitations`); эквивалентность никогда не заявляется полной
+(`full_equivalence: false`, `equivalence_basis: "tested_inputs"`).
+Документация: новый раздел `SPEC.md` §13.7 (+ ссылка в §13.4), строка
+`src/bin/slcmp.rs` и обновлённые `src/verify.rs`/счётчики в `README.md`,
+`docs/ci.md` (`718 тестов, 77 suites`). `tests/e2e_stage63.rs` — 10
+интеграционных тестов: argv/stdin/спецсимволы/NUL/EOF в
+`run_elf_io_limited` (сверка с `run_model_limited`), эквивалентная пара +
+`--report` + детерминированный порядок ключей + `--bounds-check`,
+«хитрый» кандидат (совпадает на пустом входе, расходится на 3 входах) с
+repro-пакетом, `--cases` (`stdin`/`stdin_hex`/`files`/`files_hex`/`timeout_ms`,
+ошибки формата/CLI → код 2), таймаут candidate и лимит baseline
+(`unsupported`), `--stderr-policy strict|ignore`, статический
+`nondeterministic`, `--model` (`model_checked_cases`, пропуск непустого
+stdin, `model_unsupported`), `compile_error`, относительные `import` в паре
+(компиляция оригиналов по каноническим путям, `const` из импортированного
+модуля) и статический `nondeterministic` из импортированного helper-модуля
+(развёрнутый front-end); unit-тесты в `src/verify.rs`
+(2) и `src/bin/slcmp.rs` (6: JSON-парсер, hex/имена файлов,
+`compare_pair_outcomes` на разницу verdict/stdout/stderr, детерминизм
+генератора, валидация кейсов и CLI-диапазонов).
+
+**Проверки.** `cargo fmt --check` — OK; `env -u DISPLAY cargo test` — **718
+passed / 0 failed** (576 интеграционных + 142 unit по `STATUS.md`; lib unit
+142, включая 2 новых, 10 e2e-тестов `tests/e2e_stage63.rs` и 6 unit-тестов
+`src/bin/slcmp.rs` входят в integration-часть счётчика), **77 suites**
+(`/tmp/e63-01-fix-test.log`); `test_files: 70`, `src_files: 54`, `src_loc:
+42679` (было 69/53/40357; `src/verify.rs` 1790→1907, `src/bin/slcmp.rs`
+2205); `python3 scripts/status.py --check` — OK; `python3
+scripts/ai-docs.py --check` — OK; `sandyc --dump-spec` — 38 792 Б, sha256
+`c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec` (не
+изменился); `env -u DISPLAY ./scripts/ci.sh` — `=== CI OK ===`
+(`/tmp/e63-01-fix-ci.log`). Кодоген/IR/`--dump-spec`/golden `.asm` не менялись,
+поэтому бенчмарки `bench/vs_c/run_all.py` в этом подэтапе не требовались и не
+запускались, `bench/vs_c/baseline.json` не трогался. `AGENTS.md`, `GG.md`,
+`Cargo.toml`, `Cargo.lock`, `scripts/**`, существующие тесты и
+`docs/plans/**` не изменялись; коммитов/push не было (их делает оркестратор).
+
