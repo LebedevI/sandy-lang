@@ -86,6 +86,12 @@ sandyc prog.sl --llm --verify --allow-exec   # модель + сборка/за�
   генератор `slgen` L1–L6 → 6 вариантов сборки (`default`, `--no-vec`,
   `--no-inline`, `--vec-reduce`, `no-vec-reduce`, `--bounds-check`) →
   сравнение с моделью и `default`; CI гоняет L1–L6 `--count 4 --seed 9000`.
+  Флаг `--extra-variant 'NAME=ARG [ARG ...]'` (повторяемый) добавляет
+  пользовательский вариант сборки из аргументов `sandyc` через пробел (без
+  shell-разбора кавычек) для pass-differential проверок:
+  `--variants default,NAME` / `--variants bounds-check,NAME_BC` с
+  `--opt-disable <ids>`; имя допустимо в `--variants`, `all` включает и
+  extra (`SPEC.md` §13.6).
 
 ## Примеры
 

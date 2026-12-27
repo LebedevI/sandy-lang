@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **689 тестами**: 549 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 140 — unit-теста.
+закреплена **700 тестами**: 560 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 140 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -106,10 +106,10 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/bin/slref.rs` | 171 | CLI эталонного интерпретатора `slref` (L1–L5, `-- арг…`) |
 | `src/slgen.rs` | 1 481 | генератор типизированных случайных программ (L1–L6; L4 включает переносимые `vec.*`) |
 | `src/bin/slgen.rs` | 141 | CLI генератора `slgen` (`--seed`, `--level`, `--out`) |
-| `src/bin/sldiff.rs` | 678 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 вариантов → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
+| `src/bin/sldiff.rs` | 971 | differential-стенд `sldiff`: slgen L1–L6 → sandyc × 6 встроенных вариантов и пользовательских `--extra-variant` (pass-differential через `--opt-disable`) → ELF vs модель (общие примитивы `verify`), repro и минимизация (`.min.sl`) |
 | `mcp/sandy-mcp` | — | MCP-сервер (этап 52, вне ядра компилятора): исполняемый stdlib-скрипт Python 3, JSON-RPC 2.0 stdio (`initialize`/`ping`/`tools/list`/`tools/call`), инструменты `dump_spec`/`context`/`check`/`compile`/`verify`/`explain` поверх CLI `sandyc` без изменения JSON, корень путей `--root`, политика `--allow-exec` только на сервере, таймаут/лимиты/коды ошибок (SPEC §10.7, `docs/ai/agent-integration.md`) |
 | `docs/ai/` | — | каталог документации для AI-агента (этап 53, ARCH.md §11): `README.md` (индекс и компактный системный промпт), `language-overview.md`, генерируемые `language-spec.json`/`capabilities.json` (`scripts/ai-docs.py --write/--check`), `generation-guide.md`, `diagnostics.md`, `verification.md`, `optimization.md`, `agent-integration.md` и исполняемые `examples/` с `manifest.json` (7 корректных + 4 некорректных) |
-| `tests/` | — | e2e по этапам 2–53, 54–62, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**549** интеграционных + 140 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–53, 54–62, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**560** интеграционных + 140 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -860,7 +860,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 689 теста: 549 интеграционных (ELF, differential, модель L1–L5, стенд) + 140 unit
+cargo test    # 700 теста: 560 интеграционных (ELF, differential, модель L1–L5, стенд) + 140 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -1075,7 +1075,7 @@ MCP-интеграция, генерируемые `language-spec.json`/`capabil
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
 зависимостей, с детерминированной сборкой, обязательным CI, MCP-сервером
 `mcp/sandy-mcp`, каталогом `docs/ai/*` с компактным системным промптом и
-автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 689 тестами, включая 549 проверок
+автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 700 тестами, включая 560 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

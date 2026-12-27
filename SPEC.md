@@ -2510,7 +2510,8 @@ stderr `slref: limit: …` (по умолчанию 50 000 000 шагов; ша�
 ```
 slgen --seed <S> --level <1|2|3|4|5|6> [--out <файл>] [--no-inline-fns]
 sldiff --seed <S> [--count <N>] [--level <1|2|3|4|5|6>] [--sandyc <path>]
-       [--variants <список>] [--repro-dir <dir>] [--max-steps <N>]
+       [--variants <список>] [--extra-variant <NAME=ARGS>]
+       [--repro-dir <dir>] [--max-steps <N>]
        [--timeout-ms <N>] [--no-inline-fns]
 ```
 
@@ -2560,6 +2561,32 @@ original N -> M`, `problems_minimized:`. Каталог репро по умол
 `docs/repro/stage39/` (L1–L5) или `docs/repro/stage43/` (L6; описание и каталог — в его `README.md`). Коды: 0 —
 расхождений нет, 1 — найдены, 2 — ошибка CLI. Расширенный прогон вне
 `cargo test`: `scripts/diff-fuzz.sh [level] [count] [seed0]`.
+
+Флаг `--extra-variant <NAME=ARGS>` (повторяемый) добавляет пользовательский
+вариант компиляции: `NAME` — часть до первого `=`, непустая, начинается с
+ASCII-буквы, далее только ASCII-буквы, цифры, `_` или `-`; имя не может
+совпадать со встроенным (`default`, `no-vec`, `no-inline`, `vec-reduce`,
+`no-vec-reduce`, `bounds-check`), с именем `all` или с именем другого
+`--extra-variant`. `ARGS` разбивается по пробельным символам на флаги
+`sandyc` (`split_whitespace`; кавычки и экранирование не раскрываются, пустой
+список флагов допустим). Значение флага и его аргумент разделяются пробелом,
+а список ID `--opt-disable` пишется слитно, без пробелов вокруг запятых:
+`--extra-variant 'p_off=--opt-disable constant_folding,algebraic_simplification'`;
+несколько флагов разделяются пробелами:
+`--extra-variant 'p_off_bc=--bounds-check --opt-disable copy_propagation'`.
+Объединённый список вариантов — 6 встроенных в прежнем порядке, затем extra в
+порядке появления `--extra-variant` в командной строке; `--variants`
+разбирается по этому объединённому списку, имена extra в нём допустимы, а
+`all` разворачивается во все варианты объединённого списка. Если
+`--extra-variant` заданы без `--variants`, выбираются только 6 встроенных
+(набор прогона по умолчанию не меняется). Взаимный порядок `--variants` и
+`--extra-variant` в argv не важен; при повторном `--variants` действует
+последний. Ошибка формата, недопустимое или дублирующееся имя, неизвестное
+имя в `--variants`, отсутствие значения у `--extra-variant` — сообщение
+`sldiff: error: …` и справка в stderr, код возврата 2. Без
+`--extra-variant` поведение и вывод `sldiff` прежние. Pass-differential
+(сравнение pass вкл/выкл через эталонную модель):
+`sldiff --seed 1 --count 150 --level 6 --variants default,p_off --extra-variant 'p_off=--opt-disable dead_code_elimination'`.
 
 ---
 

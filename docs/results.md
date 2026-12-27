@@ -3066,3 +3066,67 @@ cmovb %rcx,%rdx; add $0x1,%rsi; cmp $0x1,%rdx; jg`) не содержит обр
   ON, 510 пар программ, сравнение `(returncode, stdout)`) — 0 расхождений;
   полный `cargo test` — 689/0 (75 suites), `scripts/ci.sh` — `CI OK`.
 
+### E62-04 — флаг `--extra-variant` в `sldiff` — 27.12.2026
+
+* **Реализация (`src/bin/sldiff.rs`)**: `Variant` переведён на owned-поля
+  `name: String`, `flags: Vec<String>`; встроенные 6 вариантов остались в
+  прежнем порядке (`default`, `no-vec`, `no-inline`, `vec-reduce`,
+  `no-vec-reduce`, `bounds-check`). `Config` хранит объединённый список
+  `all_variants: Vec<Variant>` (6 встроенных + extra в порядке появления
+  `--extra-variant` в argv) и индексы выбранных вариантов `variants:
+  Vec<usize>`; `check_source`/сравнение с `default` и минимизатор работают
+  через этот список. `--extra-variant <NAME=ARGS>` (повторяемый): имя до
+  первого `=`, непустое, ASCII-буква в начале и далее ASCII-буквы/цифры/`_`/`-`,
+  не совпадает со встроенным именем, `all` или другим extra; `ARGS`
+  разбивается `split_whitespace()` без shell-разбора кавычек, пустой список
+  допустим. `--variants` разбирается по объединённому списку после цикла по
+  argv (взаимный порядок флагов не важен, повторный `--variants` — последний),
+  `all` разворачивает все варианты объединённого списка, а без `--variants`
+  выбираются только 6 встроенных (набор прогона по умолчанию не меняется).
+  Ошибки формата/имени/дубликата/неизвестного варианта/отсутствующего
+  значения — `sldiff: error: …` и справка в stderr, код 2. Без
+  `--extra-variant` поведение, формат вывода и repro-протокол прежние.
+  Обновлены `USAGE`, `SPEC.md` §13.6, `docs/ai/verification.md`; в
+  `src/bin/sldiff.rs` добавлены 6 unit-тестов парсера, в
+  `tests/e2e_stage62.rs` — 5 CLI/интеграционных тестов (смоуки
+  pass-differential L1 `default`/`p_off` и L2
+  `bounds-check`/`p_off_bc`, неизменность вывода по умолчанию, таблица
+  ошибок кода 2, расхождение custom-варианта с минимизацией).
+* **Тесты**: 700 passed / 0 failed (560 интеграционных + 140 unit), 75 suites
+  (`test result:` строк; suite бинарника `sldiff` существовала и раньше с 0
+  тестами, теперь в ней 6 unit-тестов, поэтому число suites не изменилось).
+  `python3 scripts/status.py --check` — OK, `scripts/ai-docs.py --check` — OK,
+  `--dump-spec` без изменений (38 792 Б, sha256
+  `c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec`),
+  `scripts/check-determinism.sh` — OK, `scripts/ci.sh` — `=== CI OK ===`.
+* **Короткие смоуки**: `sldiff --seed 6204 --count 3 --level 1 --variants
+  default,p_off --extra-variant 'p_off=--opt-disable
+  constant_folding,algebraic_simplification,copy_propagation,dead_code_elimination'`
+  → `sldiff: seeds=3 ok=3 fail=0 (level L1)`; `sldiff --seed 6205 --count 2
+  --level 2 --variants bounds-check,p_off_bc --extra-variant 'p_off_bc=
+  --bounds-check --opt-disable copy_propagation'` → `sldiff: seeds=2 ok=2
+  fail=0 (level L2)`.
+* **Длинные гейты оркестратора (все зелёные, 0 расхождений)**:
+  - Pass-differential через `--extra-variant` (`--variants default,p_off`,
+    `'p_off=--opt-disable <СПИСОК>'`, сравнение каждого варианта и с моделью
+    `slref`, и с `default`): 5 наборов — по одному ID `constant_folding`,
+    `algebraic_simplification`, `copy_propagation`, `dead_code_elimination`
+    и общий список `constant_folding,algebraic_simplification,copy_propagation,dead_code_elimination`;
+    для каждого набора L1–L6 по 150 seed (`--seed 1`) — 30 прогонов, везде
+    `sldiff: seeds=150 ok=150 fail=0 (level L…)` (9000 сборок/сравнений вариантов
+    на каждом варианте — суммарно 18 000 сборок/запусков ELF + 9000 моделей;
+    по набору и уровню `ok=150 fail=0`, repro-файлов 0; лог
+    `/tmp/e62-04-pdiff.log`).
+  - Pass-differential с `--bounds-check` (`--variants bounds-check,p_off_bc`,
+    `'p_off_bc=--bounds-check --opt-disable <СПИСОК>'`): те же 5 наборов ×
+    L1–L6 по 30 seed — 30 прогонов, везде `sldiff: seeds=30 ok=30 fail=0`,
+    0 расхождений, repro-файлов 0 (лог `/tmp/e62-04-pdiff-bc.log`).
+  - Стандартный `scripts/diff-fuzz.sh` (6 встроенных вариантов) L1–L6 по 150 seed
+    с `seed0=4242` — 6/6 `ok=150 fail=0` (900/900), repro-файлов 0 (лог
+    `/tmp/e62-04-df4242.log`). (Дополнительно в этапе уже прошли `diff-fuzz`
+    150×L1–L6 с `seed0=1` на каждом подэтапе и `seed0=6666`/`7777` на E62-03.)
+  - `python3 bench/vs_c/run_all.py` — exit 0, 7/7 в допуске (`baseline.json` не
+    перезаписан). Медианы относительно baseline: `b1_int` 1.000× инстр. / 1.057× такты; `b2_dot` 1.000× инстр. / 1.034× такты; `b3_collatz` 0.997× инстр. / 0.965× такты; `b4_axpy_f64` 1.000× инстр. / 1.027× такты; `b5_scale_f32` 1.000× инстр. / 1.032× такты; `b6_dot_f64` 1.000× инстр. / 1.019× такты; `b7_mask_f32` 1.000× инстр. / 1.029× такты.
+    Блок `bench` `STATUS.md` синхронизирован через `status.py --write`.
+  - `AGENTS.md` §3 дополнен строкой про `--extra-variant` (правка оркестратора).
+

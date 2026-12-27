@@ -1,7 +1,9 @@
 //! Этап 62: проверка локальных относительных markdown-ссылок в основных
 //! документах репозитория (E62-00), единого конвейера/`--opt-disable` (E62-01)
 //! и проходов `constant_folding` (E62-02a), `algebraic_simplification` (E62-02b),
-//! `copy_propagation` (E62-03a) и `dead_code_elimination` (E62-03b).
+//! `copy_propagation` (E62-03a) и `dead_code_elimination` (E62-03b); флаг
+//! `--extra-variant` дифференциального стенда `sldiff` для pass-differential
+//! проверок (E62-04).
 //!
 //! Перед поиском ссылок из текста вырезаются fenced-блоки кода (` ``` `) и
 //! inline-code спаны в обратных кавычках, чтобы примеры команд не давали
@@ -1456,4 +1458,223 @@ fn dead_code_elimination_preserves_call_side_effects() {
     );
     let text = std::fs::read_to_string(dir.join("dce_call_on.asm")).unwrap();
     assert!(text.contains("call mark"), "{text}");
+}
+
+const SLDIFF: &str = env!("CARGO_BIN_EXE_sldiff");
+
+fn run_sldiff(args: &[&str]) -> Output {
+    Command::new(SLDIFF)
+        .args(args)
+        .output()
+        .expect("sldiff не запустился")
+}
+
+/// E62-04: pass-differential через `--extra-variant` на `default` (все 4 новых
+/// прохода отключены) — короткий смоук L1 без расхождений; repro-каталог не
+/// создаётся.
+#[test]
+fn sldiff_extra_variant_pass_differential_smoke() {
+    let dir = workdir("sldiff_extra_pass");
+    let repro = dir.join("repro");
+    let out = run_sldiff(&[
+        "--seed",
+        "6204",
+        "--count",
+        "3",
+        "--level",
+        "1",
+        "--sandyc",
+        BIN,
+        "--variants",
+        "default,p_off",
+        "--extra-variant",
+        "p_off=--opt-disable constant_folding,algebraic_simplification,copy_propagation,dead_code_elimination",
+        "--repro-dir",
+        repro.to_str().unwrap(),
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "sldiff pass-diff L1:\n{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("sldiff: seeds=3 ok=3 fail=0 (level L1)"),
+        "неожиданный вывод sldiff: {stdout}"
+    );
+    assert!(
+        !repro.exists(),
+        "каталог репро не должен создаваться без расхождений"
+    );
+}
+
+/// E62-04: pass-differential на паре `bounds-check`/`--bounds-check
+/// --opt-disable copy_propagation` (L2, 2 seed-а).
+#[test]
+fn sldiff_extra_variant_bounds_check_smoke() {
+    let dir = workdir("sldiff_extra_bc");
+    let repro = dir.join("repro");
+    let out = run_sldiff(&[
+        "--seed",
+        "6205",
+        "--count",
+        "2",
+        "--level",
+        "2",
+        "--sandyc",
+        BIN,
+        "--variants",
+        "bounds-check,p_off_bc",
+        "--extra-variant",
+        "p_off_bc=--bounds-check --opt-disable copy_propagation",
+        "--repro-dir",
+        repro.to_str().unwrap(),
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "sldiff pass-diff bounds-check L2:\n{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("sldiff: seeds=2 ok=2 fail=0 (level L2)"),
+        "неожиданный вывод sldiff: {stdout}"
+    );
+    assert!(!repro.exists(), "repro не должен создаваться без ошибок");
+}
+
+/// E62-04: без `--extra-variant` формат вывода прежний (только итоговая
+/// строка, без имён пользовательских вариантов).
+#[test]
+fn sldiff_default_output_format_unchanged() {
+    let dir = workdir("sldiff_extra_default");
+    let repro = dir.join("repro");
+    let out = run_sldiff(&[
+        "--seed",
+        "1",
+        "--count",
+        "1",
+        "--level",
+        "1",
+        "--sandyc",
+        BIN,
+        "--variants",
+        "default,no-vec",
+        "--repro-dir",
+        repro.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout, "sldiff: seeds=1 ok=1 fail=0 (level L1)\n");
+    assert!(out.stderr.is_empty());
+}
+
+/// E62-04: ошибки `--extra-variant`/`--variants` — `sldiff: error:` в stderr,
+/// пустой stdout, код 2.
+#[test]
+fn sldiff_extra_variant_cli_errors_exit_2() {
+    let cases: &[&[&str]] = &[
+        &["--extra-variant", "p_off"],
+        &["--extra-variant", "=--no-vec"],
+        &["--extra-variant", "p x=1"],
+        &["--extra-variant", "default=--no-vec"],
+        &["--extra-variant", "bounds-check=--no-vec"],
+        &["--extra-variant", "all=--no-vec"],
+        &[
+            "--extra-variant",
+            "p=--no-vec",
+            "--extra-variant",
+            "p=--vec-reduce",
+        ],
+        &["--variants", "default,p_off"],
+        &["--variants", "nope"],
+        &["--extra-variant"],
+        &["--extra-variant", "--variants"],
+    ];
+    for args in cases {
+        let out = run_sldiff(args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "ожидался код 2 для {args:?}; stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "stdout должен быть пуст для {args:?}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("sldiff: error:"),
+            "нет sldiff: error: для {args:?}: {stderr}"
+        );
+    }
+}
+
+/// E62-04: расхождение пользовательского варианта ловится с его именем,
+/// сохраняется в repro и минимизируется через объединённый список вариантов.
+#[test]
+fn sldiff_extra_variant_detects_mismatch_and_minimizes() {
+    let dir = workdir("sldiff_extra_fake");
+    let repro = dir.join("repro");
+    let fake = dir.join("fake_sandyc.sh");
+    // Псевдо-компилятор: при наличии `--opt-disable` в флагах компилирует
+    // настоящим sandyc, но вставляет лишний `(print.i64 987654)` в `_start`.
+    let script = format!(
+        "#!/bin/bash\nset -e\nsrc=\"$1\"; shift\nout=\"\"; flags=(); off=0\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; shift 2; else\n    flags+=(\"$1\")\n    case \"$1\" in --opt-disable) off=1;; esac\n    shift\n  fi\ndone\nif [ \"$off\" = 1 ]; then\n  tmp=\"${{src%.sl}}.fake.sl\"\n  awk '1; /^\\(fn _start \\(\\) void$/ {{print \"  (print.i64 987654)\"}}' \"$src\" > \"$tmp\"\n  src=\"$tmp\"\nfi\nexec \"{BIN}\" \"$src\" \"${{flags[@]}}\" -o \"$out\"\n",
+    );
+    std::fs::write(&fake, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&fake).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake, perms).unwrap();
+    }
+
+    let out = run_sldiff(&[
+        "--seed",
+        "2",
+        "--count",
+        "1",
+        "--level",
+        "1",
+        "--variants",
+        "default,p_bad",
+        "--extra-variant",
+        "p_bad=--opt-disable constant_folding",
+        "--sandyc",
+        fake.to_str().unwrap(),
+        "--repro-dir",
+        repro.to_str().unwrap(),
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "стенд не заметил расхождение extra-варианта:\n{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("MISMATCH seed=2 level=L1"), "{stdout}");
+    assert!(stdout.contains("вариант p_bad vs модель"), "{stdout}");
+    assert!(stdout.contains("fail=1"), "{stdout}");
+    assert!(
+        !stdout.contains("вариант default vs"),
+        "сломаться должен был только p_bad:\n{stdout}"
+    );
+    assert!(repro.join("seed-2-L1.sl").exists(), "нет исходника repro");
+    let report = repro.join("seed-2-L1.report.txt");
+    assert!(report.exists(), "нет отчёта repro");
+    let report_text = std::fs::read_to_string(&report).unwrap();
+    assert!(report_text.contains("вариант p_bad"), "{report_text}");
+    assert!(report_text.contains("minimized:"), "{report_text}");
 }

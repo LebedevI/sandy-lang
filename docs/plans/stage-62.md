@@ -369,7 +369,7 @@ E62-02b `algebraic_simplification` — реализация hermes, провер
 
 ### E62-04. Pass-differential режим `sldiff` и расширенные гейты этапа
 
-Статус: **запланирован**. Размер: S–M. Не зависит от правок `src/` кодогена — меняет
+Статус: **завершён 27.12.2026** (коммит ниже по истории git, `этап 62 E62-04`; все гейты pass-differential, `diff-fuzz` и `bench/vs_c` зелёные — числа в `docs/results.md`). Размер: S–M. Не зависит от правок `src/` кодогена — меняет
 только `src/bin/sldiff.rs` и тесты инструмента (плюс прогоны).
 
 * Где: `src/bin/sldiff.rs` (`Variant`, `Config`, `parse_variants`, парсер CLI и

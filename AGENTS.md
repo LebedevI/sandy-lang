@@ -227,6 +227,9 @@ cargo build --release
   умолчанию `docs/repro/stage39/` для L1–L5 и `docs/repro/stage43/` для L6).
   Обязательный минимум CI: `sldiff --level L --count 4 --seed 9000` для L1–L6.
   Расширенный прогон: `scripts/diff-fuzz.sh [level] [count] [seed0]`.
+  Пользовательские варианты для pass-differential: `--extra-variant
+  'NAME=ARG [ARG ...]'` (повторяемый, имена допустимы в `--variants`; ошибки
+  формата/имени — stderr и код 2).
 - Проверка ассемблера и ELF: `-S` и просмотр `.asm`; `python3 scripts/check-elf.py
   <бинарники>` (статический EXEC и 0 запрещённых для Sandy Bridge инструкций);
   `scripts/check-determinism.sh` (побайтовое совпадение `.asm` и ELF двух
