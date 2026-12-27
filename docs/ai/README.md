@@ -34,7 +34,7 @@ MCP-путь (JSON-RPC 2.0 stdio, те же JSON без изменений):
 | [`generation-guide.md`](generation-guide.md) | рецепты генерации: корректные и некорректные примеры, типовые ошибки, конверсии, память, SIMD, syscall'ы |
 | [`diagnostics.md`](diagnostics.md) | отчёт схемы 3, все 22 кода диагностик, `details`, `recommendation`, `suggestions` |
 | [`verification.md`](verification.md) | `--llm --verify`: контракт схемы 1, статусы, политика `--allow-exec`, лимиты, `slref`/`sldiff` |
-| [`optimization.md`](optimization.md) | `--llm --explain` и `--llm --opt-report`, 7 IR-проходов, причины автовекторизации, `scripts/opt-loop.sh` |
+| [`optimization.md`](optimization.md) | `--llm --explain` и `--llm --opt-report`, единый IR-конвейер (10 проходов) и `--opt-disable`, причины автовекторизации, `scripts/opt-loop.sh` |
 | [`agent-integration.md`](agent-integration.md) | MCP-сервер `mcp/sandy-mcp`: запуск, `mcpServers`-конфигурация, инструменты, ошибки, лимиты |
 | [`examples/`](examples/README.md) | исполняемые `.sl`-примеры и [`manifest.json`](examples/manifest.json) с ожиданиями |
 

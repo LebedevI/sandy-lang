@@ -1,6 +1,7 @@
 # Этап 62. Скалярные оптимизации IR и единый явный конвейер пасов
 
-Статус: **заведён 27.12.2026; E62-00…E62-05 запланированы**.
+Статус: **завершён 27.12.2026** (E62-00…E62-05 выполнены и закоммичены локально в
+`master`; push и GitHub Actions — после явного согласия пользователя).
 Основание: утверждённая пользователем дорожная карта
 [`ROADMAP-NEXT.md`](ROADMAP-NEXT.md) и аудит
 [`../SANDYLANG_TECHNICAL_REVIEW.md`](../SANDYLANG_TECHNICAL_REVIEW.md)
@@ -230,8 +231,8 @@
 ### E62-02. Constant folding и алгебраические упрощения на IR
 
 Статус: **завершён 27.12.2026** (E62-02a `constant_folding` — коммит `cc1db21`,
-E62-02b `algebraic_simplification` — реализация hermes, проверка и коммит
-оркестратора; числа и sha256 в `docs/results.md`). Размер: M. Разбить на бисектируемые коммиты:
+E62-02b `algebraic_simplification` — коммит `7d763ee`; числа и sha256 в
+`docs/results.md`). Размер: M. Разбить на бисектируемые коммиты:
 (a) `constant_folding`, (b) `algebraic_simplification`. Оба меняют `.asm` только
 там, где код становится проще; golden обновляются строго после `sldiff` каждого шага.
 
@@ -316,7 +317,7 @@ E62-02b `algebraic_simplification` — реализация hermes, провер
 
 ### E62-03. Copy propagation и Dead Code Elimination мёртвых чистых присваиваний
 
-Статус: **завершён 27.12.2026** (E62-03a `copy_propagation` — коммит `7b33e20`; E62-03b `dead_code_elimination` — коммит ниже по истории git, `этап 62 E62-03b`).
+Статус: **завершён 27.12.2026** (E62-03a `copy_propagation` — коммит `7b33e20`; E62-03b `dead_code_elimination` — коммит `92a8803`, `этап 62 E62-03b`).
 (b) DCE (либо один аккуратный коммит, если diff небольшой — лучше два для бисекции).
 
 * Где: `src/ir/fold.rs` (или `src/ir/copy_dce.rs`), `src/ir/pipeline.rs`, `Stats`/`PassLog`,
@@ -369,7 +370,7 @@ E62-02b `algebraic_simplification` — реализация hermes, провер
 
 ### E62-04. Pass-differential режим `sldiff` и расширенные гейты этапа
 
-Статус: **завершён 27.12.2026** (коммит ниже по истории git, `этап 62 E62-04`; все гейты pass-differential, `diff-fuzz` и `bench/vs_c` зелёные — числа в `docs/results.md`). Размер: S–M. Не зависит от правок `src/` кодогена — меняет
+Статус: **завершён 27.12.2026** (коммит `386d018`, `этап 62 E62-04`; все гейты pass-differential, `diff-fuzz` и `bench/vs_c` зелёные — числа в `docs/results.md`). Размер: S–M. Не зависит от правок `src/` кодогена — меняет
 только `src/bin/sldiff.rs` и тесты инструмента (плюс прогоны).
 
 * Где: `src/bin/sldiff.rs` (`Variant`, `Config`, `parse_variants`, парсер CLI и
@@ -415,7 +416,7 @@ E62-02b `algebraic_simplification` — реализация hermes, провер
 
 ### E62-05. Синхронизация документации и закрытие этапа
 
-Статус: **запланирован**. Размер: S. Выполняется последним кодовым/доковым шагом
+Статус: **завершён 27.12.2026** (коммит закрытия E62-05 ниже по истории git; `cargo test` 700/0, `ci.sh` и `check-sandybridge.sh` — `CI OK`, документация синхронизирована). Размер: S. Выполняется последним кодовым/доковым шагом
 (можно делегировать hermes, как E61-05, с последующей независимой проверкой оркестратора).
 
 * Где: `SPEC.md` (§8 — описание IR-проходов и порядка конвейера, §10 — флаг
@@ -485,64 +486,202 @@ E62-02b `algebraic_simplification` — реализация hermes, провер
   вызова из `lower.rs` выполнить grep по всему `src/` и `tests/` (`emit_ir(`,
   `generate_ir(`) — известно ровно 3 тестовых места и `src/main.rs`/`src/backend/x86_64/mod.rs`.
 
-## Проектные решения (принимаются при утверждении плана; уточняются по факту замера)
+## Проектные решения (итоговые, зафиксированы по факту реализации этапа)
 
-1. Выносим `opt` из `lower::generate_ir` в явный шаг `main`/общего helper'а; контракт
-   `Backend::emit_ir` = верификация и понижение переданного IR без скрытых проходов.
-2. `--opt-disable` — публичный документированный флаг оптимизаций со списком ID через
-   запятую и теми же конфликтами CLI, что у `--no-vec` (нужен не только тестам, но и
-   LLM-агенту/человеку для диагностики оптимизаций).
-3. Начинаем с блочных (локальных) dataflow-таблиц `known`/`rep` и без свёртки `Branch`.
-4. Скалярный float constant folding включается только при побитовом совпадении с
-   моделью на спецзначениях; иначе в этапе 62 только целочисленные `i64`/`u64`.
-5. Pass-differential реализуется через `--extra-variant` в `sldiff` (переиспользует
-   `slref`-модель, лимиты, таймауты и `--repro-dir`, не плодит отдельный раннер).
+1. Единая точка запуска — `ir::pipeline::optimize_module` (`src/ir/pipeline.rs`);
+   `lower::generate_ir` только выполняет `ir::verify` и `emit_ra`, оптимизации не
+   запускает; контракт `Backend::emit_ir` = верификация и понижение переданного IR.
+   `PASS_ORDER` — 10 стабильных ID: 6 прежних в прежнем порядке
+   (`commutative_canonicalization`, `mul_add_fusion`, `left_spine_coalescing`,
+   `select_diamond`, `loop_invariant_hoisting`, `latch_increment_deferral`), затем
+   `constant_folding`, `algebraic_simplification`, `copy_propagation`,
+   `dead_code_elimination` в конец — старые проходы получают прежний вход и не сдвигают
+   свои сайты на фикстурах, а DCE убирает копии после copy propagation. `main`,
+   `ir::opt::optimize*` и `--llm --explain` используют один конвейер; при
+   `bounds_check: true` пропускается `select_diamond`.
+2. `verify_each_pass` по умолчанию `false` (`VERIFY_EACH_PASS_DEFAULT = false`):
+   замер (медиана 7 прогонов на 10 файлах) дал оверхед +0.047…+21.6 мс, или 33–114 % к
+   времени `emit_ir`; финальный `ir::verify` всегда остаётся в `lower`/`main`.
+   `verify_each_pass: true` используется в тестах конвейера; проверка идёт через
+   `verify_func_known` по сигнатурам модуля без клонирования модуля.
+3. `--opt-disable` — публичный документированный флаг только для кодогенерации ELF/`-S`:
+   список ID через запятую (`trim` элементов допускается), повтор флага объединяет
+   множество; ошибки `E_CLI_USAGE` (`missing_value`/`invalid_value`/`unknown_opt_pass`),
+   конфликты с `--check`, `--verify`, `--opt-report`, `--explain`, `--context`,
+   `--dump-spec`, `--dump-capabilities` — `E_CLI_CONFLICT` (порядок проверки — в
+   `src/main.rs`); совместим с `-S`/`-o`/`--bounds-check`/`--llm`/`--diagnostics=json`/`-v`.
+4. Блочные (локальные) таблицы `known`/`rep` без межблочного merge и без свёртки
+   `Branch` — сознательные границы этапа. `constant_folding` сворачивает только
+   скалярные `i64`-операции белого списка (17 операций, включая `div`/`rem`) и только
+   через `interp::eval` при `Ok`; trap `DivByZero`/`DivOverflow` не сворачивается.
+   Расширение на float и `u64` сознательно оставлено за границей этапа после анализа
+   рисков побитового соответствия (решение пункта 4 плана: «иначе в этапе 62 только
+   целочисленные»).
+5. `algebraic_simplification` — безсостоятельные тождества только для `Assign` типа
+   `i64` из белого списка (`+0`/`0+`/`x-0`/`*1`/`1*`/`|0`/`x^0`/`x&-1`/`<<0`/`>>0`
+   (shr/sar)/`/1` → `Copy`/`Const`, `x%1` → `Const 0`); `0-x`, `x*0`, `/0`, `%0`,
+   `x-x` не трогаются; вычисление и порядок trap'ов аргументов не удаляется (операнды
+   уже вычислены в IR).
+6. `copy_propagation` — локально в блоке: подстановка операндов по старой таблице `rep`
+   (канонические корни), затем инвалидация всех пар с ключом/значением `dst`, затем
+   `rep[dst] = resolved_src` для `Copy`; подстановка также в `Term::Branch.cond` и
+   `Term::Ret.value` того же блока; `Eval` таблицу не меняет; между блоками таблица не
+   переносится. **Слот `dst` исключён из подстановки в его собственном `Assign`** —
+   после инцидента на `bench/vs_c/b7_mask_f32.sl`: подстановка `s32` в самоперезапись
+   `s33 = avx.blendv_ps(s33, ...)` оставляла `s33 = Copy(s32)` мёртвой, растягивала
+   `s32` и давала регресс инструкций 541.55M → 590.70M (+9.1 %) и лишний `vmovaps` в
+   AVX-цикле; с правилом `.asm` `b7_mask_f32` ON/OFF совпадает побайтово и закреплено
+   регрессионным тестом.
+7. `dead_code_elimination` — итеративно до неподвижной точки: фиксированное на раунд
+   множество читаемых слотов `used` по всем инструкциям и терминаторам функции;
+   удаляется только `Assign` с нечитаемым `dst` и чистым нетрапящим `value` (`Const`,
+   `Copy`, `MulAddConst`, `Select`, `Builtin` по `is_pure_nontrapping_op` + страж
+   подстрок `div`/`rem`). `Eval`, `Call`, `Spawn`, `load.*`, `div`/`rem`,
+   `alloc_aligned` не удаляются никогда; CFG и терминаторы неизменны, `ir::verify`
+   зелёный, `SIGFPE` мёртвого `div`/`rem` сохраняется (нативный тест).
+8. Pass-differential реализован через `--extra-variant` в `sldiff` (переиспользует
+   `slref`-модель, лимиты, таймауты и `--repro-dir`, не плодит отдельный раннер):
+   `Variant` owned, `all_variants` = 6 встроенных + extra в порядке argv; `--variants`
+   и `all` разбираются по объединённому списку, без `--variants` выбираются только 6
+   встроенных; ошибки формата/имени/дубликата/неизвестного варианта — stderr
+   `sldiff: error:` и код 2.
+9. `--dump-spec` за этап не менялся (`spec_version` 5, `report_schema_version` 3,
+   38 792 Б, sha256 `c4dda67d…`), golden `02_while_sum`/`03_vec8f` не менялись;
+   сводный sha256 29 `.asm` обновлялся только после зелёных `sldiff` и парного on/off.
 
-## Результат этапа (заполняется по факту)
+## Результат этапа
 
-В работе — закрытые подэтапы:
+**Итог: этап 62 завершён 27.12.2026** — все подэтапы E62-00…E62-05 выполнены и
+закоммичены локально в `master` (`origin/master` пока `6cf1fdc`, пуш не выполнялся).
+Коммиты этапа:
 
-* **E62-00** (`9be868e`): 625 тестов (534 интегр. + 91 unit), 75 suites; счётчики
-  `docs/ci.md` сверяются тестом с `STATUS.md`, md-ссылки проверяются в CI, порог
-  `>35 GFLOPS` вынесен в локальный `scripts/check-perf-local.sh`.
-* **E62-01**: модуль `src/ir/pipeline.rs` (`PASS_ORDER` 6 прежних ID в прежнем порядке
-  «функция-за-функцией», `optimize_module`), `opt::optimize_*` делегирует в него;
-  `lower::generate_ir` только `ir::verify` + `emit_ra`; `--opt-disable` в CLI
-  (конфликты с `--check`/`--verify`/`--opt-report`/`--explain`/`--context`/`--dump-spec`/
-  `--dump-capabilities`, `E_CLI_USAGE` `missing_value`/`invalid_value`/`unknown_opt_pass`);
-  `verify_func_known` по сигнатурам функций без клона модуля. Замер оверхеда
-  `verify_each_pass` (медиана 7 прогонов `optimize_module` на 10 файлах): +0.047…
-  +21.6 мс, что составляет **33–114 % от времени `emit_ir`** (от +33 % на `03_vec8f`
-  до +61 % на `mlp_train` и +114 % на `train_evo.sl`) — принят дефолт
-  `VERIFY_EACH_PASS_DEFAULT = false` (финальный `ir::verify` в `lower`/`main` всегда),
-  в тестах конвейера `verify_each_pass: true`. Проверки оркестратора: 636/636 тестов
-  (75 suites), `--dump-spec` 38 792 Б sha256 `c4dda67d…` прежний, `ci.sh` `CI OK`,
-  `sldiff` 150 seed L1–L6 на `seed0=1` (hermes) и независимо на `seed0=4242` (оркестратор)
-  — по 900/900, 0 расхождений; на пробнике `--opt-disable select_diamond` убирает
-  `cmov` (1 → 0). Хэш коммита дописывается при закрытии этапа.
+* `82503fc` — docs: аудит рекомендаций, дорожная карта этапов 62–67 и план этапа 62
+  (тесты 624 без изменений).
+* `9be868e` — E62-00: гигиена доков, страж счётчиков `docs/ci.md` и md-ссылки в CI,
+  вынос порога `>35 GFLOPS` в `scripts/check-perf-local.sh`, аудит отказов
+  векторизации E62-00c (Приложение А). Тесты 625 (534 интегр. + 91 unit), 75 suites.
+* `b3f12d2` — E62-01: `src/ir/pipeline.rs` (`PASS_ORDER`, `PipelineOptions
+  { bounds_check, disabled, verify_each_pass }`, `optimize_module`),
+  `lower::generate_ir` только `ir::verify` + `emit_ra`, флаг `--opt-disable` с
+  ошибками/конфликтами, `--llm --explain` и `opt::optimize*` на том же конвейере;
+  `verify_func_known` без клонирования модуля. Замер `verify_each_pass`: медиана 7
+  прогонов на 10 файлах +0.047…+21.6 мс (33–114 % к `emit_ir`) → дефолт `false`.
+  Тесты 636 (75 suites); golden `.asm` и `--dump-spec` побайтово прежние.
+* `cc1db21` — E62-02a: `constant_folding` (блочная таблица `known` только `i64`
+  `ConstValue::Int`, 17 операций белого списка, свёртка только при `Ok` от
+  `interp::eval`; trap `DivByZero`/`DivOverflow` не сворачивается). Тесты 649;
+  сводный sha256 29 `.asm` `0c9e1d40…` → `c65a1be1…`, `02`/`03` прежние;
+  `e2e_stage30` бэкенд-peephole деления получил локальный `--opt-disable
+  constant_folding` без изменения assert'ов.
+* `7d763ee` — E62-02b: `algebraic_simplification` (безсостоятельные тождества `i64`
+  белого списка, без `0-x`/`x*0`/`/0`/`%0`). Тесты 658 (541 интегр. + 117 unit),
+  75 suites, `src_loc: 38810`; golden `.asm` и `--dump-spec` не менялись, сводный
+  sha256 остался `c65a1be1833043c2f9eb2fa6c577e497114da8c4c336252896c2f8bdf405e2a0`.
+* `7b33e20` — E62-03a: `copy_propagation` (локальная таблица `rep`, инвалидация
+  записей при записи `dst`, подстановка в `Branch`/`Ret`, исключение `dst` из
+  подстановки в собственном `Assign` после регресса `b7_mask_f32` +9.1 % инструкций).
+  Тесты 675; сводный sha256 29 `.asm` `c65a1be1…` →
+  `8bb53099481ac7b07d4fa80cf44b13e685adf342e5fefe8d0de42dd5cb774d44`.
+* `92a8803` — E62-03b: `dead_code_elimination` (раунды до неподвижной точки,
+  консервативный белый список чистых `Rvalue` + страж `div`/`rem`, запрет удаления
+  `Eval`/`Call`/`Spawn`/`load.*`/`alloc_aligned`; CFG неизменен, `SIGFPE` сохранён).
+  Тесты 689 (549 интегр. + 140 unit), 75 suites; сводный sha256 29 `.asm` →
+  финальный `73f23b3de70a6ac92979b4dfc63122a73d63afd2737f64ba56a9222ae305bc5c`.
+* `386d018` — E62-04: `sldiff --extra-variant 'NAME=ARGS'` (повторяемый; `Variant`
+  owned, `all_variants` = 6 встроенных + extra в порядке argv, `--variants` после
+  цикла argv, `all` разворачивает объединённый список, без `--variants` — только 6
+  встроенных; ошибки формата/имени/дубликата/неизвестного варианта — stderr и код 2).
+  Тесты 700 (560 интегр. + 140 unit), 75 suites; `AGENTS.md` §3 синхронизирован.
+* E62-05 — коммит закрытия этапа ниже по истории git: только документация (`SPEC.md`
+  §8/§10, `README.md`, `docs/ai/optimization.md`/`README.md`, `STATUS.md`,
+  `docs/README.md`, `docs/plans/*`, `docs/results.md`), тесты 700/0, 75 suites без
+  изменений.
 
-* **E62-02a** (`cc1db21`): проход `constant_folding` (649 тестов / 75 suites;
-  сводный sha256 29 `.asm` `0c9e1d40…` → `c65a1be1…`, `02`/`03` прежние, bench 7/7).
-* **E62-02b** (коммит ниже по истории git): проход `algebraic_simplification`
-  (658 тестов (541 интегр. + 117 unit) / 75 suites, `src_loc: 38810`); golden `.asm`
-  и `--dump-spec` (`38 792 Б`, sha `c4dda67d…`) не изменились; сводный sha256 29
-  `.asm` остаётся `c65a1be1833043c2f9eb2fa6c577e497114da8c4c336252896c2f8bdf405e2a0`.
-  `bench/vs_c` `run_all.py` (повторный) и `check.py` — 7/7 (`b3` 0.997×/0.963×);
-  независимый `sldiff` оркестратора на `seed0=5555` — 900/900 и on/off 240 пар — 0
-  расхождений; `ci.sh` — `CI OK`.
+Итоговые метрики до/после (`6cf1fdc` → HEAD этапа):
 
-Следующий шаг к исполнению — **E62-03** (сначала `copy_propagation`, затем отдельным
-коммитом `dead_code_elimination`), далее E62-04 и E62-05. Промпты hermes предыдущих
-шагов лежали в `/tmp/e62-*-task.md`; все критичные правила, реестры ID и порядок
-обновления golden описаны ниже в разделах E62-03…E62-05 и уже отработаны в git-истории
-(см. `git log origin/master..HEAD`).
+* Тесты: **624** (533 интегр. + 91 unit) → **700** (560 интегр. + 140 unit),
+  75 suites; `test_files` 68 → 69, `src_files` 52 → 53, `src_loc` 37 461 → **40 357**.
+* `--dump-spec` за этап не менялся: `spec_version: 5`, `report_schema_version: 3`,
+  **38 792 Б**, sha256 `c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec`
+  (176 операций, 22 кода диагностики / 18 `kind`).
+* Golden `.asm`: `02_while_sum` `fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba`
+  и `03_vec8f` `00da08cdcc67610d5e56c2ca38e71dee9dbcb7c915e08845c99c21484f6bc799`
+  не менялись.
+* Сводный sha256 29 `.asm`:
+  `0c9e1d40026425e29e577de473d4dc65d56bb7e133a571318285fdd5f4b11e48` (начало) →
+  `c65a1be1833043c2f9eb2fa6c577e497114da8c4c336252896c2f8bdf405e2a0` (E62-02a) →
+  `8bb53099481ac7b07d4fa80cf44b13e685adf342e5fefe8d0de42dd5cb774d44` (E62-03a) →
+  `73f23b3de70a6ac92979b4dfc63122a73d63afd2737f64ba56a9222ae305bc5c` (E62-03b и финал).
 
-Шаблон для следующих записей: коммиты, число
-тестов (`STATUS.md` facts) и suites, sha256 `--dump-spec` и сводный sha256 29 `.asm`
-(и golden `02_while_sum`/`03_vec8f`) до/после, оверхед времени компиляции от
-`verify_each_pass`, итоги `diff-fuzz` и pass-differential, числа `bench/vs_c`
-`check.py`/`run_all` и сравнение с `b52faba`/`6cf1fdc`, статусы `ci.sh`,
-`check-sandybridge.sh` и GitHub Actions.
+Бенчмарки `bench/vs_c` (последний зелёный `run_all.py`, медианы из
+`bench/vs_c/results.json`, `baseline.json` не перезаписывался; `run_all.py` exit 0,
+`check.py` — 7/7 в допуске):
+
+| Бенчмарк | Baseline инстр. | Итог медиана инстр. | Δ% инстр. | Baseline такты | Итог медиана такты | × такты |
+|---|---|---|---|---|---|---|
+| `b1_int` | 1 200 274 182 | 1 200 234 073 | −0.003 % | 401 325 768 | 424 146 913 | 1.057× |
+| `b2_dot` | 287 048 326 | 287 000 207 | −0.017 % | 404 819 059 | 418 395 182 | 1.034× |
+| `b3_collatz` | 799 862 710 | 797 822 613 | −0.255 % | 712 237 974 | 687 592 902 | 0.965× |
+| `b4_axpy_f64` | 295 502 462 | 295 444 332 | −0.020 % | 387 257 962 | 397 682 042 | 1.027× |
+| `b5_scale_f32` | 296 062 708 | 295 998 579 | −0.022 % | 340 946 856 | 351 988 444 | 1.032× |
+| `b6_dot_f64` | 184 756 309 | 184 695 187 | −0.033 % | 328 748 883 | 335 131 776 | 1.019× |
+| `b7_mask_f32` | 541 843 725 | 541 761 596 | −0.015 % | 389 644 751 | 401 079 811 | 1.029× |
+
+Инструкции: 6 из 7 бенчмарков 1.000×, `b3_collatz` 0.997×; такты в допуске гейта
+(шаг `check.py` делает отдельные свежие одиночные запуски `perf stat` для
+`instructions` и `cycles` и сравнивает их с `baseline.json`, лимиты 1.03× по
+инструкциям и 1.05× по тактам — гейт во всех прогонах `run_all.py` проходил). Отдельные запуски `check.py` на фоне рабочего стола ловили шум тактов
+`b1_int`/`b2_dot` при неизменных 1.000× инструкций; медианы тактов последнего
+`run_all.py` — 0.965–1.057× (максимум `b1_int` 1.057× — шум среды, не рост
+инструкций). Эффект этапа — в основном более чистый IR на константных и мёртвых
+цепочках вне специально стабилизированных ядер `b1–b7` и в инструментах
+анализа/отладки (`--explain`, `--opt-disable`); заявлять ускорение бенчмарков по этим
+цифрам нельзя. Блок `bench` `STATUS.md` синхронизирован `status.py --write`.
+
+Семантические и приёмочные проверки:
+
+* Pass-differential через `sldiff --extra-variant`: 5 наборов `--opt-disable` (по
+  одному ID `constant_folding`, `algebraic_simplification`, `copy_propagation`,
+  `dead_code_elimination` и общий список из четырёх) × L1–L6 по 150 seed
+  (`--seed 1`, варианты `default,p_off`) — 30 прогонов, все `sldiff: seeds=150
+  ok=150 fail=0`, 0 repro (`/tmp/e62-04-pdiff.log`); те же 5 наборов с
+  `--bounds-check` (`bounds-check,p_off_bc`) × L1–L6 по 30 seed — 30 прогонов, все
+  `seeds=30 ok=30 fail=0`, 0 repro (`/tmp/e62-04-pdiff-bc.log`).
+* `scripts/diff-fuzz.sh` L1–L6 по 150 seed (6 встроенных вариантов): серии
+  `seed0=1`, `6666`, `7777`, `4242` — по 900/900 `ok=150 fail=0`, 0 расхождений.
+* Парные нативные on/off прогоны ELF (`(returncode, stdout)`, `timeout=10`) на
+  независимых seed — 480+ пар на каждый новый проход (hermes) и 360–510 пар
+  независимо оркестратором — 0 расхождений; нативные тесты сохранения `SIGFPE`
+  мёртвого `div`/`rem` и побочных `Call` при DCE — зелёные.
+* Детерминизм: `scripts/check-determinism.sh` — OK; `scripts/ci.sh` —
+  `=== CI OK ===`; `scripts/check-sandybridge.sh` на `HEAD 386d018` —
+  `=== CI OK ===` (exit 0).
+
+Чек-лист приёмки этапа:
+
+- [x] `cargo fmt --check`, `cargo build --release`, `env -u DISPLAY cargo test` —
+  700 passed / 0 failed (560 интеграционных + 140 unit), 75 suites.
+- [x] `python3 scripts/status.py --check` и `python3 scripts/ai-docs.py --check` — OK.
+- [x] Проверка md-ссылок (`e2e_stage62::relative_markdown_links_exist`) и тесты
+  закрытия этапов (`e2e_stage45` и др.) зелёные.
+- [x] Явный конвейер `ir::pipeline` и `--opt-disable` с ошибками/конфликтами;
+  4 новых прохода и их границы безопасности.
+- [x] Pass-differential (5 наборов × 6 уровней × 150 seed + bounds-check серия),
+  `diff-fuzz` 4 серии по 900/900, парные нативные on/off, нативные SIGFPE-тесты —
+  0 расхождений.
+- [x] `scripts/ci.sh` — `CI OK`; `scripts/check-sandybridge.sh` — `CI OK`;
+  `scripts/check-determinism.sh` — OK.
+- [x] `bench/vs_c/run_all.py` — exit 0, `check.py` 7/7, `baseline.json` не перезаписан.
+- [x] `--dump-spec` неизменен (38 792 Б, sha256 `c4dda67d…`), golden `02`/`03`
+  прежние, сводный sha256 29 `.asm` зафиксирован (`73f23b3d…`).
+- [x] Коммиты E62-00…E62-04 и E62-05 закоммичены локально в `master`
+  (`origin/master` = `6cf1fdc`, пуш не выполнялся).
+- [ ] Push этапа 62 и GitHub Actions — ожидает явного согласия пользователя; после
+  push записать номер GitHub Actions run и статус.
+
+Этап 62 завершён; следующий по `ROADMAP-NEXT.md` — этап **63** (рекомендуемый
+порядок `62 → 63 → 64 → 65`, 66 можно ставить сразу после 62; push этапа 62 и запуск
+GitHub Actions — после решения пользователя).
 
 ## Приложение А. Базовый срез причин отказов векторизации на корпусе (E62-00c)
 

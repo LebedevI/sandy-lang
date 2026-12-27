@@ -974,6 +974,34 @@ stacks + (i + 1) * 65536` на поток (не менее 64 КБ на пото
 Поведение автовекторизации (языковая семантика и условия применимости)
 остаётся в §8.1 ниже.
 
+Единый явный конвейер IR-проходов (E62-01) — `src/ir/pipeline.rs`:
+`ir::pipeline::optimize_module(&mut Module, &PipelineOptions, log)` с
+`PipelineOptions { bounds_check: bool, disabled: BTreeSet<String>,
+verify_each_pass: bool }` (по умолчанию `bounds_check: false`, пустой
+`disabled`, `verify_each_pass = VERIFY_EACH_PASS_DEFAULT = false`). Порядок
+проходов зафиксирован публичным списком `PASS_ORDER` (10 стабильных ID,
+применяются функция-за-функцией в этом порядке):
+`commutative_canonicalization`, `mul_add_fusion`, `left_spine_coalescing`,
+`select_diamond`, `loop_invariant_hoisting`, `latch_increment_deferral`,
+`constant_folding`, `algebraic_simplification`, `copy_propagation`,
+`dead_code_elimination`. Конвейер вызывается явно в `main` после
+`ir::inline` и `ir::loops` (автовекторизации) и до
+`backend::active().emit_ir`; `lower::generate_ir` сам оптимизаций не
+запускает — только проверяет `ir::verify` и понижает переданный IR.
+`ir::opt::optimize`/`optimize_opts`/`optimize_logged` делегируют в тот же
+конвейер (с пустым `disabled`), им же пользуется `--llm --explain`. При
+`bounds_check: true` пропускается `select_diamond` (как и раньше: под
+`--bounds-check` ромбы остаются обычными ветвлениями без `cmov`); при
+непустом `disabled` перечисленные ID не выполняются и не дают сайтов и
+счётчиков (`--opt-disable`, §10). `verify_each_pass`: в штатной сборке по
+умолчанию `false` — замер (медиана 7 прогонов на 10 файлах) показал
+оверхед проверки после каждого прохода +0.047…+21.6 мс, или 33–114 % к
+времени `emit_ir`; финальный `ir::verify` в `lower`/`main` выполняется
+всегда. При `verify_each_pass: true` (тесты конвейера) изменённая функция
+проверяется `verify::verify_func_known` (по сигнатурам модуля, без
+клонирования модуля) после каждого прохода; ошибка возвращается как
+`Err(Vec<IrError>)`.
+
 IR-проходы конвейера (`--opt-disable` в §10): `constant_folding` — локальное
 внутри базового блока распространение известных констант `i64` (таблица
 `known` сбрасывается на входе каждого блока и не переносится через ветвления
@@ -1472,7 +1500,7 @@ sandy-mcp [--sandyc PATH] [--root DIR] [--timeout-ms N] [--allow-exec]
 | `-S` | только сгенерировать `.asm` |
 | `--check` | чтение → лексер → парсер → sema → выход; оптимизации, `.asm`, `.o`, ELF, `nasm` и `ld` не запускаются |
 | `--diagnostics=text\|json` | формат диагностики; по умолчанию `text` |
-| `--llm` | машинный режим для LLM: то же, что `--diagnostics=json` (схема отчёта 3); совместим с `--check`, `-S`, `-o`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--bounds-check`, `-v` (подавляется), `--dump-spec` (этап 47: печатает тот же манифест), `--context` (этап 48) и `--dump-capabilities` (этап 48); несовместим с `--diagnostics=text` |
+| `--llm` | машинный режим для LLM: то же, что `--diagnostics=json` (схема отчёта 3); совместим с `--check`, `-S`, `-o`, `--no-inline`, `--no-vec`, `--vec-reduce`, `--bounds-check`, `--opt-disable`, `-v` (подавляется), `--dump-spec` (этап 47: печатает тот же манифест), `--context` (этап 48) и `--dump-capabilities` (этап 48); несовместим с `--diagnostics=text` |
 | `--dump-spec` | экспортировать машинный манифест (схема 5) без входного `.sl`; `--llm --dump-spec` — то же самое |
 | `--context` | машинный контекст для LLM (схема 1, §10.2): глобальный без файла или глобальный + локальный по файлу; вывод всегда JSON, артефакты не создаются, `nasm`/`ld` не запускаются; конфликты — §10.2 |
 | `--token-budget N` | бюджет токенов контекста (только с `--context`): целое `256..=200000`, по умолчанию 4000; иначе `E_CLI_USAGE` |
@@ -1533,8 +1561,12 @@ JSON-режима — `E_CLI_USAGE` (`option: "--explain"`, `reason:
 `--llm` несовместим с `--diagnostics=text`. Эти конфликты имеют
 `E_CLI_CONFLICT`.
 
-Пайплайн обычной сборки: `.sl` → лексер → парсер → sema → inline → vectorize →
-NASM `.asm` → `nasm -f elf64` → `ld` → статический ELF без libc.
+Пайплайн обычной сборки: `.sl` → лексер → парсер → sema → `ir::build` +
+`ir::verify` → `ir::inline` → `ir::loops` (автовекторизация) →
+`ir::pipeline::optimize_module` (единый явный конвейер 10 IR-проходов,
+`PASS_ORDER`; `--opt-disable` отключает перечисленные ID) → lowering
+(`backend::active().emit_ir`: `ir::verify` + `emit_ra`) → NASM `.asm` →
+`nasm -f elf64` → `ld` → статический ELF без libc.
 
 Код возврата: 0 — успех (для `--verify` — только `status: "verified"`), 1 —
 ошибка исходника/IO/кодогенерации/инструмента (а для `--context` —

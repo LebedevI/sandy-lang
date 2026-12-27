@@ -3,6 +3,14 @@
 Два машинных интерфейса схемы 1 (`schema_version: 1`): `--llm --explain`
 (`kind: "explain"`) и `--llm --opt-report` (`kind: "optimization_report"`).
 Оба детерминированы, артефактов не создают, `nasm`/`ld` не запускают.
+IR-проходы обоих путей (и штатной сборки `sandyc`) идут через единый явный
+конвейер `ir::pipeline::optimize_module` (`PASS_ORDER`, 10 стабильных ID:
+`commutative_canonicalization`, `mul_add_fusion`, `left_spine_coalescing`,
+`select_diamond`, `loop_invariant_hoisting`, `latch_increment_deferral`,
+`constant_folding`, `algebraic_simplification`, `copy_propagation`,
+`dead_code_elimination`); `--opt-disable <id,...>` отключает перечисленные
+проходы (только для сборки ELF/`-S`, несовместим с `--explain`/`--opt-report`
+и прочими отчётами, `SPEC.md` §10).
 Контракт — `SPEC.md` §10.5–§10.6, каталог причин — §9.3 и
 [`language-spec.json`](language-spec.json) (`optimization_catalog`,
 `optimization_reasons`, `optimization_categories`, `vectorization`).
@@ -27,7 +35,8 @@ sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
 * `passes[]` — 11 записей в фиксированном порядке: `inline` (раскрытые вызовы,
   `explicit`/`auto`), затем 10 IR-проходов `commutative_canonicalization`,
   `mul_add_fusion`, `left_spine_coalescing`, `select_diamond`,
-  `loop_invariant_hoisting`, `latch_increment_deferral`, `constant_folding`
+  `loop_invariant_hoisting`, `latch_increment_deferral` (порядок `PASS_ORDER`
+  конвейера `ir::pipeline`), `constant_folding`
   (локальная свёртка `i64`-констант в блоке через `interp::eval`; trap при
   `Err` не сворачивается, отключается `--opt-disable constant_folding`),
   `algebraic_simplification` (тождества `x + 0`/`x * 1`/`x | 0`/`x ^ 0`/
@@ -44,8 +53,9 @@ sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
   `Eval`/`Call`/`Spawn`/`load.*`/`div`/`rem` не удаляются, отключается
   `--opt-disable dead_code_elimination`); у
   каждого `{id, stage, applied, sites}`, `applied == sites.len()`.
-* Без файла — `scope: "catalog"`: `target`, `optimizations` (12 видов с
-  причинами и стратегиями), `constraints` (6 ограничений цели), `diagnostics`.
+* Без файла — `scope: "catalog"`: `target`, `optimizations` (12 видов:
+  `auto_vectorization`, `inline` и 10 IR-проходов `PASS_ORDER`, с причинами
+  и стратегиями), `constraints` (6 ограничений цели), `diagnostics`.
 
 ## Причины автовекторизации (12)
 

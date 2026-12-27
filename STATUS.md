@@ -55,6 +55,37 @@
 * Многопоточность: `thread.spawn` (clone), атомарные операции `atomic.*`
   (выравнивание проверяется всегда), futex (wait/wake), `sys.exit` как
   `exit_group`.
+* Скалярные IR-проходы и единый явный конвейер (этап 62, 27.12.2026):
+  `src/ir/pipeline.rs` (`PASS_ORDER` — 10 стабильных ID: 6 прежних в прежнем
+  порядке, затем `constant_folding`, `algebraic_simplification`,
+  `copy_propagation`, `dead_code_elimination`; `PipelineOptions
+  { bounds_check, disabled, verify_each_pass }`, `optimize_module`)
+  вызывается явно в `main` после `ir::inline`/`ir::loops` и до
+  `backend::active().emit_ir`; `lower::generate_ir` только проверяет
+  `ir::verify` и понижает IR, `ir::opt::optimize*` и `--llm --explain`
+  используют тот же конвейер. `verify_each_pass` по умолчанию `false`
+  (замер: +0.047…+21.6 мс, 33–114 % к `emit_ir`; финальный `ir::verify`
+  в `lower`/`main` всегда, `verify_func_known` без клонирования модуля).
+  Публичный флаг `--opt-disable <id,...>` (с `trim`, повтором-объединением;
+  `E_CLI_USAGE` `missing_value`/`invalid_value`/`unknown_opt_pass`;
+  несовместим с `--check`/`--verify`/`--opt-report`/`--explain`/`--context`/
+  `--dump-spec`/`--dump-capabilities` — `E_CLI_CONFLICT`). Новые проходы:
+  `constant_folding` (блочная таблица `known`, только скалярные `i64`
+  через `interp::eval` при `Ok`; trap не сворачивается),
+  `algebraic_simplification` (безсостоятельные тождества `i64` белого
+  списка без `0-x`/`x*0`/`/0`/`%0`), `copy_propagation` (локальная таблица
+  `rep` с инвалидацией записей, подстановка в `Branch`/`Ret`, слот `dst`
+  не подставляется в собственный `Assign` — закрытие регресса
+  `b7_mask_f32` +9.1 %), `dead_code_elimination` (итеративно до
+  неподвижной точки; чистые `Const`/`Copy`/`MulAddConst`/`Select`/`Builtin`
+  без `div`/`rem`; `Eval`/`Call`/`Spawn`/`load.*`/`alloc_aligned` не
+  удаляются, CFG и `SIGFPE` сохранены). `sldiff --extra-variant
+  'NAME=ARGS'` (повторяемый; `all` — объединённый список; без `--variants`
+  — 6 встроенных; ошибки — код 2) для pass-differential; `--llm --explain`
+  — 12 видов/11 записей `passes[]`. 700 тестов (560 интегр. + 140 unit),
+  75 suites; `--dump-spec` прежний (38 792 Б, sha256 `c4dda67d…`);
+  pass-differential и `diff-fuzz` — 0 расхождений; `bench/vs_c` 7/7
+  (`baseline.json` не перезаписан).
 * Машинный интерфейс для LLM: `--llm` = `--diagnostics=json`, JSON-отчёт схемы 3
   (`schema_version` 3: диагностика с `code`/`kind`/`severity`/`stage`/`message`/
   `span`/`details`/`recommendation`/`suggestions` — `suggestions` с полями
@@ -475,8 +506,11 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
    утверждена 27.12.2026: [`docs/plans/ROADMAP-NEXT.md`](docs/plans/ROADMAP-NEXT.md)
    (этапы 62–67: скалярные оптимизации IR и конвейер, честный судья `opt-loop`,
    бенчмарки/perf-гейт, векторизация по спросу, фаззинг/надёжность, опциональный DX);
-   заведён этап **62** — план [`docs/plans/stage-62.md`](docs/plans/stage-62.md)
-   (E62-00…E62-05), он следующий к исполнению.
+   этап **62** завершён 27.12.2026 (план [`docs/plans/stage-62.md`](docs/plans/stage-62.md),
+   итоги — [`docs/results.md`](docs/results.md)); следующий по рекомендуемому
+   порядку `ROADMAP-NEXT.md` — этап **63** (`62 → 63 → 64 → 65`, 66 можно ставить
+   сразу после 62; 64 можно менять местами с 63; пуш этапа 62 и GitHub Actions —
+   после решения пользователя).
 
 2. Дорожная карта AI-native 46–53 выполнена (этап 53 завершён 26.12.2026:
    `docs/ai/*`, компактный промпт, автоприёмка ARCH.md §18, релиз **v3.1.0**;

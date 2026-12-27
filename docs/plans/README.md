@@ -22,8 +22,14 @@ sha256 29 `.asm` `0c9e1d40…`. Утверждённая 27.12.2026 дорожн
 этапов 62–67 — [`ROADMAP-NEXT.md`](ROADMAP-NEXT.md) (62 — скалярные оптимизации IR
 и конвейер пасов, 63 — честный судья `opt-loop`, 64 — бенчмарки/perf-гейт, 65 —
 алиасинг/векторизация по спросу, 66 — фаззинг и надёжность, 67 — опциональный DX);
-этап **62** заведён 27.12.2026 (план — [`stage-62.md`](stage-62.md)), следующий
-этап к исполнению — **62**. Нумерация: этап 60 по
+этап **62** завершён 27.12.2026 (план — [`stage-62.md`](stage-62.md),
+E62-00…E62-05; итоги — [`../results.md`](../results.md)): единый явный
+конвейер 10 IR-проходов и `--opt-disable`, `constant_folding`,
+`algebraic_simplification`, `copy_propagation`, `dead_code_elimination`,
+`sldiff --extra-variant`, 700 тестов, pass-differential и `diff-fuzz` — 0
+расхождений, `check.py` 7/7; следующий по `ROADMAP-NEXT.md` — этап **63**
+(рекомендуемый порядок `62 → 63 → 64 → 65`, 66 можно ставить сразу после 62;
+push этапа 62 и GitHub Actions — после решения пользователя). Нумерация: этап 60 по
 [`../architecture/multi-target-design.md`](../architecture/multi-target-design.md)
 остаётся за ARM64/NEON.
 Этап **59 «Разделение документации и универсальные `vec.*` операции» завершён
@@ -205,7 +211,7 @@ benchmark-инфраструктура» завершён 21.12.2026.
 | [58](stage-58.md) | Typed IR и перенос оптимизаций | Завершён 25.12.2026; IR-путь единственный и по умолчанию (`src/ir/` + `lower.rs`), AST-кодоген/AST-оптимизации/флаг `--ir` удалены; 498 тестов, 68 suites |
 | [59](stage-59.md) | Разделение документации и универсальные `vec.*` операции | Завершён 25.12.2026; три контракта `SPEC.md`, ADR-001 и переносимые `vec.*`, схема 4, 519 тестов, 70 suites (E59-01 и E59-02) |
 | [61](stage-61.md) | Глобальный аллокатор регистров (Linear Scan) вместо продвижения слотов | Завершён 27.12.2026; E61-01…E61-05: `src/ir/liveness.rs`, пулы caller/callee-saved и клобберы, `src/backend/x86_64/regalloc.rs` (Linear Scan + spill), `emit_ra.rs` по `RegAllocMap`, удаление `CAP_SCHEDULE`/промоции/LIFO-скретч-пула; 624 теста, `--dump-spec` схема 5 (38 792 Б), `check.py` 7/7, `sldiff` 900/900; этап 60 — ARM64 по RFC |
-| [62](stage-62.md) | Скалярные оптимизации IR и единый явный конвейер пасов | Заведён 27.12.2026 (в работе); дорожная карта [`ROADMAP-NEXT.md`](ROADMAP-NEXT.md) (этапы 62–67); E62-00…E62-05: гигиена доков и perf-гейта, явный конвейер и `--opt-disable`, constant folding/тождества, copy prop/DCE, pass-differential в `sldiff`, закрытие этапа |
+| [62](stage-62.md) | Скалярные оптимизации IR и единый явный конвейер пасов | Завершён 27.12.2026; E62-00…E62-05: гигиена доков и perf-гейта, явный конвейер 10 IR-проходов и `--opt-disable`, `constant_folding`, `algebraic_simplification`, `copy_propagation`, `dead_code_elimination`, `sldiff --extra-variant`, 700 тестов, pass-differential и `diff-fuzz` — 0 расхождений, bench 7/7; дорожная карта [`ROADMAP-NEXT.md`](ROADMAP-NEXT.md) (этапы 62–67) |
 
 Новые этапы добавляются по шаблону имени `stage-N.md` и регистрируются в этой
 таблице. Фактические результаты записываются в [`docs/results.md`](../results.md).
