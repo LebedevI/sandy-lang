@@ -14,8 +14,8 @@ use std::process::{Command, Output};
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 const SLGEN: &str = env!("CARGO_BIN_EXE_slgen");
 
-/// 8 видов оптимизаций каталога в фиксированном порядке.
-const OPT_IDS: [&str; 8] = [
+/// 9 видов оптимизаций каталога в фиксированном порядке.
+const OPT_IDS: [&str; 9] = [
     "auto_vectorization",
     "inline",
     "commutative_canonicalization",
@@ -24,10 +24,11 @@ const OPT_IDS: [&str; 8] = [
     "select_diamond",
     "loop_invariant_hoisting",
     "latch_increment_deferral",
+    "constant_folding",
 ];
 
-/// 7 проходов в `passes[]` (все, кроме кандидата `auto_vectorization`).
-const PASS_IDS: [&str; 7] = [
+/// 8 проходов в `passes[]` (все, кроме кандидата `auto_vectorization`).
+const PASS_IDS: [&str; 8] = [
     "inline",
     "commutative_canonicalization",
     "mul_add_fusion",
@@ -35,6 +36,7 @@ const PASS_IDS: [&str; 7] = [
     "select_diamond",
     "loop_invariant_hoisting",
     "latch_increment_deferral",
+    "constant_folding",
 ];
 
 /// 12 причин §9.3: `(reason, category)` в порядке `OptimizationReason::ALL`.
@@ -536,7 +538,7 @@ const ELEMENTWISE: &str = "(fn _start () void
   (sys.exit 0))
 ";
 
-/// Явный `inline fn twice`, автоинлайн `sq`/`step`, все 6 IR-проходов:
+/// Явный `inline fn twice`, автоинлайн `sq`/`step`, все 7 IR-проходов:
 /// `commutative_canonicalization` и `left_spine_coalescing` в `kern`,
 /// `mul_add_fusion` и `select_diamond` в `step`, `loop_invariant_hoisting` в
 /// `kern`, `latch_increment_deferral` в целочисленном цикле `_start`.
@@ -628,7 +630,7 @@ fn explain_catalog_schema_and_determinism() {
     );
 
     let optimizations = json.get("optimizations").array();
-    assert_eq!(optimizations.len(), OPT_IDS.len(), "должно быть 8 видов");
+    assert_eq!(optimizations.len(), OPT_IDS.len(), "должно быть 9 видов");
     for (entry, id) in optimizations.iter().zip(OPT_IDS) {
         assert_eq!(entry.get("id").string(), id);
         if id == "auto_vectorization" {
@@ -1225,7 +1227,7 @@ fn explain_ir_passes_and_inline_sites() {
     let (text, json) = explain_ok(&dir, &file, &[]);
 
     let passes = json.get("passes").array();
-    assert_eq!(passes.len(), PASS_IDS.len(), "должно быть 7 проходов");
+    assert_eq!(passes.len(), PASS_IDS.len(), "должно быть 8 проходов");
     let mut sum_applied = 0u64;
     for (pass, id) in passes.iter().zip(PASS_IDS) {
         assert_eq!(pass.keys(), vec!["applied", "id", "sites", "stage"]);
@@ -1238,7 +1240,16 @@ fn explain_ir_passes_and_inline_sites() {
             sites.len(),
             "{id}: applied != sites.len()"
         );
-        assert!(!sites.is_empty(), "{id}: проход не сработал");
+        assert!(
+            id == "constant_folding" || !sites.is_empty(),
+            "{id}: проход не сработал"
+        );
+        if id == "constant_folding" {
+            // В фикстуре нет `i64`-операций с константными операндами в
+            // пределах одного базового блока (аргументы инлайна передаются
+            // через отдельный блок), поэтому сайтов у прохода 0.
+            assert!(sites.is_empty(), "{id}: неожиданные сайты {sites:?}");
+        }
         sum_applied += pass.get("applied").number();
         for site in sites {
             let function = site.get("function").string();
@@ -1318,9 +1329,14 @@ fn explain_ir_passes_and_inline_sites() {
             "сайты {id}"
         );
     }
+    assert_eq!(
+        sites_of("constant_folding"),
+        Vec::new(),
+        "в PASSES_SRC нет сворачиваемых i64-выражений в одном блоке"
+    );
 
-    // Все 9 сайтов имеют span внутри файла и видны в тексте в фиксированном порядке.
-    assert_eq!(sum_applied, 9);
+    // Все сайты имеют span внутри файла и видны в тексте в фиксированном порядке.
+    assert_eq!(sum_applied, 9 + sites_of("constant_folding").len() as u64);
     assert_in_order(
         &text,
         &[
@@ -1331,6 +1347,7 @@ fn explain_ir_passes_and_inline_sites() {
             "\"id\":\"select_diamond\"",
             "\"id\":\"loop_invariant_hoisting\"",
             "\"id\":\"latch_increment_deferral\"",
+            "\"id\":\"constant_folding\"",
         ],
     );
     assert_in_order(

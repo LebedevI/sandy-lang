@@ -24,12 +24,14 @@ sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
   (`avx_256`/`masked`/`reduction`/`scalar`), `span`, `loop_span`,
   `affected[]`, `target_forms[]`, `alias`, `constraints`,
   `estimated_speedup: null`.
-* `passes[]` — 7 записей в фиксированном порядке: `inline` (раскрытые вызовы,
-  `explicit`/`auto`), затем IR-проходы `commutative_canonicalization`,
+* `passes[]` — 8 записей в фиксированном порядке: `inline` (раскрытые вызовы,
+  `explicit`/`auto`), затем 7 IR-проходов `commutative_canonicalization`,
   `mul_add_fusion`, `left_spine_coalescing`, `select_diamond`,
-  `loop_invariant_hoisting`, `latch_increment_deferral`; у каждого
-  `{id, stage, applied, sites}`, `applied == sites.len()`.
-* Без файла — `scope: "catalog"`: `target`, `optimizations` (8 видов с
+  `loop_invariant_hoisting`, `latch_increment_deferral`, `constant_folding`
+  (локальная свёртка `i64`-констант в блоке через `interp::eval`; trap при
+  `Err` не сворачивается, отключается `--opt-disable constant_folding`); у
+  каждого `{id, stage, applied, sites}`, `applied == sites.len()`.
+* Без файла — `scope: "catalog"`: `target`, `optimizations` (9 видов с
   причинами и стратегиями), `constraints` (6 ограничений цели), `diagnostics`.
 
 ## Причины автовекторизации (12)

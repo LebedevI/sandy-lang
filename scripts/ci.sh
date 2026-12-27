@@ -222,6 +222,7 @@ assert [p["id"] for p in passes] == [
     "select_diamond",
     "loop_invariant_hoisting",
     "latch_increment_deferral",
+    "constant_folding",
 ]
 for p in passes:
     assert p["applied"] == len(p["sites"])

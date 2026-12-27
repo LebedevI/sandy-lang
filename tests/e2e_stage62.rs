@@ -1,15 +1,18 @@
 //! Этап 62: проверка локальных относительных markdown-ссылок в основных
-//! документах репозитория (E62-00).
+//! документах репозитория (E62-00), единого конвейера/`--opt-disable` (E62-01)
+//! и прохода `constant_folding` (E62-02a).
 //!
 //! Перед поиском ссылок из текста вырезаются fenced-блоки кода (` ``` `) и
 //! inline-code спаны в обратных кавычках, чтобы примеры команд не давали
 //! ложных срабатываний. Путь цели резолвится от каталога `.md`-файла; все
 //! битые пары собираются и выводятся одним assert.
 
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
+const SLREF: &str = env!("CARGO_BIN_EXE_slref");
 
 fn workdir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("s62_{name}"));
@@ -400,5 +403,201 @@ fn opt_disable_cli_conflicts() {
             out.stderr.is_empty(),
             "{args:?}: stderr должен быть пуст в JSON-режиме"
         );
+    }
+}
+
+// ---------- E62-02a: проход constant_folding ----------
+
+const FOLD_SRC: &str = "(fn _start () void\n\
+  (let (a i64) (i64.add 20 22))\n\
+  (let (b i64) (i64.mul a 5))\n\
+  (let (d i64) (i64.add b 10))\n\
+  (print.i64 d)\n\
+  (sys.exit 0))\n";
+
+#[test]
+fn const_folding_cli_probe_and_disable() {
+    let dir = workdir("const_fold");
+    std::fs::write(dir.join("prog.sl"), FOLD_SRC).unwrap();
+
+    // `-S` по умолчанию: в `_start` до печати нет арифметики констант.
+    let base = run(&["prog.sl", "-S"], &dir);
+    assert!(
+        base.status.success(),
+        "{}",
+        String::from_utf8_lossy(&base.stdout)
+    );
+    let on_asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
+    let start = on_asm.find("_start:").expect("нет _start");
+    let call = on_asm.find("call __rt_print_i64").expect("нет print");
+    let body = &on_asm[start..call];
+    for bad in ["add ", "imul"] {
+        assert!(
+            !body.contains(bad),
+            "в оптимизированном _start осталось `{bad}`:\n{body}"
+        );
+    }
+    assert!(body.contains("mov rdi, 220"), "{body}");
+
+    // Объяснение видит три сайта прохода на свёрнутых выражениях 20+22,
+    // a*5 и b+10.
+    let ex = run(&["prog.sl", "--llm", "--explain"], &dir);
+    assert!(
+        ex.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ex.stdout)
+    );
+    let text = String::from_utf8_lossy(&ex.stdout);
+    assert!(
+        text.contains(
+            r#""id":"constant_folding","stage":"ir_opt","applied":3,"sites":[{"function":"_start","span":{"line":2,"column":14}},{"function":"_start","span":{"line":3,"column":14}},{"function":"_start","span":{"line":4,"column":14}}]"#
+        ),
+        "{text}"
+    );
+
+    // Сборка ELF и вывод.
+    let exe = run(&["prog.sl", "-o", "prog"], &dir);
+    assert!(
+        exe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exe.stdout)
+    );
+    let out = Command::new(dir.join("prog"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "220\n");
+    assert!(out.stderr.is_empty());
+
+    // Тот же исходник с отключённым проходом: арифметика возвращается,
+    // а вывод и код возврата совпадают.
+    let off = run(
+        &["prog.sl", "-S", "--opt-disable", "constant_folding"],
+        &dir,
+    );
+    assert!(
+        off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off.stdout)
+    );
+    let off_asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
+    assert!(off_asm.contains("add rax, 22"), "{off_asm}");
+    assert!(off_asm.contains("add rdi, 10"), "{off_asm}");
+    let off_exe = run(
+        &[
+            "prog.sl",
+            "-o",
+            "prog_off",
+            "--opt-disable",
+            "constant_folding",
+        ],
+        &dir,
+    );
+    assert!(
+        off_exe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off_exe.stdout)
+    );
+    let off_out = Command::new(dir.join("prog_off"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(off_out.status.code(), Some(0));
+    assert_eq!(off_out.stdout, out.stdout);
+    assert!(off_out.stderr.is_empty());
+}
+
+/// Скомпилировать `src` в ELF `stem`, запустить нативный бинарник и `slref`
+/// и сверить наблюдаемое поведение: сигнал `SIGFPE` ↔ код 3 `slref`, иначе
+/// совпадение кода возврата и stdout.
+fn assert_matches_model(dir: &Path, stem: &str, src: &str, extra: &[&str]) {
+    let src_name = format!("{stem}.sl");
+    std::fs::write(dir.join(&src_name), src).unwrap();
+    let mut args = vec![src_name.as_str(), "-o", stem];
+    args.extend_from_slice(extra);
+    let build = run(&args, dir);
+    assert!(
+        build.status.success(),
+        "{stem}: сборка не удалась: {}",
+        String::from_utf8_lossy(&build.stdout)
+    );
+    let native = Command::new(dir.join(stem))
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let model = Command::new(SLREF)
+        .current_dir(dir)
+        .arg(&src_name)
+        .output()
+        .unwrap();
+    let model_stderr = String::from_utf8_lossy(&model.stderr);
+    if native.status.signal() == Some(8) {
+        assert_eq!(
+            model.status.code(),
+            Some(3),
+            "{stem}: slref должен дать trap-код 3: {model_stderr}"
+        );
+        assert!(
+            model_stderr.starts_with("slref: trap: SIGFPE:"),
+            "{stem}: {model_stderr}"
+        );
+    } else {
+        assert_eq!(
+            native.status.code(),
+            model.status.code(),
+            "{stem}: код возврата не совпал с моделью"
+        );
+        assert_eq!(native.stdout, model.stdout, "{stem}: stdout не совпал");
+        assert!(native.stderr.is_empty(), "{stem}: лишний stderr");
+    }
+}
+
+#[test]
+fn const_folding_preserves_div_trap_and_branch_order() {
+    let dir = workdir("const_fold_trap");
+
+    // Живое деление на 0: инструкция не сворачивается (idiv остаётся),
+    // натив падает SIGFPE, модель — trap-код 3.
+    const DIV_ZERO: &str = "(fn _start () void\n\
+      (let (x i64) (i64.div 7 0))\n\
+      (print.i64 x)\n\
+      (sys.exit 0))\n";
+    std::fs::write(dir.join("divzero.sl"), DIV_ZERO).unwrap();
+    let asm = run(&["divzero.sl", "-S"], &dir);
+    assert!(
+        asm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&asm.stdout)
+    );
+    let text = std::fs::read_to_string(dir.join("divzero.asm")).unwrap();
+    assert!(text.contains("idiv"), "деление должно остаться:\n{text}");
+    assert_matches_model(&dir, "divzero_on", DIV_ZERO, &[]);
+    assert_matches_model(
+        &dir,
+        "divzero_off",
+        DIV_ZERO,
+        &["--opt-disable", "constant_folding"],
+    );
+
+    // Условие ветвления сворачивается в константу (1 == 2 → 0), но сам
+    // `Branch` не перестраивается: исполняется ветка else, мёртвая ветка с
+    // делением на 0 не вычисляется — и натив, и модель дают 5/код 3.
+    const BRANCH: &str = "(fn _start () void\n\
+      (if (i64.eq 1 2)\n\
+        (print.i64 (i64.div 7 0))\n\
+        (else (print.i64 5)))\n\
+      (sys.exit 3))\n";
+    for (stem, extra) in [
+        ("branch_on", Vec::<&str>::new()),
+        ("branch_off", vec!["--opt-disable", "constant_folding"]),
+    ] {
+        assert_matches_model(&dir, stem, BRANCH, &extra);
+        let native = Command::new(dir.join(stem))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(native.status.code(), Some(3), "{stem}");
+        assert_eq!(String::from_utf8_lossy(&native.stdout), "5\n", "{stem}");
     }
 }

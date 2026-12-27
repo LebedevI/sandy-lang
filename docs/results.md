@@ -2787,3 +2787,68 @@ cmovb %rcx,%rdx; add $0x1,%rsi; cmp $0x1,%rdx; jg`) не содержит обр
   (включая `status.py --check`, `ai-docs.py --check`, сборку 44 бинарников,
   `check-elf`, детерминизм и `sldiff` L1–L6). GitHub Actions run `52069641469`
   (`800a32e`, `master`) — `success`.
+
+### E62-02a — проход constant_folding — 27.12.2026
+
+В рамках локального этапа, пуш по решению пользователя.
+
+* **Код**: в `src/ir/opt.rs` добавлен проход `fold_constants`
+  (`PASS_CONST_FOLD = "constant_folding"`, счётчик `Stats::const_fold`,
+  ветка в `run_named_pass`), в `src/ir/pipeline.rs` ID добавлен в конец
+  `PASS_ORDER` (7 проходов, прежние 6 — в прежнем порядке), в
+  `src/explain.rs` — в конец `OPTIMIZATIONS` (9 видов), в справке CLI —
+  в список `--opt-disable`. Проход локальный внутри базового блока:
+  `known: BTreeMap<SlotId, Const>` только для `Ty::I64`/`ConstValue::Int`,
+  сбрасывается на входе каждого блока; `Assign Builtin` сворачивается в
+  `Assign Const` только для белого списка из 17 чистых `i64`-операций
+  (`add`/`sub`/`mul`/`and`/`or`/`xor`/`shl`/`shr`/`sar`, `eq`/`ne`/`lt`/`le`/
+  `gt`/`ge`, `div`/`rem`) при всех константных аргументах, `ty(dst) == i64`
+  и `Ok(Value::I64(_))` от `interp::eval`; при `Err` (trap деления на 0,
+  `i64::MIN / -1`) инструкция и аргументы не меняются. Один сайт `PassLog`
+  и `+1` в `Stats::const_fold` на каждую свёрнутую инструкцию.
+* **Тесты**: 649 passed / 0 failed, 539 интеграционных + 110 unit,
+  75 suites (`cargo test`, лог `/tmp/e62-02a-final-test.log`); добавлено
+  11 unit-тестов (9 в `src/ir/opt.rs`: цепочка в блоке, wrapping overflow,
+  маска сдвига 63, деление на 0, `i64::MIN / -1`, не-SSA `set`, сброс
+  `known`/копия, граница блока/ромб, не-белые операции; 2 в
+  `src/ir/pipeline.rs`: порядок/отключение и сохранение `mul_add_fusion`)
+  и 2 интеграционных в `tests/e2e_stage62.rs` (CLI-пробник `20+22 → 42`,
+  `a*5 → 210`, `b+10 → 220`, `--opt-disable`, SIGFPE/`slref` и ветвление).
+  Обновлены ожидания счётчиков/списков ID в `tests/e2e_stage51.rs`,
+  `tests/e2e_stage53.rs`, `tests/e2e_stage52.rs`, `src/explain.rs`;
+  `tests/e2e_stage30.rs::div_rem_pow2_only_when_non_negative` проверяет
+  кодоген-свёртку деления и запускается с `--opt-disable constant_folding`.
+* **Golden `.asm` и `--dump-spec`**: `--dump-spec` не изменился —
+  38 792 Б, sha256
+  `c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec`;
+  `02_while_sum` — без изменений
+  `fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba`;
+  `03_vec8f` — без изменений
+  `00da08cdcc67610d5e56c2ca38e71dee9dbcb7c915e08845c99c21484f6bc799`;
+  сводный sha256 29 `.asm` изменился:
+  `0c9e1d40026425e29e577de473d4dc65d56bb7e133a571318285fdd5f4b11e48` →
+  `c65a1be1833043c2f9eb2fa6c577e497114da8c4c336252896c2f8bdf405e2a0`
+  (независимый Python-пересчёт по `source_list()` совпал; golden обновлён
+  только после зелёных `sldiff`/on-off).
+* **Проверки**: `scripts/diff-fuzz.sh` L1–L6 по 150 seed (`seed0=1`, все
+  6 вариантов) — 900/900 ok, 0 расхождений (лог
+  `/tmp/e62-02a-difffuzz.log`); парный on/off `--opt-disable constant_folding`
+  (40 программ/уровень normal + 20/уровень `--bounds-check`, 360 программ,
+  720 запусков ELF) — 0 расхождений (лог `/tmp/e62-02a-onoff.log`);
+  `cargo fmt --check` — OK; `status.py --check` — OK; `ai-docs.py --check`
+  `check-determinism.sh` — exit 0. Оркестратор дописал `"constant_folding"`
+  в список смоука `--llm --explain` в `scripts/ci.sh` (вне границы ТЗ hermes)
+  и привёл текущие описания `--explain` в `README.md` и
+  `docs/ai/agent-integration.md` к 9 видам / 8 записям `passes[]`. После этого
+  независимая серия оркестратора: полный `cargo test` — 649/0 (75 suites),
+  `scripts/ci.sh` — `CI OK` (exit 0), дополнительный `sldiff` L1–L6 по 150
+  seed (`seed0=7777`) — 900/900 и собственный парный on/off оркестратора
+  (180 пар normal + `--bounds-check` на новых seed) — 0 расхождений.
+* **Производительность (`bench/vs_c` на тихой машине, оркестратор)**:
+  `run_all.py` и `check.py` — exit 0, 7/7 в допуске к `baseline.json`
+  (`baseline.json` не перезаписан). Медианы `check.py` (`baseline → замер`):
+  `b1_int` инструкции 1.000× / такты 1.022×, `b2_dot` 1.000× / 1.010×,
+  `b3_collatz` 0.997× (799 862 710 → 797 822 079) / 0.964× (712 237 974 →
+  686 417 830), `b4_axpy_f64` 1.000× / 1.005×, `b5_scale_f32` 1.000× / 1.009×,
+  `b6_dot_f64` 1.000× / 1.008×, `b7_mask_f32` 1.000× / 1.011×. Блок `bench`
+  `STATUS.md` синхронизирован через `status.py --write`.

@@ -162,7 +162,8 @@ const USAGE_BODY: &str = "\
   --opt-disable <id,...>  отключить перечисленные IR-проходы (ID через
                   запятую: commutative_canonicalization, mul_add_fusion,
                   left_spine_coalescing, select_diamond,
-                  loop_invariant_hoisting, latch_increment_deferral; повтор
+                  loop_invariant_hoisting, latch_increment_deferral,
+                  constant_folding; повтор
                   флага объединяет список); только для сборки ELF/-S,
                   несовместим с --check, --verify, --opt-report, --explain,
                   --context, --dump-spec, --dump-capabilities

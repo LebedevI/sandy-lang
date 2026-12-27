@@ -493,7 +493,10 @@ fn div_rem_pow2_only_when_non_negative() {
   (print.i64 (i64.div (i64.sub -9223372036854775807 1) 8))
   (sys.exit 0))
 "#;
-    let d = compile("s30_div2k", src, &[]);
+    // Проверяем именно кодоген-свёртку деления/остатка на степень двойки:
+    // константные `i64.div`/`i64.rem` теперь сворачивает IR-проход
+    // `constant_folding`, поэтому для этого теста он отключён.
+    let d = compile("s30_div2k", src, &["--opt-disable", "constant_folding"]);
     let ins = ins_lines(&d);
     // три свёртки (2 константы + 2 маски), дальше idiv
     let idivs = ins.iter().filter(|l| l.contains("idiv")).count();

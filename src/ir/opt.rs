@@ -19,6 +19,9 @@
 //! * [`hoist_loop_invariants`] — аналог `zero_add_arms`: цикло-инвариантные
 //!   чистые нетрапящие инструкции (включая нулевой broadcast) поднимаются в
 //!   preheader цикла.
+//! * [`fold_constants`] — локальная (в пределах базового блока) свёртка
+//!   целочисленных `i64`-операций с константными операндами через эталонный
+//!   `interp::eval`; свёртка только при `Ok` (trap-операции остаются как есть).
 //!
 //! Предикат `int_pure` из кодогена живёт здесь как [`rvalue_is_pure_int`]
 //! (используется `select_diamonds`).
@@ -26,6 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::Ty;
+use crate::interp;
 use crate::ir::block::{Block, BlockId, Term, predecessors, reachable};
 use crate::ir::inst::{Const, ConstValue, Inst, InstKind, Operand, Rvalue, Slot, SlotId, SlotKind};
 use crate::ir::{Func, Module};
@@ -45,6 +49,9 @@ pub struct Stats {
     pub zero_hoist: usize,
     /// `defer_latch_increment` (аналог отложенного инкремента счётчика цикла).
     pub latch_defer: usize,
+    /// `constant_folding` — число инструкций `Assign Builtin`, свёрнутых в
+    /// `Rvalue::Const` (ровно по одному сайту `PassLog` на счётчик).
+    pub const_fold: usize,
 }
 
 /// Стабильные идентификаторы проходов в объяснениях (этап 51, E51-01).
@@ -54,6 +61,7 @@ pub const PASS_LEFT_SPINE: &str = "left_spine_coalescing";
 pub const PASS_SELECT_DIAMOND: &str = "select_diamond";
 pub const PASS_HOIST: &str = "loop_invariant_hoisting";
 pub const PASS_LATCH: &str = "latch_increment_deferral";
+pub const PASS_CONST_FOLD: &str = "constant_folding";
 
 /// Сайт применённого IR-прохода (этап 51, E51-01): функция, стабильный id
 /// прохода и точная позиция операции в исходнике.
@@ -122,7 +130,7 @@ fn optimize_impl(
     opts: OptOptions,
     sites: Option<&mut Vec<PassSite>>,
 ) -> Stats {
-    // Единый конвейер (E62-01): те же 6 проходов в порядке `PASS_ORDER`,
+    // Единый конвейер (E62-01): те же проходы в порядке `PASS_ORDER`,
     // функция-за-функцией; `verify_each_pass=false` не возвращает ошибок.
     let pipeline_opts = crate::ir::pipeline::PipelineOptions {
         bounds_check: opts.bounds_check,
@@ -148,6 +156,7 @@ pub(crate) fn run_named_pass(
         PASS_SELECT_DIAMOND => select_diamonds(f, stats, log),
         PASS_HOIST => hoist_loop_invariants(f, stats, log),
         PASS_LATCH => defer_latch_increment(f, stats, log),
+        PASS_CONST_FOLD => fold_constants(f, stats, log),
         _ => {}
     }
 }
@@ -345,6 +354,119 @@ fn is_pure_nontrapping_op(op: &str) -> bool {
         return false;
     }
     !matches!(tail, "div" | "rem")
+}
+
+// ---------- constant_folding (свёртка i64-констант в блоке) ----------
+
+/// Белый список чистых скалярных `i64`-операций, сворачиваемых проходом.
+/// Деление/остаток включены: свёртка выполняется только при `Ok` от
+/// `interp::eval` (trap `DivByZero`/`DivOverflow` оставляет инструкцию как есть).
+fn is_const_fold_i64_op(op: &str) -> bool {
+    matches!(
+        op,
+        "i64.add"
+            | "i64.sub"
+            | "i64.mul"
+            | "i64.and"
+            | "i64.or"
+            | "i64.xor"
+            | "i64.shl"
+            | "i64.shr"
+            | "i64.sar"
+            | "i64.eq"
+            | "i64.ne"
+            | "i64.lt"
+            | "i64.le"
+            | "i64.gt"
+            | "i64.ge"
+            | "i64.div"
+            | "i64.rem"
+    )
+}
+
+/// Этап 62 (E62-02a): локальное (внутри базового блока) распространение
+/// известных `i64`-констант и свёртка `Assign { dst, Builtin }` в
+/// `Assign { dst, Const }` через эталонный evaluator `interp::eval`.
+///
+/// Таблица `known` сбрасывается на входе каждого блока (без межблочного
+/// merge). Инструкция свёртывается только если `op` в белом списке, все её
+/// аргументы уже константы `Ty::I64`/`ConstValue::Int`, `interp::eval` вернула
+/// `Ok(Value::I64(_))` и тип слота `dst` — `i64`; при `Err` (trap) инструкция
+/// и её аргументы не меняются, а `known[dst]` удаляется. Счётчик
+/// `stats.const_fold` и сайт журнала — ровно по одному на изменённую
+/// инструкцию.
+fn fold_constants(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
+    let function = log.enabled().then(|| f.name.clone());
+    let slot_tys: Vec<Ty> = f.slots.iter().map(|slot| slot.ty).collect();
+    for block in &mut f.blocks {
+        let mut known: BTreeMap<SlotId, Const> = BTreeMap::new();
+        for inst in &mut block.insts {
+            let span = inst.span;
+            let InstKind::Assign { dst, value } = &mut inst.kind else {
+                continue; // `Eval` не пишет слоты и `known` не меняет.
+            };
+            let dst = *dst;
+            let dst_is_i64 = slot_tys.get(dst.0) == Some(&Ty::I64);
+            let mut folded: Option<Const> = None;
+            let next: Option<Const>;
+            match &*value {
+                Rvalue::Builtin { op, args } if is_const_fold_i64_op(op) => {
+                    let mut resolved = None;
+                    if dst_is_i64 {
+                        let mut vals: Vec<interp::Value> = Vec::with_capacity(args.len());
+                        let mut all_const = true;
+                        for arg in args {
+                            let constant = match arg {
+                                Operand::Const(c) => Some(c),
+                                Operand::Slot(id) => known.get(id),
+                            };
+                            match constant {
+                                Some(Const {
+                                    ty: Ty::I64,
+                                    value: ConstValue::Int(n),
+                                }) => vals.push(interp::Value::I64(*n)),
+                                _ => {
+                                    all_const = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if all_const {
+                            if let Ok(interp::Value::I64(res)) = interp::eval(op, &vals) {
+                                resolved = Some(Const::int(res, Ty::I64));
+                            }
+                        }
+                    }
+                    if let Some(c) = resolved {
+                        folded = Some(c.clone());
+                        next = Some(c);
+                    } else {
+                        next = None;
+                    }
+                }
+                Rvalue::Const(c) if c.ty == Ty::I64 && matches!(c.value, ConstValue::Int(_)) => {
+                    next = Some(c.clone());
+                }
+                Rvalue::Copy(src) => next = known.get(src).cloned(),
+                _ => next = None,
+            }
+            if let Some(c) = folded {
+                *value = Rvalue::Const(c);
+                stats.const_fold += 1;
+                if let Some(function) = &function {
+                    log.record(function, PASS_CONST_FOLD, span);
+                }
+            }
+            match next {
+                Some(c) => {
+                    known.insert(dst, c);
+                }
+                None => {
+                    known.remove(&dst);
+                }
+            }
+        }
+    }
 }
 
 // ---------- vec_swap → canonicalize_commutative ----------
@@ -1384,6 +1506,10 @@ mod tests {
                  (set b (i64.mul b 3))\n\
                  (set i (i64.add i 1)))\n\
                (sys.exit b))",
+            "(fn _start () void\n\
+               (let (a i64) (i64.add 20 22))\n\
+               (set a (i64.mul a 5))\n\
+               (sys.exit a))",
         ];
         let allowed = [
             PASS_COMMUTATIVE,
@@ -1392,6 +1518,7 @@ mod tests {
             PASS_SELECT_DIAMOND,
             PASS_HOIST,
             PASS_LATCH,
+            PASS_CONST_FOLD,
         ];
         let mut seen = BTreeSet::new();
         let mut total_sites = 0usize;
@@ -1407,7 +1534,8 @@ mod tests {
                 + stats.left_spine
                 + stats.cmov_rombus
                 + stats.zero_hoist
-                + stats.latch_defer;
+                + stats.latch_defer
+                + stats.const_fold;
             assert_eq!(sites.len(), sum, "sites.len() != сумма счётчиков");
             total_sites += sites.len();
             for site in &sites {
@@ -1429,8 +1557,246 @@ mod tests {
             PASS_SELECT_DIAMOND,
             PASS_HOIST,
             PASS_LATCH,
+            PASS_CONST_FOLD,
         ] {
             assert!(seen.contains(pass), "проход {pass} не встретился");
         }
+    }
+
+    // ---------- constant_folding (E62-02a) ----------
+
+    fn fold_only(src: &str) -> (Module, Stats, Vec<PassSite>) {
+        let mut module = module_raw(src);
+        let mut stats = Stats::default();
+        let mut sites = Vec::new();
+        {
+            let mut log = PassLog::new(Some(&mut sites));
+            for f in &mut module.fns {
+                fold_constants(f, &mut stats, &mut log);
+            }
+        }
+        verify(&module, target::active()).expect("verify после constant_folding");
+        assert_eq!(sites.len(), stats.const_fold, "sites != stats.const_fold");
+        (module, stats, sites)
+    }
+
+    fn last_const_of(module: &Module, fn_name: &str, slot_name: &str) -> Option<Const> {
+        let f = module
+            .fns
+            .iter()
+            .find(|f| f.name == fn_name)
+            .unwrap_or_else(|| panic!("нет функции {fn_name}"));
+        let slot = f
+            .slots
+            .iter()
+            .find(|s| s.name == slot_name)
+            .unwrap_or_else(|| panic!("нет слота {slot_name}"));
+        let mut found = None;
+        for block in &f.blocks {
+            for inst in &block.insts {
+                if let InstKind::Assign {
+                    dst,
+                    value: Rvalue::Const(c),
+                } = &inst.kind
+                {
+                    if *dst == slot.id {
+                        found = Some(c.clone());
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn const_fold_chain_in_block() {
+        let (module, stats, sites) = fold_only(
+            "(fn _start () void\n\
+               (let (a i64) (i64.add 20 22))\n\
+               (let (b i64) (i64.mul a 5))\n\
+               (sys.exit b))",
+        );
+        assert_eq!(stats.const_fold, 2, "{}", dump(&module));
+        assert_eq!(sites.len(), 2);
+        for (site, line) in sites.iter().zip([2, 3]) {
+            assert_eq!(site.pass, PASS_CONST_FOLD);
+            assert_eq!(site.function, "_start");
+            assert_eq!(site.span.line, line);
+        }
+        assert_eq!(
+            last_const_of(&module, "_start", "a"),
+            Some(Const::int(42, Ty::I64))
+        );
+        assert_eq!(
+            last_const_of(&module, "_start", "b"),
+            Some(Const::int(210, Ty::I64))
+        );
+        let text = dump(&module);
+        assert!(!text.contains("builtin i64.add"), "{text}");
+        assert!(!text.contains("builtin i64.mul"), "{text}");
+        assert!(text.contains("i64 42"), "{text}");
+        assert!(text.contains("i64 210"), "{text}");
+    }
+
+    #[test]
+    fn const_fold_wrapping_overflow_matches_model() {
+        let (module, stats, _) = fold_only(
+            "(fn _start () void (let (x i64) (i64.add 9223372036854775807 1)) (sys.exit x))",
+        );
+        assert_eq!(stats.const_fold, 1, "{}", dump(&module));
+        let expected = interp::eval(
+            "i64.add",
+            &[interp::Value::I64(i64::MAX), interp::Value::I64(1)],
+        )
+        .unwrap();
+        assert_eq!(expected, interp::Value::I64(i64::MIN));
+        assert_eq!(
+            last_const_of(&module, "_start", "x"),
+            Some(Const::int(i64::MIN, Ty::I64))
+        );
+        assert!(dump(&module).contains("-9223372036854775808"));
+    }
+
+    #[test]
+    fn const_fold_shift_uses_mask_63_like_model() {
+        let src = "(fn _start () void (let (x i64) (i64.shl 1 65)) (sys.exit x))";
+        let (module, stats, _) = fold_only(src);
+        assert_eq!(stats.const_fold, 1, "{}", dump(&module));
+        let expected =
+            interp::eval("i64.shl", &[interp::Value::I64(1), interp::Value::I64(65)]).unwrap();
+        assert_eq!(expected, interp::Value::I64(2));
+        assert_eq!(
+            last_const_of(&module, "_start", "x"),
+            Some(Const::int(2, Ty::I64))
+        );
+
+        let (module, _, _) =
+            fold_only("(fn _start () void (let (x i64) (i64.sar -8 65)) (sys.exit x))");
+        let expected =
+            interp::eval("i64.sar", &[interp::Value::I64(-8), interp::Value::I64(65)]).unwrap();
+        assert_eq!(expected, interp::Value::I64(-4));
+        assert_eq!(
+            last_const_of(&module, "_start", "x"),
+            Some(Const::int(-4, Ty::I64))
+        );
+    }
+
+    #[test]
+    fn const_fold_keeps_div_by_zero_and_invalidates_dst() {
+        let (module, stats, sites) = fold_only(
+            "(fn _start () void\n\
+               (let (x i64) (i64.div 7 0))\n\
+               (let (y i64) (i64.add x 1))\n\
+               (sys.exit y))",
+        );
+        assert_eq!(stats.const_fold, 0, "{}", dump(&module));
+        assert!(sites.is_empty());
+        let text = dump(&module);
+        assert!(text.contains("builtin i64.div (i64 7, i64 0)"), "{text}");
+        assert!(text.contains("builtin i64.add ($"), "{text}");
+        assert_eq!(last_const_of(&module, "_start", "x"), None);
+        assert_eq!(last_const_of(&module, "_start", "y"), None);
+    }
+
+    #[test]
+    fn const_fold_keeps_div_overflow_min_by_minus_one() {
+        assert!(matches!(
+            interp::eval(
+                "i64.div",
+                &[interp::Value::I64(i64::MIN), interp::Value::I64(-1)]
+            ),
+            Err(interp::ModelError::Trap(interp::Trap::DivOverflow))
+        ));
+        let (module, stats, _) = fold_only(
+            "(fn _start () void\n\
+               (let (m i64) (i64.sub -9223372036854775807 1))\n\
+               (let (q i64) (i64.div m -1))\n\
+               (sys.exit q))",
+        );
+        assert_eq!(stats.const_fold, 1, "{}", dump(&module));
+        assert_eq!(
+            last_const_of(&module, "_start", "m"),
+            Some(Const::int(i64::MIN, Ty::I64))
+        );
+        assert_eq!(last_const_of(&module, "_start", "q"), None);
+        assert!(
+            dump(&module).contains("builtin i64.div ("),
+            "{}",
+            dump(&module)
+        );
+    }
+
+    #[test]
+    fn const_fold_non_ssa_reassignment_uses_old_then_new_value() {
+        let (module, stats, _) = fold_only(
+            "(fn _start () void\n\
+               (let (x i64) 4)\n\
+               (set x (i64.add x 3))\n\
+               (let (y i64) (i64.add x 1))\n\
+               (sys.exit y))",
+        );
+        assert_eq!(stats.const_fold, 2, "{}", dump(&module));
+        assert_eq!(
+            last_const_of(&module, "_start", "x"),
+            Some(Const::int(7, Ty::I64))
+        );
+        assert_eq!(
+            last_const_of(&module, "_start", "y"),
+            Some(Const::int(8, Ty::I64))
+        );
+    }
+
+    #[test]
+    fn const_fold_known_resets_on_unknown_assign_and_copy_propagates() {
+        let (module, stats, _) = fold_only(
+            "(fn id ((v i64)) i64 (ret v))\n\
+             (fn _start () void\n\
+               (let (a i64) 5)\n\
+               (let (b i64) a)\n\
+               (let (c i64) (i64.add b 1))\n\
+               (set a (call id 9))\n\
+               (let (d i64) (i64.add a 1))\n\
+               (sys.exit (i64.add c d)))",
+        );
+        // `b = Copy(a)` переносит 5, `c = b + 1` даёт 6; после `a = call` и
+        // `d = a + 1`, и финальный `c + d` не сворачиваются.
+        assert_eq!(stats.const_fold, 1, "{}", dump(&module));
+        assert_eq!(
+            last_const_of(&module, "_start", "c"),
+            Some(Const::int(6, Ty::I64))
+        );
+        assert_eq!(last_const_of(&module, "_start", "d"), None);
+    }
+
+    #[test]
+    fn const_fold_does_not_cross_block_boundary() {
+        let (module, stats, _) = fold_only(
+            "(fn f ((n i64)) i64\n\
+               (let (x i64) 0)\n\
+               (if (i64.eq n 0)\n\
+                 (set x 1)\n\
+                 (else (set x 2)))\n\
+               (ret (i64.add x 1)))\n\
+             (fn _start () void (sys.exit (call f 0)))",
+        );
+        assert_eq!(stats.const_fold, 0, "{}", dump(&module));
+        let text = dump(&module);
+        assert!(text.contains("builtin i64.add ($"), "{text}");
+        assert!(text.contains("builtin i64.eq ($"), "{text}");
+    }
+
+    #[test]
+    fn const_fold_ignores_non_whitelisted_ops() {
+        let (module, stats, _) = fold_only(
+            "(fn _start () void\n\
+               (let (x i64) (str.len \"abc\"))\n\
+               (let (y f64) (f64.add 1.0 2.0))\n\
+               (sys.exit (i64.add x (f64.to_i64 y))))",
+        );
+        assert_eq!(stats.const_fold, 0, "{}", dump(&module));
+        let text = dump(&module);
+        assert!(text.contains("builtin str.len"), "{text}");
+        assert!(text.contains("builtin f64.add"), "{text}");
+        assert!(text.contains("builtin f64.to_i64"), "{text}");
     }
 }

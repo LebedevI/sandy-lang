@@ -31,6 +31,7 @@ pub const PASS_ORDER: &[&str] = &[
     opt::PASS_SELECT_DIAMOND,
     opt::PASS_HOIST,
     opt::PASS_LATCH,
+    opt::PASS_CONST_FOLD,
 ];
 
 /// Значение `verify_each_pass` по умолчанию (E62-01): проверка одной функции
@@ -136,7 +137,7 @@ mod tests {
                                 (fn _start () void (sys.exit (call f 3)))";
 
     #[test]
-    fn pass_order_lists_all_six_stable_ids_in_old_order() {
+    fn pass_order_lists_all_seven_stable_ids_in_order() {
         assert_eq!(
             PASS_ORDER,
             &[
@@ -146,11 +147,13 @@ mod tests {
                 opt::PASS_SELECT_DIAMOND,
                 opt::PASS_HOIST,
                 opt::PASS_LATCH,
+                opt::PASS_CONST_FOLD,
             ]
         );
         for pass in PASS_ORDER {
             assert!(is_known_pass(pass));
         }
+        assert!(is_known_pass("constant_folding"));
         assert!(!is_known_pass(""));
         assert!(!is_known_pass("no_such_pass"));
     }
@@ -215,7 +218,8 @@ mod tests {
             + stats.left_spine
             + stats.cmov_rombus
             + stats.zero_hoist
-            + stats.latch_defer;
+            + stats.latch_defer
+            + stats.const_fold;
         assert_eq!(sites.len(), sum);
     }
 
@@ -247,5 +251,50 @@ mod tests {
         let errors = optimize_module(&mut module, &opts(&[], true), None)
             .expect_err("битый терминатор должен быть найден");
         assert!(errors.iter().any(|e| e.code == "bad_target"), "{errors:?}");
+    }
+
+    const FOLD_SRC: &str = "(fn _start () void\n\
+        (let (a i64) (i64.add 20 22))\n\
+        (let (b i64) (i64.mul a 5))\n\
+        (let (d i64) (i64.add b 10))\n\
+        (sys.exit d))";
+
+    #[test]
+    fn const_folding_runs_last_and_can_be_disabled() {
+        let mut on = module_raw(FOLD_SRC);
+        let mut sites = Vec::new();
+        let stats_on = optimize_module(&mut on, &opts(&[], false), Some(&mut sites)).expect("ok");
+        assert_eq!(stats_on.const_fold, 3, "{}", dump(&on));
+        let fold_sites = sites
+            .iter()
+            .filter(|site| site.pass == opt::PASS_CONST_FOLD)
+            .count();
+        assert_eq!(fold_sites, 3);
+        assert!(!dump(&on).contains("builtin i64."), "{}", dump(&on));
+
+        let mut off = module_raw(FOLD_SRC);
+        let stats_off =
+            optimize_module(&mut off, &opts(&[opt::PASS_CONST_FOLD], false), None).expect("ok");
+        assert_eq!(stats_off.const_fold, 0);
+        assert!(dump(&off).contains("builtin i64.add"), "{}", dump(&off));
+        // Отключение константной свёртки не влияет на остальные проходы.
+        let mut other = module_raw(FUSE_SRC);
+        let stats_other =
+            optimize_module(&mut other, &opts(&[opt::PASS_CONST_FOLD], false), None).expect("ok");
+        assert_eq!(stats_other.mul_scale, 1, "{}", dump(&other));
+        assert_eq!(stats_other.const_fold, 0);
+    }
+
+    #[test]
+    fn mul_add_fusion_with_param_survives_constant_folding() {
+        let mut module = module_raw(FUSE_SRC);
+        let stats = optimize_module(&mut module, &opts(&[], true), None).expect("ok");
+        assert_eq!(stats.mul_scale, 1, "{}", dump(&module));
+        assert_eq!(stats.const_fold, 0, "{}", dump(&module));
+        assert!(
+            dump(&module).contains("muladd $0 * 3 + 1"),
+            "{}",
+            dump(&module)
+        );
     }
 }
