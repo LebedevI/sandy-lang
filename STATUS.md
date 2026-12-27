@@ -22,13 +22,13 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 624 (integration: 533, unit: 91)
-- test_files: 68
+- tests: 625 (integration: 534, unit: 91)
+- test_files: 69
 - examples: 6
 - projects: 16
 - benchmarks: 7
 - src_files: 52
-- src_loc: 37461
+- src_loc: 37466
 <!-- status:facts:end -->
 
 ## Реализованные возможности
@@ -393,7 +393,7 @@
 | `--explain-vectorization` | Отложен | Отдельный флаг не добавлялся: причины отказа уже в `optimizations` JSON-отчёта схемы 3 |
 | MCP-сервер | Закрыт в этапе 52 | Отдельный stdlib-скрипт `mcp/sandy-mcp` (JSON-RPC 2.0 stdio): 6 инструментов поверх CLI (`dump_spec`/`context`/`check`/`compile`/`verify`/`explain`), корень путей `--root`, политика исполнения этапа 50 (`--allow-exec` только у сервера), таймаут/лимиты/коды ошибок; SPEC §10.7, `docs/ai/agent-integration.md` |
 | Документация `docs/ai/*` (A46-08) | Закрыт в этапе 53 | Каталог ARCH.md §11: компактный системный промпт, обзор языка, руководство генерации, диагностика, верификация, оптимизации, MCP; генерируемые `language-spec.json`/`capabilities.json` (`scripts/ai-docs.py --check`), исполняемые `examples/` по `manifest.json`; `tests/e2e_stage53.rs` |
-| `tests/e2e_stage25.rs::self_bench_speeds_up` | Порог >35 GFLOPS | На целевом Sandy Bridge 53–56 GFLOPS, на шумном раннере возможен впритык; порог не снижается без падения |
+| `tests/e2e_stage25.rs::self_bench_speeds_up` | Порог >35 GFLOPS | На целевом Sandy Bridge 53–56 GFLOPS; скоростной порог вынесен в локальный `scripts/check-perf-local.sh` (`SANDYC_PERF_ASSERT=1`), в `cargo test` проверяется структура и корректность бенча |
 | `bench/vs_c` и расширенный `sldiff` вне CI | Осознанно | Нет гарантированного `perf stat` на GitHub-раннере; запускаются локально |
 | `bench/vs_c/RESULTS.md` | Исторический отчёт 10.12.2026 | Актуальные медианы — `docs/results.md` и генерируемый `bench/vs_c/REPORT.md` |
 

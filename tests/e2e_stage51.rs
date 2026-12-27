@@ -2096,14 +2096,27 @@ fn stage_closed_in_docs() {
     );
     assert!(results.contains("A46-06"), "docs/results.md: нет A46-06");
 
+    let status = read("STATUS.md");
+    let tests_facts = status
+        .split("<!-- status:facts:begin -->")
+        .nth(1)
+        .and_then(|rest| rest.split("<!-- status:facts:end -->").next())
+        .expect("STATUS.md: нет блока facts");
+    let tests_count = tests_facts
+        .lines()
+        .find_map(|line| line.strip_prefix("- tests: "))
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("STATUS.md: нет строки `- tests:` в блоке facts");
+
     let ci = read("docs/ci.md");
     assert!(
         ci.contains("этап 53 завершён"),
         "docs/ci.md: нет статуса завершения этапа 53"
     );
-    assert!(ci.contains("591 тест"), "docs/ci.md: счётчик тестов");
-
-    let status = read("STATUS.md");
+    assert!(
+        ci.contains(&format!("**{tests_count} тест")),
+        "docs/ci.md: счётчик тестов не совпадает со STATUS.md facts ({tests_count})"
+    );
     assert!(status.contains("A46-06"), "STATUS.md: нет A46-06");
     assert!(
         status.contains("Этап 51 завершён"),

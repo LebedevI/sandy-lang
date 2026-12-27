@@ -379,7 +379,7 @@ env -u DISPLAY ./scripts/ci.sh       # полный обязательный г�
 `scripts/ci.sh` — обязательные шаги (точный список и ограничения — `docs/ci.md`):
 версии инструментов; `cargo fmt --check`; `cargo build --release`; `cargo test`;
 `scripts/status.py --check`; сборка всех `projects/*/*.sl` и `examples/*.sl`
-(40 сборок: default и `--bounds-check`); `scripts/check-elf.py` (40 файлов,
+(22 исходника × 2 режима = 44 бинарника: default и `--bounds-check`); `scripts/check-elf.py` (44 файла,
 0 нарушений); `scripts/check-determinism.sh`; `sldiff` L1–L6 `--count 4 --seed
 9000`; смоуки `--llm --verify --allow-exec`, `--llm --opt-report`,
 `--llm --explain`, MCP-сервера (`mcp/sandy-mcp`), AI-документации и примеров

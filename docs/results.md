@@ -1925,7 +1925,7 @@ GitHub Actions: run 51826059693 — success (`87efd04`).
 GitHub Actions: run 51896489426 — success (`35d18d8`); локально `CI OK` (44/44 сборок,
 ELF/ISA 0, детерминизм, `sldiff` L1–L6 `ok=4 fail=0`).
 
-* **ADR-001**: [`docs/architecture/adr-001-vec-types-and-128bit-target.md`](../architecture/adr-001-vec-types-and-128bit-target.md)
+* **ADR-001**: [`docs/architecture/adr-001-vec-types-and-128bit-target.md`](architecture/adr-001-vec-types-and-128bit-target.md)
   — `vec4i`/`vec4f`/`vec8f`/`vec4d` — типы языка на любой цели; на
   128-битном target `vec8f`/`vec4d` легализуются расщеплением на два
   128-битных регистра (`ir::types::requires_split`), не запрещаются и не
