@@ -59,6 +59,7 @@ pub const OPTIMIZATIONS: &[(&str, &str, bool)] = &[
     (ir::opt::PASS_LATCH, "ir_opt", false),
     (ir::opt::PASS_CONST_FOLD, "ir_opt", false),
     (ir::opt::PASS_ALGEBRAIC, "ir_opt", false),
+    (ir::opt::PASS_COPY_PROP, "ir_opt", false),
 ];
 
 /// Стратегии автовекторизации в порядке словаря (как `--opt-report`).
@@ -413,7 +414,7 @@ mod tests {
             );
         }
         assert!(text.contains(&format!("\"constraints\":{}", json_str_array(CONSTRAINTS))));
-        assert_eq!(OPTIMIZATIONS.len(), 10);
+        assert_eq!(OPTIMIZATIONS.len(), 11);
         assert_eq!(CONSTRAINTS.len(), 6);
         assert!(
             !CONSTRAINTS.iter().any(|c| c.contains("sandy")),

@@ -26,6 +26,10 @@
 //!   (`x + 0`, `x - 0`, `x * 1`, `x | 0`, `x ^ 0`, `x & -1`, `x << 0`,
 //!   `x >> 0`, `x / 1` → `Copy(x)`, `x % 1` → `Const 0`); операнды в IR уже
 //!   вычислены, поэтому замена не убирает вычисление аргумента.
+//! * [`copy_propagation`] — локальное (в пределах базового блока)
+//!   распространение копий: чтения слота из `dst = Copy(src)` заменяются на
+//!   канонический корень цепочки копий; таблица `rep` сбрасывается на входе
+//!   каждого блока и инвалидируется при любой записи в слот.
 //!
 //! Предикат `int_pure` из кодогена живёт здесь как [`rvalue_is_pure_int`]
 //! (используется `select_diamonds`).
@@ -60,6 +64,10 @@ pub struct Stats {
     /// алгебраическим тождеством к `Rvalue::Copy`/`Rvalue::Const` (ровно по
     /// одному сайту `PassLog` на счётчик).
     pub algebraic: usize,
+    /// `copy_propagation` — число инструкций и терминаторов, в которых
+    /// подстановка из таблицы копий изменила хотя бы один читаемый слот (ровно
+    /// по одному сайту `PassLog` на счётчик).
+    pub copy_prop: usize,
 }
 
 /// Стабильные идентификаторы проходов в объяснениях (этап 51, E51-01).
@@ -71,6 +79,7 @@ pub const PASS_HOIST: &str = "loop_invariant_hoisting";
 pub const PASS_LATCH: &str = "latch_increment_deferral";
 pub const PASS_CONST_FOLD: &str = "constant_folding";
 pub const PASS_ALGEBRAIC: &str = "algebraic_simplification";
+pub const PASS_COPY_PROP: &str = "copy_propagation";
 
 /// Сайт применённого IR-прохода (этап 51, E51-01): функция, стабильный id
 /// прохода и точная позиция операции в исходнике.
@@ -167,6 +176,7 @@ pub(crate) fn run_named_pass(
         PASS_LATCH => defer_latch_increment(f, stats, log),
         PASS_CONST_FOLD => fold_constants(f, stats, log),
         PASS_ALGEBRAIC => algebraic_simplify(f, stats, log),
+        PASS_COPY_PROP => copy_propagation(f, stats, log),
         _ => {}
     }
 }
@@ -620,6 +630,234 @@ fn algebraic_simplify(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
                 if let Some(function) = &function {
                     log.record(function, PASS_ALGEBRAIC, span);
                 }
+            }
+        }
+    }
+}
+
+// ---------- copy_propagation (локальные копии в блоке, E62-03a) ----------
+
+/// Канонический корень цепочки копий: идём по `rep` от `slot` до слота,
+/// которого нет среди ключей. На корректной таблице (инвалидация при записи и
+/// вставка только разрешённого корня) цикл невозможен; `visited` — дешёвая
+/// защита от зацикливания на любых неожиданных данных.
+fn resolve_copy(rep: &BTreeMap<SlotId, SlotId>, mut slot: SlotId) -> SlotId {
+    let mut visited: BTreeSet<SlotId> = BTreeSet::new();
+    while let Some(&next) = rep.get(&slot) {
+        if !visited.insert(slot) {
+            break;
+        }
+        slot = next;
+    }
+    slot
+}
+
+/// Заменить слот `id` на его корень из `rep`, если корень отличается и типы
+/// слотов совпадают (`None` — подстановки нет). Слот `excluded` (обычно `dst`
+/// инструкции) не подменяется — см. [`copy_propagation`].
+fn subst_slot(
+    id: SlotId,
+    rep: &BTreeMap<SlotId, SlotId>,
+    slot_tys: &[Ty],
+    excluded: Option<SlotId>,
+) -> Option<SlotId> {
+    if excluded == Some(id) {
+        return None;
+    }
+    let root = resolve_copy(rep, id);
+    if root == id {
+        return None;
+    }
+    match (slot_tys.get(root.0), slot_tys.get(id.0)) {
+        (Some(root_ty), Some(id_ty)) if root_ty == id_ty => Some(root),
+        _ => None,
+    }
+}
+
+/// Подставить слот-операнд через `rep` (`Const` и несмещённые слоты — `None`).
+fn subst_operand_op(
+    op: &Operand,
+    rep: &BTreeMap<SlotId, SlotId>,
+    slot_tys: &[Ty],
+    excluded: Option<SlotId>,
+) -> Option<Operand> {
+    match op {
+        Operand::Slot(id) => subst_slot(*id, rep, slot_tys, excluded).map(Operand::Slot),
+        Operand::Const(_) => None,
+    }
+}
+
+fn subst_operands(
+    args: &[Operand],
+    rep: &BTreeMap<SlotId, SlotId>,
+    slot_tys: &[Ty],
+    excluded: Option<SlotId>,
+) -> Option<Vec<Operand>> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut changed = false;
+    for arg in args {
+        match subst_operand_op(arg, rep, slot_tys, excluded) {
+            Some(new_arg) => {
+                changed = true;
+                out.push(new_arg);
+            }
+            None => out.push(arg.clone()),
+        }
+    }
+    changed.then_some(out)
+}
+
+/// Переписать читаемые операнды `value` через `rep` (по старой таблице блока);
+/// `None`, если ни один читаемый слот не изменился. Слот `excluded` (`dst`
+/// инструкции `Assign`) не подставляется. Имена `op`/`callee`/`worker` и
+/// `span`/`arg_spans` инструкции не трогаются.
+fn rewrite_copies(
+    value: &Rvalue,
+    rep: &BTreeMap<SlotId, SlotId>,
+    slot_tys: &[Ty],
+    excluded: Option<SlotId>,
+) -> Option<Rvalue> {
+    match value {
+        Rvalue::Const(_) => None,
+        Rvalue::Copy(src) => subst_slot(*src, rep, slot_tys, excluded).map(Rvalue::Copy),
+        Rvalue::Builtin { op, args } => {
+            subst_operands(args, rep, slot_tys, excluded).map(|args| Rvalue::Builtin {
+                op: op.clone(),
+                args,
+            })
+        }
+        Rvalue::Call { callee, args } => {
+            subst_operands(args, rep, slot_tys, excluded).map(|args| Rvalue::Call {
+                callee: callee.clone(),
+                args,
+            })
+        }
+        Rvalue::Spawn {
+            worker,
+            stack_top,
+            arg,
+        } => {
+            let new_stack = subst_operand_op(stack_top, rep, slot_tys, excluded);
+            let new_arg = subst_operand_op(arg, rep, slot_tys, excluded);
+            if new_stack.is_none() && new_arg.is_none() {
+                None
+            } else {
+                Some(Rvalue::Spawn {
+                    worker: worker.clone(),
+                    stack_top: new_stack.unwrap_or_else(|| stack_top.clone()),
+                    arg: new_arg.unwrap_or_else(|| arg.clone()),
+                })
+            }
+        }
+        Rvalue::Select {
+            cond,
+            then_value,
+            else_value,
+        } => {
+            let new_cond = subst_operand_op(cond, rep, slot_tys, excluded);
+            let new_then = subst_operand_op(then_value, rep, slot_tys, excluded);
+            let new_else = subst_operand_op(else_value, rep, slot_tys, excluded);
+            if new_cond.is_none() && new_then.is_none() && new_else.is_none() {
+                None
+            } else {
+                Some(Rvalue::Select {
+                    cond: new_cond.unwrap_or_else(|| cond.clone()),
+                    then_value: new_then.unwrap_or_else(|| then_value.clone()),
+                    else_value: new_else.unwrap_or_else(|| else_value.clone()),
+                })
+            }
+        }
+        Rvalue::MulAddConst { x, mul, add } => {
+            subst_operand_op(x, rep, slot_tys, excluded).map(|x| Rvalue::MulAddConst {
+                x,
+                mul: *mul,
+                add: *add,
+            })
+        }
+    }
+}
+
+/// Этап 62 (E62-03a): локальное в пределах базового блока распространение
+/// копий.
+///
+/// Для каждого блока заново заводится таблица `rep: BTreeMap<SlotId, SlotId>`
+/// (никогда не переносится между блоками). Для инструкции строго в таком
+/// порядке: (1) подстановка читаемых операндов по СТАРОЙ таблице
+/// ([`rewrite_copies`]), причём в `Assign` слот `dst` исключён из подстановки
+/// (самоперезапись `x = op(..., x, ...)` обновляет слот на месте: подстановка
+/// его исходного корня обошла бы слот аккумулятора и оставила инициализирующее
+/// `x = Copy(root)` неиспользованным на этом пути, растянув живучесть `root` —
+/// замеренный регресс `b7_mask_f32` +9,1 % инструкций на `avx.blendv_ps`);
+/// (2) при `Assign` инвалидация всех пар `rep`, где `dst` — ключ или значение;
+/// (3) если записанное значение — `Copy(src)` с разрешённым уже корнем
+/// `src != dst` и тем же типом, `rep[dst] = src`. `Eval` таблицу не меняет и
+/// подставляет все слоты. В конце блока та же таблица подставляется в
+/// `Term::Branch.cond` и `Term::Ret.value`. Самоудаление копий проход не
+/// делает (только перенацеливает чтения). Счётчик `stats.copy_prop` и сайт
+/// журнала — ровно по одному на изменённую инструкцию/терминатор.
+fn copy_propagation(f: &mut Func, stats: &mut Stats, log: &mut PassLog<'_>) {
+    let function = log.enabled().then(|| f.name.clone());
+    let slot_tys: Vec<Ty> = f.slots.iter().map(|slot| slot.ty).collect();
+    for block in &mut f.blocks {
+        let mut rep: BTreeMap<SlotId, SlotId> = BTreeMap::new();
+        for inst in &mut block.insts {
+            let span = inst.span;
+            let (dst, value) = match &mut inst.kind {
+                InstKind::Assign { dst, value } => (Some(*dst), value),
+                InstKind::Eval { value } => (None, value),
+            };
+            // 1) Сначала читаем RHS по старой таблице этого блока; `dst` не
+            //    подставляется, чтобы не растягивать живучесть его корня.
+            if let Some(new_value) = rewrite_copies(value, &rep, &slot_tys, dst) {
+                *value = new_value;
+                stats.copy_prop += 1;
+                if let Some(function) = &function {
+                    log.record(function, PASS_COPY_PROP, span);
+                }
+            }
+            let Some(dst) = dst else {
+                // `Eval` не пишет слоты и таблицу `rep` не меняет.
+                continue;
+            };
+            // 2) Любая запись в `dst` рвёт и прямые, и обратные ссылки на него.
+            rep.retain(|key, val| *key != dst && *val != dst);
+            // 3) Новая копия: источник — уже разрешённый корень из `Copy`.
+            if let Rvalue::Copy(src) = value {
+                let src = *src;
+                if src != dst {
+                    if let (Some(dst_ty), Some(src_ty)) = (slot_tys.get(dst.0), slot_tys.get(src.0))
+                    {
+                        if dst_ty == src_ty {
+                            rep.insert(dst, src);
+                        }
+                    }
+                }
+            }
+        }
+        // Терминатор блока — по той же таблице `rep` этого блока.
+        let mut term_changed = false;
+        match &mut block.term {
+            Term::Branch { cond, .. } => {
+                if let Some(new_cond) = subst_operand_op(cond, &rep, &slot_tys, None) {
+                    *cond = new_cond;
+                    term_changed = true;
+                }
+            }
+            Term::Ret {
+                value: Some(operand),
+                ..
+            } => {
+                if let Some(new_operand) = subst_operand_op(operand, &rep, &slot_tys, None) {
+                    *operand = new_operand;
+                    term_changed = true;
+                }
+            }
+            _ => {}
+        }
+        if term_changed {
+            stats.copy_prop += 1;
+            if let Some(function) = &function {
+                log.record(function, PASS_COPY_PROP, block.term.span());
             }
         }
     }
@@ -1678,6 +1916,7 @@ mod tests {
             PASS_LATCH,
             PASS_CONST_FOLD,
             PASS_ALGEBRAIC,
+            PASS_COPY_PROP,
         ];
         let mut seen = BTreeSet::new();
         let mut total_sites = 0usize;
@@ -1695,7 +1934,8 @@ mod tests {
                 + stats.zero_hoist
                 + stats.latch_defer
                 + stats.const_fold
-                + stats.algebraic;
+                + stats.algebraic
+                + stats.copy_prop;
             assert_eq!(sites.len(), sum, "sites.len() != сумма счётчиков");
             total_sites += sites.len();
             for site in &sites {
@@ -2161,6 +2401,375 @@ mod tests {
             Some(Rvalue::Copy(x)),
             "{}",
             dump(&module)
+        );
+    }
+
+    // ---------- copy_propagation (E62-03a) ----------
+
+    fn copy_prop_only(src: &str) -> (Module, Stats, Vec<PassSite>) {
+        let src = format!("{src}\n(fn _start () void (sys.exit 0))");
+        let mut module = module_raw(&src);
+        let mut stats = Stats::default();
+        let mut sites = Vec::new();
+        {
+            let mut log = PassLog::new(Some(&mut sites));
+            for f in &mut module.fns {
+                copy_propagation(f, &mut stats, &mut log);
+            }
+        }
+        verify(&module, target::active()).expect("verify после copy_propagation");
+        assert_eq!(sites.len(), stats.copy_prop, "sites != stats.copy_prop");
+        (module, stats, sites)
+    }
+
+    #[test]
+    fn copy_prop_basic_substitution_and_site_span() {
+        let (module, stats, sites) = copy_prop_only(
+            "(fn f ((b i64)) i64\n\
+               (let (a i64) b)\n\
+               (let (c i64) (i64.add a 1))\n\
+               (ret c))",
+        );
+        assert_eq!(stats.copy_prop, 1, "{}", dump(&module));
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].function, "f");
+        assert_eq!(sites[0].pass, PASS_COPY_PROP);
+        assert_eq!(sites[0].span.line, 3, "{:?}", sites[0].span);
+        let b = slot_id_of(&module, "f", "b");
+        assert_eq!(rvalue_of(&module, "f", "a"), Some(Rvalue::Copy(b)));
+        assert_eq!(
+            rvalue_of(&module, "f", "c"),
+            Some(Rvalue::Builtin {
+                op: "i64.add".to_string(),
+                args: vec![Operand::Slot(b), Operand::Const(Const::int(1, Ty::I64))],
+            }),
+            "{}",
+            dump(&module)
+        );
+    }
+
+    #[test]
+    fn copy_prop_chain_of_copies_resolves_to_root() {
+        let (module, stats, sites) = copy_prop_only(
+            "(fn f ((b i64)) void\n\
+               (let (a i64) b)\n\
+               (let (c i64) a)\n\
+               (let (d i64) c))",
+        );
+        assert_eq!(stats.copy_prop, 2, "{}", dump(&module));
+        assert_eq!(sites.len(), 2);
+        for (site, line) in sites.iter().zip([3, 4]) {
+            assert_eq!(site.pass, PASS_COPY_PROP);
+            assert_eq!(site.function, "f");
+            assert_eq!(site.span.line, line);
+        }
+        let b = slot_id_of(&module, "f", "b");
+        assert_eq!(rvalue_of(&module, "f", "a"), Some(Rvalue::Copy(b)));
+        assert_eq!(rvalue_of(&module, "f", "c"), Some(Rvalue::Copy(b)));
+        assert_eq!(rvalue_of(&module, "f", "d"), Some(Rvalue::Copy(b)));
+    }
+
+    #[test]
+    fn copy_prop_invalidates_value_pairs_on_write() {
+        // Критический случай: `a=b; c=a; b=5; d=c` — после записи в `b`
+        // инвалидация удаляет и `a→b`, и `c→b`; `d` читает `c`, а не новый `b`.
+        let (module, stats, sites) = copy_prop_only(
+            "(fn f ((b i64)) i64\n\
+               (let (a i64) b)\n\
+               (let (c i64) a)\n\
+               (set b 5)\n\
+               (let (d i64) c)\n\
+               (ret d))",
+        );
+        assert_eq!(stats.copy_prop, 2, "{}", dump(&module));
+        assert_eq!(sites.len(), 2);
+        assert_eq!(sites[0].span.line, 3);
+        assert_eq!(sites[1].span.line, 6, "терминатор `ret d` → `ret c`");
+        let b = slot_id_of(&module, "f", "b");
+        let c = slot_id_of(&module, "f", "c");
+        assert_eq!(rvalue_of(&module, "f", "a"), Some(Rvalue::Copy(b)));
+        assert_eq!(rvalue_of(&module, "f", "c"), Some(Rvalue::Copy(b)));
+        assert_eq!(
+            rvalue_of(&module, "f", "d"),
+            Some(Rvalue::Copy(c)),
+            "{}",
+            dump(&module)
+        );
+    }
+
+    #[test]
+    fn copy_prop_invalidates_key_and_refs_on_plain_set() {
+        // `b=c` (Copy с другим источником) инвалидирует `a→b` по значению:
+        // последующее чтение `a` не заменяется на `c`.
+        let (module, stats, sites) = copy_prop_only(
+            "(fn f ((b i64) (c i64)) void\n\
+               (let (a i64) b)\n\
+               (set b c)\n\
+               (let (d i64) a))",
+        );
+        assert_eq!(stats.copy_prop, 0, "{}", dump(&module));
+        assert!(sites.is_empty());
+        let a = slot_id_of(&module, "f", "a");
+        let c = slot_id_of(&module, "f", "c");
+        assert_eq!(rvalue_of(&module, "f", "b"), Some(Rvalue::Copy(c)));
+        assert_eq!(rvalue_of(&module, "f", "d"), Some(Rvalue::Copy(a)));
+    }
+
+    #[test]
+    fn copy_prop_self_copy_and_cycle_terminate() {
+        let (module, stats, _) = copy_prop_only(
+            "(fn f ((x i64)) void\n\
+               (set x x)\n\
+               (let (a i64) x)\n\
+               (set x a))",
+        );
+        assert_eq!(stats.copy_prop, 1, "{}", dump(&module));
+        let x = slot_id_of(&module, "f", "x");
+        assert_eq!(rvalue_of(&module, "f", "x"), Some(Rvalue::Copy(x)));
+
+        let (module, stats, _) = copy_prop_only(
+            "(fn f ((b i64)) void\n\
+               (let (a i64) b)\n\
+               (set b a))",
+        );
+        assert_eq!(stats.copy_prop, 1, "{}", dump(&module));
+        let b = slot_id_of(&module, "f", "b");
+        assert_eq!(rvalue_of(&module, "f", "b"), Some(Rvalue::Copy(b)));
+
+        // Прямая проверка защиты `resolve_copy` от цикла в таблице.
+        let mut cyclic = BTreeMap::new();
+        cyclic.insert(SlotId(0), SlotId(1));
+        cyclic.insert(SlotId(1), SlotId(0));
+        let root = resolve_copy(&cyclic, SlotId(0));
+        assert!(root == SlotId(0) || root == SlotId(1));
+    }
+
+    #[test]
+    fn copy_prop_rewrites_rhs_before_invalidating_dst() {
+        // Порядок «сначала RHS по старой таблице, затем инвалидация dst», но
+        // сам `dst` в RHS не подставляется: `a = i64.add a 1` остаётся с `a`,
+        // а следующее чтение `a` уже НЕ заменяется на `b` — `a` инвалидирован.
+        let (module, stats, sites) = copy_prop_only(
+            "(fn f ((b i64)) void\n\
+               (let (a i64) b)\n\
+               (let (y i64) a)\n\
+               (set a (i64.add a 1))\n\
+               (let (z i64) a)\n\
+               (let (w i64) (i64.add a 2)))",
+        );
+        assert_eq!(stats.copy_prop, 1, "{}", dump(&module));
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].span.line, 3);
+        let a = slot_id_of(&module, "f", "a");
+        let b = slot_id_of(&module, "f", "b");
+        assert_eq!(rvalue_of(&module, "f", "y"), Some(Rvalue::Copy(b)));
+        assert_eq!(
+            rvalue_of(&module, "f", "a"),
+            Some(Rvalue::Builtin {
+                op: "i64.add".to_string(),
+                args: vec![Operand::Slot(a), Operand::Const(Const::int(1, Ty::I64))],
+            }),
+            "самоперезапись слота `a` не подставляет его корень: {}",
+            dump(&module)
+        );
+        assert_eq!(
+            rvalue_of(&module, "f", "z"),
+            Some(Rvalue::Copy(a)),
+            "после инвалидации `a` читается напрямую"
+        );
+        assert_eq!(
+            rvalue_of(&module, "f", "w"),
+            Some(Rvalue::Builtin {
+                op: "i64.add".to_string(),
+                args: vec![Operand::Slot(a), Operand::Const(Const::int(2, Ty::I64))],
+            }),
+            "{}",
+            dump(&module)
+        );
+    }
+
+    #[test]
+    fn copy_prop_does_not_substitute_dst_self_overwrite() {
+        // Цепочка `a = Copy(b); a = i64.add a 1; c = i64.add a 2`: первая
+        // самоперезапись не меняется, вторая читает уже новый `a` (он
+        // инвалидирован записью); но чтение `a` ДРУГОЙ инструкцией при живом
+        // `rep[a] = b` по-прежнему заменяется на `b`.
+        let (module, stats, _) = copy_prop_only(
+            "(fn f ((b i64)) void\n\
+               (let (a i64) b)\n\
+               (let (d i64) (i64.add a 3))\n\
+               (set a (i64.add a 1))\n\
+               (let (c i64) (i64.add a 2)))",
+        );
+        let a = slot_id_of(&module, "f", "a");
+        let b = slot_id_of(&module, "f", "b");
+        assert_eq!(
+            rvalue_of(&module, "f", "a"),
+            Some(Rvalue::Builtin {
+                op: "i64.add".to_string(),
+                args: vec![Operand::Slot(a), Operand::Const(Const::int(1, Ty::I64))],
+            }),
+            "{}",
+            dump(&module)
+        );
+        assert_eq!(
+            rvalue_of(&module, "f", "c"),
+            Some(Rvalue::Builtin {
+                op: "i64.add".to_string(),
+                args: vec![Operand::Slot(a), Operand::Const(Const::int(2, Ty::I64))],
+            }),
+            "{}",
+            dump(&module)
+        );
+
+        // Контроль: `d` пишется, а читается `a` (живой `rep[a] = b`, `a != d`),
+        // поэтому чтение `a` подставляется в `b`; счётчик сайтов ненулевой.
+        assert_eq!(
+            rvalue_of(&module, "f", "d"),
+            Some(Rvalue::Builtin {
+                op: "i64.add".to_string(),
+                args: vec![Operand::Slot(b), Operand::Const(Const::int(3, Ty::I64))],
+            }),
+            "{}",
+            dump(&module)
+        );
+        assert_eq!(stats.copy_prop, 1, "{}", dump(&module));
+    }
+
+    #[test]
+    fn copy_prop_rewrites_branch_and_ret_with_term_span() {
+        let src = "(fn f ((b i64)) i64\n\
+                   (let (a i64) b)\n\
+                   (if a\n\
+                     (ret 1)\n\
+                     (else (ret 2))))\n\
+                 (fn _start () void (sys.exit 0))";
+        let mut module = module_raw(src);
+        let expected_span = module.fns[0].blocks[0].term.span();
+        let mut stats = Stats::default();
+        let mut sites = Vec::new();
+        {
+            let mut log = PassLog::new(Some(&mut sites));
+            copy_propagation(&mut module.fns[0], &mut stats, &mut log);
+        }
+        verify(&module, target::active()).expect("verify после copy_propagation");
+        assert_eq!(stats.copy_prop, 1, "{}", dump(&module));
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].span, expected_span);
+        let b = slot_id_of(&module, "f", "b");
+        match &module.fns[0].blocks[0].term {
+            Term::Branch { cond, .. } => assert_eq!(*cond, Operand::Slot(b)),
+            other => panic!("ожидался Branch: {other:?}"),
+        }
+
+        let src = "(fn f ((b i64)) i64\n\
+                   (let (a i64) b)\n\
+                   (ret a))\n\
+                 (fn _start () void (sys.exit 0))";
+        let mut module = module_raw(src);
+        let expected_span = module.fns[0].blocks[0].term.span();
+        let mut stats = Stats::default();
+        let mut sites = Vec::new();
+        {
+            let mut log = PassLog::new(Some(&mut sites));
+            copy_propagation(&mut module.fns[0], &mut stats, &mut log);
+        }
+        verify(&module, target::active()).expect("verify после copy_propagation");
+        assert_eq!(stats.copy_prop, 1, "{}", dump(&module));
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].span, expected_span);
+        let b = slot_id_of(&module, "f", "b");
+        assert_eq!(
+            module.fns[0].blocks[0].term,
+            Term::Ret {
+                value: Some(Operand::Slot(b)),
+                span: expected_span,
+            }
+        );
+    }
+
+    #[test]
+    fn copy_prop_rewrites_eval_args_without_touching_rep() {
+        let (module, stats, sites) = copy_prop_only(
+            "(fn g ((v i64)) void (print.i64 v))\n\
+             (fn f ((b i64)) void\n\
+               (let (a i64) b)\n\
+               (call g a)\n\
+               (print.i64 a)\n\
+               (let (c i64) a)\n\
+               (sys.exit 0))",
+        );
+        assert_eq!(stats.copy_prop, 3, "{}", dump(&module));
+        assert_eq!(sites.len(), 3);
+        let b = slot_id_of(&module, "f", "b");
+        let f = module.fns.iter().find(|f| f.name == "f").unwrap();
+        let mut saw_call = false;
+        let mut saw_print = false;
+        for block in &f.blocks {
+            for inst in &block.insts {
+                if let InstKind::Eval { value } = &inst.kind {
+                    match value {
+                        Rvalue::Call { callee, args } if callee == "g" => {
+                            saw_call = true;
+                            assert_eq!(args, &vec![Operand::Slot(b)]);
+                        }
+                        Rvalue::Builtin { op, args } if op == "print.i64" => {
+                            saw_print = true;
+                            assert_eq!(args, &vec![Operand::Slot(b)]);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(saw_call && saw_print, "{}", dump(&module));
+        // `Eval` не создаёт записей `rep`: `a→b` переживает `call`/`print`.
+        assert_eq!(rvalue_of(&module, "f", "c"), Some(Rvalue::Copy(b)));
+    }
+
+    #[test]
+    fn copy_prop_table_does_not_cross_block_boundary() {
+        let (module, stats, sites) = copy_prop_only(
+            "(fn f ((b i64)) i64\n\
+               (let (a i64) b)\n\
+               (if a\n\
+                 (let (c i64) a)\n\
+                 (else (let (d i64) a)))\n\
+               (ret 0))",
+        );
+        assert!(module.fns[0].blocks.len() > 1, "{}", dump(&module));
+        assert_eq!(stats.copy_prop, 1, "{}", dump(&module));
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].span.line, 3);
+        let a = slot_id_of(&module, "f", "a");
+        assert_eq!(rvalue_of(&module, "f", "c"), Some(Rvalue::Copy(a)));
+        assert_eq!(rvalue_of(&module, "f", "d"), Some(Rvalue::Copy(a)));
+    }
+
+    #[test]
+    fn copy_prop_type_guard_rejects_other_type() {
+        let mut rep = BTreeMap::new();
+        rep.insert(SlotId(0), SlotId(1));
+        let mixed = [Ty::I64, Ty::Ptr];
+        assert_eq!(subst_slot(SlotId(0), &rep, &mixed, None), None);
+        assert_eq!(
+            subst_operand_op(&Operand::Slot(SlotId(0)), &rep, &mixed, None),
+            None
+        );
+        let same = [Ty::I64, Ty::I64];
+        assert_eq!(subst_slot(SlotId(0), &rep, &same, None), Some(SlotId(1)));
+        assert_eq!(
+            subst_operand_op(&Operand::Slot(SlotId(0)), &rep, &same, None),
+            Some(Operand::Slot(SlotId(1)))
+        );
+        assert_eq!(
+            subst_operand_op(&Operand::Slot(SlotId(0)), &rep, &same, Some(SlotId(0))),
+            None,
+            "исключённый слот не подставляется"
+        );
+        assert_eq!(
+            subst_operand_op(&Operand::Const(Const::int(1, Ty::I64)), &rep, &same, None),
+            None
         );
     }
 }

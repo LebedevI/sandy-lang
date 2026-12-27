@@ -24,8 +24,8 @@ sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
   (`avx_256`/`masked`/`reduction`/`scalar`), `span`, `loop_span`,
   `affected[]`, `target_forms[]`, `alias`, `constraints`,
   `estimated_speedup: null`.
-* `passes[]` — 9 записей в фиксированном порядке: `inline` (раскрытые вызовы,
-  `explicit`/`auto`), затем 8 IR-проходов `commutative_canonicalization`,
+* `passes[]` — 10 записей в фиксированном порядке: `inline` (раскрытые вызовы,
+  `explicit`/`auto`), затем 9 IR-проходов `commutative_canonicalization`,
   `mul_add_fusion`, `left_spine_coalescing`, `select_diamond`,
   `loop_invariant_hoisting`, `latch_increment_deferral`, `constant_folding`
   (локальная свёртка `i64`-констант в блоке через `interp::eval`; trap при
@@ -33,9 +33,14 @@ sandyc prog.sl --llm --explain [--no-inline] [--no-vec] [--vec-reduce]
   `algebraic_simplification` (тождества `x + 0`/`x * 1`/`x | 0`/`x ^ 0`/
   `x & -1`/`x << 0`/`x >> 0`/`x / 1` → `Copy(x)` и `x % 1` → `Const 0`;
   операнды в IR уже вычислены, отключается
-  `--opt-disable algebraic_simplification`); у
+  `--opt-disable algebraic_simplification`),
+  `copy_propagation` (локальное в блоке распространение копий: чтения слота
+  `dst = Copy(src)` заменяются на канонический корень с инвалидацией при
+  любой записи в слот; в `Assign` сам `dst` не подставляется; таблица не переносится между блоками и подставляется
+  в `Branch`/`Ret` того же блока, отключается
+  `--opt-disable copy_propagation`); у
   каждого `{id, stage, applied, sites}`, `applied == sites.len()`.
-* Без файла — `scope: "catalog"`: `target`, `optimizations` (10 видов с
+* Без файла — `scope: "catalog"`: `target`, `optimizations` (11 видов с
   причинами и стратегиями), `constraints` (6 ограничений цели), `diagnostics`.
 
 ## Причины автовекторизации (12)

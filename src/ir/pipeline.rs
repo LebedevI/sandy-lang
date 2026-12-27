@@ -33,6 +33,7 @@ pub const PASS_ORDER: &[&str] = &[
     opt::PASS_LATCH,
     opt::PASS_CONST_FOLD,
     opt::PASS_ALGEBRAIC,
+    opt::PASS_COPY_PROP,
 ];
 
 /// Значение `verify_each_pass` по умолчанию (E62-01): проверка одной функции
@@ -150,6 +151,7 @@ mod tests {
                 opt::PASS_LATCH,
                 opt::PASS_CONST_FOLD,
                 opt::PASS_ALGEBRAIC,
+                opt::PASS_COPY_PROP,
             ]
         );
         for pass in PASS_ORDER {
@@ -157,6 +159,7 @@ mod tests {
         }
         assert!(is_known_pass("constant_folding"));
         assert!(is_known_pass("algebraic_simplification"));
+        assert!(is_known_pass("copy_propagation"));
         assert!(!is_known_pass(""));
         assert!(!is_known_pass("no_such_pass"));
     }
@@ -223,7 +226,8 @@ mod tests {
             + stats.zero_hoist
             + stats.latch_defer
             + stats.const_fold
-            + stats.algebraic;
+            + stats.algebraic
+            + stats.copy_prop;
         assert_eq!(sites.len(), sum);
     }
 
@@ -360,12 +364,104 @@ mod tests {
             + stats.zero_hoist
             + stats.latch_defer
             + stats.const_fold
-            + stats.algebraic;
+            + stats.algebraic
+            + stats.copy_prop;
         assert_eq!(sites.len(), sum);
         assert!(
             sites
                 .iter()
                 .all(|site| site.pass != opt::PASS_CONST_FOLD && site.pass != opt::PASS_ALGEBRAIC)
         );
+    }
+
+    // ---------- E62-03a: copy_propagation в конвейере ----------
+
+    const COPY_SRC: &str = "(fn f ((n i64)) i64\n\
+        (let (a i64) n)\n\
+        (let (b i64) (i64.add a 1))\n\
+        (ret b))\n\
+        (fn _start () void (sys.exit (call f 7)))";
+
+    #[test]
+    fn copy_propagation_runs_and_can_be_disabled() {
+        let mut on = module_raw(COPY_SRC);
+        let mut sites = Vec::new();
+        let stats_on = optimize_module(&mut on, &opts(&[], false), Some(&mut sites)).expect("ok");
+        assert_eq!(stats_on.copy_prop, 1, "{}", dump(&on));
+        let copy_sites = sites
+            .iter()
+            .filter(|site| site.pass == opt::PASS_COPY_PROP)
+            .count();
+        assert_eq!(copy_sites, 1);
+        assert!(
+            dump(&on).contains("builtin i64.add ($0, i64 1)"),
+            "{}",
+            dump(&on)
+        );
+
+        let mut off = module_raw(COPY_SRC);
+        let mut off_sites = Vec::new();
+        let stats_off = optimize_module(
+            &mut off,
+            &opts(&[opt::PASS_COPY_PROP], false),
+            Some(&mut off_sites),
+        )
+        .expect("ok");
+        assert_eq!(stats_off.copy_prop, 0);
+        assert!(
+            off_sites
+                .iter()
+                .all(|site| site.pass != opt::PASS_COPY_PROP)
+        );
+        assert!(
+            dump(&off).contains("builtin i64.add ($1, i64 1)"),
+            "{}",
+            dump(&off)
+        );
+    }
+
+    #[test]
+    fn copy_propagation_sites_stats_invariant_across_disabled_combos() {
+        let combos: [(&[&str], bool); 4] = [
+            (&[], false),
+            (&[opt::PASS_COPY_PROP], true),
+            (&[opt::PASS_CONST_FOLD, opt::PASS_ALGEBRAIC], true),
+            (
+                &[
+                    opt::PASS_COPY_PROP,
+                    opt::PASS_CONST_FOLD,
+                    opt::PASS_ALGEBRAIC,
+                ],
+                false,
+            ),
+        ];
+        for (disabled, verify_each) in combos {
+            let mut module = module_raw(COPY_SRC);
+            let mut sites = Vec::new();
+            let stats =
+                optimize_module(&mut module, &opts(disabled, verify_each), Some(&mut sites))
+                    .expect("ok");
+            let sum = stats.vec_swap
+                + stats.mul_scale
+                + stats.left_spine
+                + stats.cmov_rombus
+                + stats.zero_hoist
+                + stats.latch_defer
+                + stats.const_fold
+                + stats.algebraic
+                + stats.copy_prop;
+            assert_eq!(sites.len(), sum, "{disabled:?}");
+            let copy_sites = sites
+                .iter()
+                .filter(|site| site.pass == opt::PASS_COPY_PROP)
+                .count();
+            assert_eq!(copy_sites, stats.copy_prop, "{disabled:?}");
+            if disabled.contains(&opt::PASS_COPY_PROP) {
+                assert_eq!(stats.copy_prop, 0);
+                assert_eq!(copy_sites, 0);
+            } else {
+                assert_eq!(stats.copy_prop, 1, "{disabled:?}: {}", dump(&module));
+            }
+        }
     }
 }

@@ -777,7 +777,7 @@ fn mcp_tools_match_cli() {
     let catalog = parse_json(&catalog_text);
     assert_eq!(catalog.get("kind").string(), "explain");
     assert_eq!(catalog.get("scope").string(), "catalog");
-    assert_eq!(catalog.get("optimizations").array().len(), 10);
+    assert_eq!(catalog.get("optimizations").array().len(), 11);
     let explain_text = assert_tool_matches_cli(
         &dir,
         "explain",
@@ -786,7 +786,7 @@ fn mcp_tools_match_cli() {
     );
     let explain = parse_json(&explain_text);
     assert_eq!(explain.get("scope").string(), "file");
-    assert_eq!(explain.get("passes").array().len(), 9);
+    assert_eq!(explain.get("passes").array().len(), 10);
     assert_tool_matches_cli(
         &dir,
         "explain",
@@ -891,7 +891,7 @@ fn mcp_end_to_end_scenario() {
     let explain = resps[4].tool_structured();
     assert_eq!(explain.get("status").string(), "ok");
     assert_eq!(explain.get("scope").string(), "file");
-    assert_eq!(explain.get("passes").array().len(), 9);
+    assert_eq!(explain.get("passes").array().len(), 10);
 
     // Сравнение с CLI: те же шаги дают те же JSON.
     let cli_check = run_cli(&dir, &["--llm", "--check", "prog.sl"]);

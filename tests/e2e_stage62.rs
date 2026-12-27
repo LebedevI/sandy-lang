@@ -7,9 +7,12 @@
 //! ложных срабатываний. Путь цели резолвится от каталога `.md`-файла; все
 //! битые пары собираются и выводятся одним assert.
 
+use std::collections::BTreeSet;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use sandyc::{ir, lexer, parser, sema};
 
 const BIN: &str = env!("CARGO_BIN_EXE_sandyc");
 const SLREF: &str = env!("CARGO_BIN_EXE_slref");
@@ -827,4 +830,348 @@ fn algebraic_simplification_min_div_rem_and_trap() {
             .unwrap();
         assert_eq!(native.status.signal(), Some(8), "{stem}");
     }
+}
+
+// ---------- E62-03a: проход copy_propagation ----------
+
+/// Цепочки копий в `_start` (без инлайна), инвалидация при `set b 5`,
+/// перезапись `x` через `set x (+ x 1)` и `if w` в конце блока; все значения
+/// получены из `str.len`, чтобы `constant_folding` не свёл их в константы.
+const COPY_SRC: &str = "(fn _start () void\n\
+  (let (b i64) (str.len \"abcdef\"))\n\
+  (let (a i64) b)\n\
+  (let (c i64) a)\n\
+  (set b 5)\n\
+  (let (d i64) c)\n\
+  (print.i64 (i64.add d d))\n\
+  (let (x i64) (i64.add (str.len \"xy\") 10))\n\
+  (let (y i64) x)\n\
+  (set x (i64.add x 1))\n\
+  (print.i64 y)\n\
+  (print.i64 x)\n\
+  (let (v i64) (str.len \"abcde\"))\n\
+  (let (w i64) v)\n\
+  (if w\n\
+    (print.i64 w)\n\
+    (else (print.i64 0)))\n\
+  (sys.exit 0))\n";
+
+/// Критический случай инвалидации: `a=b; c=a; b=5; d=c` — печать `d` обязана
+/// дать СТАРОЕ значение `b` (6), а не новое (5).
+const COPY_INVALIDATE_SRC: &str = "(fn _start () void\n\
+  (let (v i64) (str.len \"abcdef\"))\n\
+  (let (b i64) v)\n\
+  (let (a i64) b)\n\
+  (let (c i64) a)\n\
+  (set b 5)\n\
+  (let (d i64) c)\n\
+  (print.i64 d)\n\
+  (print.i64 b)\n\
+  (sys.exit 7))\n";
+
+#[test]
+fn copy_propagation_cli_probe_and_disable() {
+    let dir = workdir("copy_prop");
+    std::fs::write(dir.join("prog.sl"), COPY_SRC).unwrap();
+
+    let base = run(&["prog.sl", "-S"], &dir);
+    assert!(
+        base.status.success(),
+        "{}",
+        String::from_utf8_lossy(&base.stdout)
+    );
+    let on_asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
+    let off = run(
+        &["prog.sl", "-S", "--opt-disable", "copy_propagation"],
+        &dir,
+    );
+    assert!(
+        off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off.stdout)
+    );
+    let off_asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
+    assert_ne!(
+        on_asm, off_asm,
+        "отключение copy_propagation должно менять .asm"
+    );
+
+    // Объяснение: 3 сайта прохода — `c = Copy(a)` (строка 4), чтение `d` в
+    // `i64.add` (строка 7) и условие `Branch` в конце блока (строка 15).
+    let ex = run(&["prog.sl", "--llm", "--explain"], &dir);
+    assert!(
+        ex.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ex.stdout)
+    );
+    let text = String::from_utf8_lossy(&ex.stdout);
+    assert!(
+        text.contains(
+            r#""id":"copy_propagation","stage":"ir_opt","applied":3,"sites":[{"function":"_start","span":{"line":4,"column":14}},{"function":"_start","span":{"line":7,"column":12}},{"function":"_start","span":{"line":15,"column":1}}]"#
+        ),
+        "{text}"
+    );
+
+    // ELF on/off (и `--bounds-check`) совпадают с моделью и печатают одно и то же.
+    let mut flag_sets: Vec<(&str, Vec<&str>)> = vec![
+        ("copy_on", Vec::new()),
+        ("copy_off", vec!["--opt-disable", "copy_propagation"]),
+        ("copy_bc_on", vec!["--bounds-check"]),
+        (
+            "copy_bc_off",
+            vec!["--bounds-check", "--opt-disable", "copy_propagation"],
+        ),
+    ];
+    for (stem, extra) in flag_sets.drain(..) {
+        assert_matches_model(&dir, stem, COPY_SRC, &extra);
+        let out = Command::new(dir.join(stem))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{stem}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "12\n12\n13\n5\n",
+            "{stem}"
+        );
+        assert!(out.stderr.is_empty(), "{stem}");
+    }
+}
+
+#[test]
+fn copy_propagation_invalidation_keeps_old_value_native() {
+    let dir = workdir("copy_prop_invalidate");
+    for (stem, extra) in [
+        ("inv_on", Vec::<&str>::new()),
+        ("inv_off", vec!["--opt-disable", "copy_propagation"]),
+        ("inv_bc_on", vec!["--bounds-check"]),
+        (
+            "inv_bc_off",
+            vec!["--bounds-check", "--opt-disable", "copy_propagation"],
+        ),
+    ] {
+        assert_matches_model(&dir, stem, COPY_INVALIDATE_SRC, &extra);
+        let out = Command::new(dir.join(stem))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(7), "{stem}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "6\n5\n",
+            "{stem}: `d = c` обязан печатать старое значение b"
+        );
+        assert!(out.stderr.is_empty(), "{stem}");
+    }
+}
+
+fn module_from(src: &str) -> ir::Module {
+    let tokens = lexer::tokenize(src).expect("лексер");
+    let prog = parser::parse(&tokens).expect("парсер");
+    sema::check(&prog).expect("sema");
+    ir::build(&prog).expect("build")
+}
+
+fn stats_sum(stats: &ir::opt::Stats) -> usize {
+    stats.vec_swap
+        + stats.mul_scale
+        + stats.left_spine
+        + stats.cmov_rombus
+        + stats.zero_hoist
+        + stats.latch_defer
+        + stats.const_fold
+        + stats.algebraic
+        + stats.copy_prop
+}
+
+fn slot_id_named(f: &ir::Func, name: &str) -> ir::SlotId {
+    f.slots
+        .iter()
+        .find(|slot| slot.name == name)
+        .unwrap_or_else(|| panic!("нет слота {name}"))
+        .id
+}
+
+fn assign_rvalue(f: &ir::Func, slot: ir::SlotId) -> Option<ir::Rvalue> {
+    let mut found = None;
+    for block in &f.blocks {
+        for inst in &block.insts {
+            if let ir::InstKind::Assign { dst, value } = &inst.kind {
+                if *dst == slot {
+                    found = Some(value.clone());
+                }
+            }
+        }
+    }
+    found
+}
+
+fn branch_cond(f: &ir::Func) -> Option<ir::Operand> {
+    f.blocks.iter().find_map(|block| match &block.term {
+        ir::Term::Branch { cond, .. } => Some(cond.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn copy_propagation_ir_operands_and_blocks() {
+    let mut on = module_from(COPY_SRC);
+    let mut sites = Vec::new();
+    let stats_on = ir::pipeline::optimize_module(
+        &mut on,
+        &ir::pipeline::PipelineOptions {
+            bounds_check: false,
+            disabled: BTreeSet::new(),
+            verify_each_pass: true,
+        },
+        Some(&mut sites),
+    )
+    .expect("verify после конвейера");
+    assert_eq!(stats_on.copy_prop, 3);
+    assert_eq!(
+        sites
+            .iter()
+            .filter(|site| site.pass == ir::opt::PASS_COPY_PROP)
+            .count(),
+        3
+    );
+    assert_eq!(sites.len(), stats_sum(&stats_on));
+
+    let mut off = module_from(COPY_SRC);
+    let mut off_sites = Vec::new();
+    let stats_off = ir::pipeline::optimize_module(
+        &mut off,
+        &ir::pipeline::PipelineOptions {
+            bounds_check: false,
+            disabled: BTreeSet::from(["copy_propagation".to_string()]),
+            verify_each_pass: true,
+        },
+        Some(&mut off_sites),
+    )
+    .expect("verify после конвейера");
+    assert_eq!(stats_off.copy_prop, 0);
+    assert_eq!(off_sites.len(), stats_sum(&stats_off));
+    assert!(
+        off_sites
+            .iter()
+            .all(|site| site.pass != ir::opt::PASS_COPY_PROP)
+    );
+
+    // IR-дамп: чтение `d` (в `i64.add d d`) заменено на `c` в ON и осталось `d`
+    // в OFF; условие `Branch` — на `v` в ON и `w` в OFF; при этом само
+    // присваивание `c = Copy(b)` осталось (DCE — отдельный подэтап).
+    let f_on = on.fns.iter().find(|f| f.name == "_start").unwrap();
+    let c_on = slot_id_named(f_on, "c");
+    let d_on = slot_id_named(f_on, "d");
+    let v_on = slot_id_named(f_on, "v");
+    let dump_on = ir::dump(&on);
+    assert!(
+        dump_on.contains(&format!("builtin i64.add (${}, ${})", c_on.0, c_on.0)),
+        "{dump_on}"
+    );
+    assert!(
+        !dump_on.contains(&format!("builtin i64.add (${}, ${})", d_on.0, d_on.0)),
+        "{dump_on}"
+    );
+    assert_eq!(branch_cond(f_on), Some(ir::Operand::Slot(v_on)));
+
+    let f_off = off.fns.iter().find(|f| f.name == "_start").unwrap();
+    let d_off = slot_id_named(f_off, "d");
+    let w_off = slot_id_named(f_off, "w");
+    let dump_off = ir::dump(&off);
+    assert!(
+        dump_off.contains(&format!("builtin i64.add (${}, ${})", d_off.0, d_off.0)),
+        "{dump_off}"
+    );
+    assert_eq!(branch_cond(f_off), Some(ir::Operand::Slot(w_off)));
+
+    // Таблица копий не переносится между блоками: `let (c i64) a` в ветви
+    // после `a = Copy(b)` остаётся чтением `a`.
+    const CROSS_BLOCK_SRC: &str = "(fn _start () void\n\
+      (let (b i64) (str.len \"abc\"))\n\
+      (let (a i64) b)\n\
+      (if a\n\
+        (let (c i64) a)\n\
+        (else (let (d i64) a)))\n\
+      (sys.exit 0))\n";
+    let mut cross = module_from(CROSS_BLOCK_SRC);
+    let stats_cross = ir::pipeline::optimize_module(
+        &mut cross,
+        &ir::pipeline::PipelineOptions {
+            bounds_check: false,
+            disabled: BTreeSet::new(),
+            verify_each_pass: true,
+        },
+        None,
+    )
+    .expect("verify после конвейера");
+    assert!(stats_cross.copy_prop > 0, "условие Branch подставилось");
+    let f_cross = cross.fns.iter().find(|f| f.name == "_start").unwrap();
+    let a = slot_id_named(f_cross, "a");
+    let c = slot_id_named(f_cross, "c");
+    let d = slot_id_named(f_cross, "d");
+    assert_eq!(assign_rvalue(f_cross, c), Some(ir::Rvalue::Copy(a)));
+    assert_eq!(assign_rvalue(f_cross, d), Some(ir::Rvalue::Copy(a)));
+}
+
+/// Регрессия E62-03a: на `b7_mask_f32.sl` самоперезапись аккумулятора
+/// (`Slot = avx.blendv_ps(Slot, ...)`) не должна подставлять корень слота —
+/// иначе растёт живучесть корня и в AVX-цикле появляется лишний `vmovaps`
+/// (+9,1 % инструкций в `bench/vs_c`). Сейчас `.asm` с пасом и с
+/// `--opt-disable copy_propagation` для этого файла совпадают побайтово.
+#[test]
+fn copy_propagation_no_self_overwrite_on_b7_mask_f32() {
+    let dir = workdir("copy_prop_b7");
+    let bench = repo().join("bench/vs_c/b7_mask_f32.sl");
+    let src = std::fs::read_to_string(&bench).expect("нет bench/vs_c/b7_mask_f32.sl");
+    std::fs::write(dir.join("b7.sl"), src).unwrap();
+
+    let base = run(&["b7.sl", "-S"], &dir);
+    assert!(
+        base.status.success(),
+        "{}",
+        String::from_utf8_lossy(&base.stdout)
+    );
+    let on_asm = std::fs::read_to_string(dir.join("b7.asm")).unwrap();
+
+    let off = run(&["b7.sl", "-S", "--opt-disable", "copy_propagation"], &dir);
+    assert!(
+        off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off.stdout)
+    );
+    let off_asm = std::fs::read_to_string(dir.join("b7.asm")).unwrap();
+
+    assert!(
+        on_asm.contains("vblendvps"),
+        "в b7_mask_f32 должен остаться AVX-цикл с vblendvps"
+    );
+    assert_eq!(
+        on_asm, off_asm,
+        "copy_propagation не должен менять .asm b7_mask_f32 (самоперезапись аккумулятора)"
+    );
+
+    // Проход не стал пустым: на обычных копиях читаемый не-`dst` слот
+    // по-прежнему подставляется.
+    const SIMPLE_COPIES: &str = "(fn _start () void\n\
+      (let (b i64) (str.len \"abcdef\"))\n\
+      (let (a i64) b)\n\
+      (let (c i64) (i64.add a 1))\n\
+      (print.i64 c)\n\
+      (sys.exit 0))\n";
+    let mut module = module_from(SIMPLE_COPIES);
+    let stats = ir::pipeline::optimize_module(
+        &mut module,
+        &ir::pipeline::PipelineOptions {
+            bounds_check: false,
+            disabled: BTreeSet::new(),
+            verify_each_pass: true,
+        },
+        None,
+    )
+    .expect("verify после конвейера");
+    assert!(
+        stats.copy_prop > 0,
+        "copy_propagation должен срабатывать на обычных копиях"
+    );
 }

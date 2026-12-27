@@ -805,7 +805,7 @@ fn ir_lowering_asm_golden_and_deterministic() {
     // docs/results.md (E58-07, IR-lowering) и повторяется при каждом прогоне.
     assert_eq!(
         sha256_hex(&combined),
-        "c65a1be1833043c2f9eb2fa6c577e497114da8c4c336252896c2f8bdf405e2a0",
+        "8bb53099481ac7b07d4fa80cf44b13e685adf342e5fefe8d0de42dd5cb774d44",
         "сводный sha256 `.asm` по умолчанию изменился"
     );
 

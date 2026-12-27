@@ -2929,3 +2929,73 @@ cmovb %rcx,%rdx; add $0x1,%rsi; cmp $0x1,%rdx; jg`) не содержит обр
   (`--opt-disable algebraic_simplification` и отключение обоих новых пасов,
   180 пар normal + `--bounds-check`) — 0 расхождений; полный `cargo test` —
   658/0 (75 suites), `scripts/ci.sh` — `CI OK`.
+
+### E62-03a — проход copy_propagation — 27.12.2026
+
+В рамках локального этапа, пуш по решению пользователя.
+
+* **Код**: в `src/ir/opt.rs` добавлен проход `copy_propagation`
+  (`PASS_COPY_PROP = "copy_propagation"`, поле `Stats::copy_prop`, ветка в
+  `run_named_pass`); в `src/ir/pipeline.rs` ID добавлен в конец `PASS_ORDER`
+  после `algebraic_simplification` (9 IR-проходов; прежние 8 — в прежнем
+  порядке), в `src/explain.rs` — в конец `OPTIMIZATIONS` (11 видов), в справку
+  CLI — в список `--opt-disable`, в смоук `scripts/ci.sh` (`--llm --explain`) —
+  в список `passes`. Проход локальный для каждого базового блока: таблица
+  `rep: BTreeMap<SlotId, SlotId>` заводится заново на блоке и не переносится
+  между блоками; для инструкции строго по порядку: (1) подстановка читаемых
+  операндов по старой таблице (слот заменяется на канонический корень цепочки
+  `rep` при совпадении типа слота; **слот `dst` в собственном `Assign`
+  исключается из подстановки** — защита самоперезаписи аккумулятора), (2) при
+  `Assign` инвалидация всех пар, где `dst` — ключ или значение, (3) для
+  записанного `Copy(new_src)` с `dst != new_src` и тем же типом
+  `rep[dst] = new_src`. `Eval` таблицу не меняет; в конце блока та же таблица
+  подставляется в `Term::Branch.cond` и `Term::Ret.value`. Самоудаление `Copy`
+  проход не выполняет (только перенацеливает чтения); отключается
+  `--opt-disable copy_propagation`. Один сайт `PassLog` и `+1` в
+  `Stats::copy_prop` на каждую изменённую инструкцию или терминатор (`span`
+  терминатора — `term.span()`).
+* **Найденный и закрытый регресс производительности**: первая версия паса без
+  исключения `dst` переписала чтение `s33` на `s32` в самоперезаписи цикла
+  `s33 = avx.blendv_ps(s33, ...)` на `b7_mask_f32.sl` (одна копия инициализации
+  `s33 = Copy(s32)`). Это растянуло живучесть `s32`, оставило копию неудалённой
+  и добавило лишний `vmovaps` во внутренний AVX-цикл: `perf stat` вырос с
+  541,55 млн до 590,70 млн инструкций (+9,1 %, при пороге гейта +3 %). После
+  запрета подстановки слота `dst` в его собственном `Assign` `.asm` и код
+  `b7_mask_f32` с пасом и без него совпадают побайтово.
+* **Тесты**: 675 passed / 0 failed, 545 интеграционных + 130 unit, 75 suites
+  (добавлено 17 тестов к 658 предыдущего коммита: +13 unit — 11 в `opt.rs`,
+  2 в `pipeline.rs`, и +4 интеграционных в `tests/e2e_stage62.rs`, включая
+  регресс `copy_propagation_no_self_overwrite_on_b7_mask_f32` на побайтовое
+  равенство `.asm` для `b7_mask_f32`). Тестам кодоген-peephole `--opt-disable`
+  не потребовался. Обновлены списки/счётчики ID в `tests/e2e_stage51.rs`,
+  `tests/e2e_stage52.rs`, `tests/e2e_stage53.rs`, `src/explain.rs`, а также
+  текущие числа в `SPEC.md` (§8, §10, §10.6), `docs/ai/*`, `README.md`,
+  `docs/ci.md` (11 видов, 9 IR-проходов, 10 записей `passes[]`).
+* **Golden `.asm` и `--dump-spec`**: `--dump-spec` не изменился — 38 792 Б,
+  sha256 `c4dda67d627bcd29704aeb5cd3f4b4a524e9d1bbcaf386fc3cf591f7ea2e81ec`;
+  `02_while_sum` — без изменений
+  `fc00eca0e0701cca3a92181abcf77e8cdeb477cb021f0f94a2d726237c1397ba`;
+  `03_vec8f` — без изменений
+  `00da08cdcc67610d5e56c2ca38e71dee9dbcb7c915e08845c99c21484f6bc799`;
+  сводный sha256 29 `.asm` изменился:
+  `c65a1be1833043c2f9eb2fa6c577e497114da8c4c336252896c2f8bdf405e2a0` →
+  `8bb53099481ac7b07d4fa80cf44b13e685adf342e5fefe8d0de42dd5cb774d44`
+  (независимый Python-пересчёт по `source_list()` совпал; golden обновлён
+  после зелёных `sldiff` и парного on/off; `tests/e2e_stage55.rs` и
+  `tests/e2e_stage56.rs` не правились).
+* **Проверки hermes**: `scripts/diff-fuzz.sh` L1–L6 по 150 seed (`seed0=1`) —
+  900/900 ok (`/tmp/e62-03a-difffuzz.log`); парный on/off `--opt-disable
+  copy_propagation` — 480 пар программ, 0 расхождений
+  (`/tmp/e62-03a-onoff.log`); `cargo fmt --check`, `status.py --check`,
+  `ai-docs.py --check`, `check-determinism.sh` — OK.
+* **Производительность (`bench/vs_c`, оркестратор, `baseline.json` не
+  перезаписан)**: `python3 bench/vs_c/run_all.py` — exit 0, 7/7 бенчмарков в
+  допуске. Медианы: `b1_int` 1.000× инстр. (1200234079) / 1.071× такты (429991213); `b2_dot` 1.000× инстр. (287000210) / 1.042× такты (421779688); `b3_collatz` 0.997× инстр. (797822614) / 0.967× такты (688995018); `b4_axpy_f64` 1.000× инстр. (295444337) / 1.035× такты (400780681); `b5_scale_f32` 1.000× инстр. (295998584) / 1.060× такты (361355900); `b6_dot_f64` 1.000× инстр. (184695190) / 1.046× такты (343753011); `b7_mask_f32` 1.000× инстр. (541767598) / 1.056× такты (411598629). (Повторный отдельный запуск `check.py` на
+  фоне нагрузки рабочего стола дал `b1_int.cycles` 1,058× при 1,000×
+  инструкций — шум тактов, инструкции стабильны.) Блок `bench` `STATUS.md`
+  синхронизирован через `status.py --write`.
+* **Проверки оркестратора (независимо)**: `sldiff` L1–L6 по 150 seed
+  (`seed0=6666`) — 900/900 (`/tmp/e62-03a-orch-df.log`); собственный парный
+  on/off на новых seed (`seed=3100000+`, `--opt-disable copy_propagation`,
+  normal и `--bounds-check`, сравнение `(returncode, stdout)`) — 360 пар,
+  0 расхождений; полный полный `cargo test` — 675/0 (75 suites), `scripts/ci.sh` — `CI OK`.
