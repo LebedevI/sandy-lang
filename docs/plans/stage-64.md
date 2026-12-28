@@ -1,6 +1,7 @@
 # Этап 64. Расширенные бенчмарки и честный perf-гейт
 
-Статус: **в работе, начат 28.12.2026**.
+Статус: **завершён 28.12.2026** (E64-01…E64-03, полная независимая приёмка;
+пуш и GitHub Actions — после явного согласия пользователя).
 Основание: утверждённая дорожная карта [`ROADMAP-NEXT.md`](ROADMAP-NEXT.md), §5.
 Предыдущий этап 63 завершён локально; его пуш и GitHub Actions ожидают отдельного
 решения пользователя. Этап 60 (ARM64) заморожен.
@@ -139,6 +140,9 @@ spread cycles/x9 wall >10 % отклоняется при записи и заг
 
 ### E64-03. Документация и закрытие этапа
 
+Статус: **завершён 28.12.2026** (черновая синхронизация Hermes, финальные
+проверки, `AGENTS.md` и коммит — оркестратор).
+
 Оркестратор с делегируемой черновой синхронизацией Hermes. Размер S.
 
 1. Обновить `README.md`, `docs/ci.md`, `STATUS.md`, `docs/results.md`,
@@ -155,6 +159,42 @@ spread cycles/x9 wall >10 % отклоняется при записи и заг
 4. Extended baseline измерить в `/tmp` и проверить повторным прогоном. Вопрос о
    фиксации `extended_baseline.json` в репозитории вынести пользователю отдельно.
    Пуш всех локальных коммитов — только после явного согласия пользователя.
+
+## Фактические результаты
+
+* **E64-01 (`25b65d5`)**: независимый прогон `run_all.py --suite extended` —
+  **99.0 с**, **45/45** вариантов с точным совпадением stdout и exit code
+  (`exact`), `scripts/check-elf.py` для **9/9** extended sandy ELF — 0
+  нарушений; core `b1–b7` и `baseline.json` не изменены, репозиторный
+  extended baseline не создавался.
+* **E64-02 (`176128d`)**: полный `run_all.py --suite extended` с
+  дополнительными событиями и гейтом — **197.3 с**; на целевом хосте доступны
+  все три события (`branch-misses`, `cache-misses`, `page-faults`, 45×3
+  измерений без `null`); extended baseline создавался только в `/tmp`
+  (`/tmp/e64-02-fixed-baseline.json`), репозиторного нет; повторный независимый
+  `check.py --suite extended --baseline ...` — **PASS**. Старый
+  `/tmp/e64-02-extended-baseline.json` с `x8_abi.cycles.spread_pct=60.468`
+  отклонён кодом 2 до серии замеров.
+* Найденный при приёмке дефект E64-02 исправлен: шумный `cycles`/x9 `wall_ms`
+  после retry с ratio выше порога раньше давал `ok_noisy` и общий PASS; теперь
+  это `INCONCLUSIVE` и код 2 (подтверждённая регрессия в любой метрике имеет
+  приоритет FAIL/1). Baseline с `cycles.spread_pct >10%` или x9
+  `wall_ms.spread_pct >10%` отклоняется при записи (`--write-baseline` — 2,
+  файл не остаётся) и при загрузке (2 до замеров).
+* Факты сборки: **738 тестов** (596 интеграционных + 142 unit), **78 suites**;
+  целевые проверки `tests/e2e_stage41.rs` (3 passed) и
+  `tests/e2e_stage64.rs` (6 passed, включая fake perf и мок x9 wall);
+  `cargo fmt --check` — OK. История и числа — в [`../results.md`](../results.md).
+* Независимая приёмка E64-03: полный `cargo test` — **738/738** (78 suites),
+  `scripts/ci.sh` и `scripts/check-sandybridge.sh` — `CI OK`,
+  `scripts/check-determinism.sh` — OK, core `run_all.py` — **220.9 с**, 7/7 в
+  допуске. Extended измерения и точная сверка вывода завершены, но гейт x3
+  дал сначала FAIL/1 (cycles ratio 1.067x, spread 8.967%), затем
+  INCONCLUSIVE/2 (ratio 1.057x, spread 14.157% после retry) при неизменном
+  коде и instructions ratio 0.999x. После спада фонового шума standalone-гейт
+  дал PASS (x3 cycles 1.006x), а подтверждающий полный extended run завершился
+  за **199.7 с** с **PASS**: x3 cycles **0.972x**, x8 noisy cycles **1.007x**
+  (`ok_noisy`, в допуске), все варианты — точное совпадение вывода.
 
 ## Границы этапа
 

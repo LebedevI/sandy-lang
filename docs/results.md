@@ -3793,3 +3793,69 @@ GitHub Actions на этап 63 ещё не запускался (пуш — п�
   Точка остановки сессии 28.12.2026: этап 63 полностью закоммичен локально
   (5 коммитов над `origin/master` = `a6b12de`), пуш и GitHub Actions не
   выполнялись и ожидают согласия пользователя в следующей сессии.
+
+## Этап 64 — расширенные бенчмарки и честный perf-гейт (завершён 28.12.2026)
+
+**Коммиты:** `25b65d5` (E64-01), `176128d` (E64-02); E64-03 — следующий
+коммит закрытия в истории git; пуш — после согласия пользователя. Core `b1–b7`, `bench/vs_c/baseline.json` и `--dump-spec` не
+менялись, репозиторный `extended_baseline.json` не создавался.
+
+**E64-01 — отдельный extended suite (x1–x9).** В `bench/vs_c` добавлены
+`--suite core|extended`, девять пар программ `x1_branch`, `x2_mem_stream`,
+`x3_ptr_chase`, `x4_sort`, `x5_fnv1a`, `x6_aes`, `x7_crc32`, `x8_abi`,
+`x9_syscall` × 5 вариантов (`sandy`, `sandy_novec`, `c_O2`, `c_O2_sb`, `c_O3`),
+отдельные входы `x*_in.bin`, `extended_results.json` и `extended_REPORT.md`
+(gitignored), детерминированные known-answer проверки AES-NI (FIPS-197) и
+CRC32C, итеративная heapsort без рекурсии, ABI-вызовы с 6 целыми и 8 `vec4i`,
+syscall-бенчмарк на файле. Независимый прогон E64-01: **99.0 с**, **45/45**
+вариантов с точным совпадением stdout и exit code (`exact`),
+`scripts/check-elf.py` для **9/9** extended sandy ELF — **0 нарушений**.
+
+**E64-02 — дополнительные события и устойчивый гейт.** `run_bench.py` получил
+`--extra-perf-events` (для `--suite extended` по умолчанию `branch-misses`,
+`cache-misses`, `page-faults`; для core — пусто); каждое событие измеряется
+отдельным `perf stat`, ошибка/`<not supported>`/нечисловой вывод дают `null` и
+причину в `extra_perf_status`/`meta`, обязательные `instructions`/`cycles`
+остаются строгими. На целевом хосте доступны все три события: **45×3**
+измерений без `null`. Extended baseline (`schema_version: 1`, `suite:
+"extended"`, `conditions`, медианы/spread и `samples` по x1–x9, для x9
+`wall_ms` и эталонный `output`) пишется только по явному `--baseline PATH` в
+`/tmp` (`/tmp/e64-02-fixed-baseline.json`); повторный независимый
+`check.py --suite extended --baseline ...` — **PASS**. Полный
+`run_all.py --suite extended` с дополнительными событиями и гейтом — **197.3 с**.
+Старый `/tmp/e64-02-extended-baseline.json` с `x8_abi.cycles.spread_pct=60.468`
+отклонён кодом 2 за 0.071 с до серии замеров.
+
+**Найденный и исправленный дефект E64-02:** шумный `cycles` (и x9 `wall_ms`)
+после одного retry с ratio выше порога раньше получал `ok_noisy` и общий
+`PASS` — шум мог скрыть превышение порога. Теперь шумный `cycles`/wall с ratio
+в допуске даёт `ok_noisy` + warning, а с ratio выше порога — `inconclusive` и
+общий `VERDICT: INCONCLUSIVE`/код 2; подтверждённая регрессия в любой метрике
+имеет приоритет `FAIL`/1. Baseline с `cycles.spread_pct >10%` или x9
+`wall_ms.spread_pct >10%` (в том числе после retry) запрещён: `--write-baseline`
+возвращает 2 и не оставляет файл, `load_extended_baseline` отклоняет такой JSON
+кодом 2 до замеров.
+
+**Тесты и док-проверки:** `tests/e2e_stage41.rs` — 3 passed;
+`tests/e2e_stage64.rs` — 6 passed (fake perf: unsupported/`<not supported>`,
+malformed, шумный cycles/wall -> retry/INCONCLUSIVE/2, регрессия instructions
+-> 1, missing baseline -> 2; запись/загрузка недостоверного baseline -> 2 без
+файла и до замеров; x9 wall-мок). В `facts` — **738 тестов** (596
+интеграционных + 142 unit), **78 suites**. Целевые док-проверки:
+`python3 scripts/status.py --check` — OK, `python3 scripts/ai-docs.py --check` —
+OK, `tests/e2e_stage45.rs` — 5 passed, `tests/e2e_stage51.rs` — 10 passed.
+**Независимая приёмка E64-03:** `cargo fmt --check`, `cargo build --release`,
+`status.py --check`, `ai-docs.py --check` — OK; полный `cargo test` — **738/738**,
+78 suites; `scripts/ci.sh` и `scripts/check-sandybridge.sh` — `CI OK`;
+`scripts/check-determinism.sh` — OK. Core `run_all.py` — **220.9 с**, 7/7 в
+допуске (`baseline.json` прежний). Полный extended run с тремя дополнительными
+событиями завершил измерения и точную сверку вывода, но гейт остановился на
+`x3_ptr_chase.cycles`: первая серия — ratio **1.067x**, spread **8.967%** (FAIL/1);
+независимый повтор — ratio **1.057x**, spread **14.157%** после retry
+(INCONCLUSIVE/2). Инструкции x3 ratio **0.999x**; остальные extended метрики в
+допуске. Код и входы с момента baseline не менялись. После спада фонового шума
+независимый гейт дал `PASS` (x3 cycles ratio **1.006x**), а повторный полный
+сквозной `run_all.py --suite extended --baseline /tmp/e64-02-fixed-baseline.json`
+завершился за **199.7 с** с `VERDICT: PASS`: x3 cycles ratio **0.972x**, x8
+noisy cycles ratio **1.007x** (`ok_noisy`, в допуске). Этап завершён;
+репозиторный extended baseline и пуш — отдельные решения пользователя.

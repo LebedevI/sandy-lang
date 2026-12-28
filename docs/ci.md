@@ -16,7 +16,7 @@ Workflow не дублирует проверки: он ставит тулче�
 NASM 2.16.01, GNU ld 2.42, Python 3.12.3; 326 тестов, 40/40 сборок,
 ELF/ISA — 0 нарушений, детерминизм и `sldiff` L1–L6 подтверждены; 1 мин 09 с.
 Текущее состояние (этап 53 завершён, E53-01…E53-08; этап 59, E59-02; этап 61
-завершён, этап 62, E62-00…E62-04; этап 63, E63-01…E63-03; этап 64, E64-01…E64-02): **738 тестов, 78 suites**, 44/44 сборки, ELF/ISA 0,
+завершён, этап 62, E62-00…E62-04; этап 63, E63-01…E63-03; этап 64, E64-01…E64-03 завершены): **738 тестов, 78 suites**, 44/44 сборки, ELF/ISA 0,
 детерминизм, `sldiff` L1–L6 `ok=4 fail=0`, смоуки `--llm --verify`
 (`status: "verified"`, схема 1), `--llm --opt-report` (схема 1,
 `kind: "optimization_report"`), `--llm --explain` (схема 1,
@@ -137,9 +137,22 @@ scripts/check-sandybridge.sh --cpu-only # только проверить про
   зафиксированного падения; при первом таком случае тест нужно переводить на
   метрику инструкций/тактов, а не снижать планку.
 * Стенд `bench/vs_c` в обязательный CI не входит (на GitHub-раннере нет
-  гарантированного `perf stat`); он запускается локально одной командой
+  гарантированного `perf stat`). Core запускается локально одной командой
   `python3 bench/vs_c/run_all.py` (этап 41: переносим, без абсолютных путей;
-  `tests/e2e_stage41.rs` проверяет сборку и замер на копии без perf).
+  `tests/e2e_stage41.rs` проверяет сборку и замер на копии без perf); core
+  `check.py` остаётся локальным гейтом по `baseline.json`. Extended-набор
+  этапа 64 — отдельная команда `python3 bench/vs_c/run_all.py --suite extended`
+  (`x1–x9` × 5 вариантов, отдельные `extended_results.json` и
+  `extended_REPORT.md`, дополнительные события `branch-misses`, `cache-misses`,
+  `page-faults`; в GitHub Actions не входит). Extended-гейт запускается только
+  по существующему явному baseline: `run_all.py --suite extended --baseline PATH`
+  или `check.py --suite extended --baseline PATH`; `--write-baseline` требует
+  явный PATH, репозиторный `extended_baseline.json` не создаётся. Коды
+  `check.py`: 0 — pass, 1 — подтверждённая регрессия, 2 — отсутствие или
+  недостоверный baseline, нет обязательных метрик, `INCONCLUSIVE` или ошибка
+  использования. Шумный `cycles`/x9 `wall_ms` после одного retry: ratio в
+  допуске — warning (`ok_noisy`), ratio выше порога — `INCONCLUSIVE`/2 (не
+  PASS); baseline с spread >10% отклоняется при записи и загрузке.
 * Версии инструментов в CI: `ubuntu-24.04` даёт NASM 2.16.01, GNU ld 2.42,
   Python 3.12.3; Rust ставится ровно 1.100.1 из `rust-toolchain.toml`
   (проверено логом первого прогона). В `docs/ci.md` не зашито требование

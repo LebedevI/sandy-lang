@@ -86,6 +86,15 @@
   75 suites; `--dump-spec` прежний (38 792 Б, sha256 `c4dda67d…`);
   pass-differential и `diff-fuzz` — 0 расхождений; `bench/vs_c` 7/7
   (`baseline.json` не перезаписан).
+* Расширенный бенч-набор и perf-гейт (этап 64, E64-01/E64-02 завершены):
+  `--suite extended` (`x1–x9` × 5 вариантов) с отдельными
+  `extended_results.json`/`extended_REPORT.md`, необязательные события perf
+  `branch-misses`/`cache-misses`/`page-faults` (`null` и причина при
+  недоступности), extended baseline схемой 1 только по явному `--baseline PATH`;
+  шумный `cycles`/x9 `wall_ms` после одного retry: ratio в допуске — warning
+  (`ok_noisy`), ratio выше порога — `INCONCLUSIVE`/2, baseline spread >10%
+  отклоняется. Core `b1–b7`/`baseline.json` не меняются; этап 64 завершён
+  28.12.2026 (738 тестов / 78 suites, core 7/7, extended run — `PASS`).
 * Машинный интерфейс для LLM: `--llm` = `--diagnostics=json`, JSON-отчёт схемы 3
   (`schema_version` 3: диагностика с `code`/`kind`/`severity`/`stage`/`message`/
   `span`/`details`/`recommendation`/`suggestions` — `suggestions` с полями
@@ -376,7 +385,9 @@
 * Прикладные проекты в `projects/` (MLP-инференс и обучение, ML-рантайм с
   CRC32C, Мандельброт, трассировщик, HTTP-сервер, N-body, синтезатор, fastgrep,
   snake, X11-окно) и сравнительный стенд с GCC `bench/vs_c` (одна команда
-  `python3 bench/vs_c/run_all.py`).
+  `python3 bench/vs_c/run_all.py`; расширенный набор этапа 64 —
+  `python3 bench/vs_c/run_all.py --suite extended`: `x1–x9` × 5 вариантов,
+  отдельные extended-артефакты, доп. события perf и явный `--baseline PATH`).
 * Обязательный CI: `scripts/ci.sh` локально и `.github/workflows/ci.yml` в
   GitHub Actions — fmt, build, `cargo test`, 44/44 сборок проектов и примеров,
   ELF/ISA, детерминизм, ограниченный `sldiff` L1–L6, `status.py --check`.
@@ -461,7 +472,7 @@
 | MCP-сервер | Закрыт в этапе 52 | Отдельный stdlib-скрипт `mcp/sandy-mcp` (JSON-RPC 2.0 stdio): 6 инструментов поверх CLI (`dump_spec`/`context`/`check`/`compile`/`verify`/`explain`), корень путей `--root`, политика исполнения этапа 50 (`--allow-exec` только у сервера), таймаут/лимиты/коды ошибок; SPEC §10.7, `docs/ai/agent-integration.md` |
 | Документация `docs/ai/*` (A46-08) | Закрыт в этапе 53 | Каталог ARCH.md §11: компактный системный промпт, обзор языка, руководство генерации, диагностика, верификация, оптимизации, MCP; генерируемые `language-spec.json`/`capabilities.json` (`scripts/ai-docs.py --check`), исполняемые `examples/` по `manifest.json`; `tests/e2e_stage53.rs` |
 | `tests/e2e_stage25.rs::self_bench_speeds_up` | Порог >35 GFLOPS | На целевом Sandy Bridge 53–56 GFLOPS; скоростной порог вынесен в локальный `scripts/check-perf-local.sh` (`SANDYC_PERF_ASSERT=1`), в `cargo test` проверяется структура и корректность бенча |
-| `bench/vs_c` и расширенный `sldiff` вне CI | Осознанно | Нет гарантированного `perf stat` на GitHub-раннере; запускаются локально |
+| `bench/vs_c` и расширенный `sldiff` вне CI | Осознанно | Нет гарантированного `perf stat` на GitHub-раннере; core и extended `bench/vs_c` запускаются локально (extended — отдельно `--suite extended` с явным baseline), `sldiff` — расширенные прогоны |
 | `bench/vs_c/RESULTS.md` | Исторический отчёт 10.12.2026 | Актуальные медианы — `docs/results.md` и генерируемый `bench/vs_c/REPORT.md` |
 
 ## Покрытие тестами
@@ -477,17 +488,17 @@
 ## Бенчмарки
 
 <!-- status:bench:begin -->
-Последний прогон стенда: 2026-12-27T19:02:16+00:00, git `95c4068` (dirty: да), медианы из `bench/vs_c/results.json`:
+Последний прогон стенда: 2026-12-28T14:11:36+00:00, git `176128d` (dirty: да), медианы из `bench/vs_c/results.json`:
 
 | Бенчмарк | sandy инструкции | c_O2_sb инструкции | sandy такты | c_O2_sb такты |
 |---|---|---|---|---|
-| b1_int | 1200234064 | 1200366304 | 411633133 | 409550125 |
-| b2_dot | 287000209 | 278915084 | 417081073 | 413518235 |
-| b3_collatz | 797822610 | 566500964 | 686626552 | 614936389 |
-| b4_axpy_f64 | 295444346 | 295399649 | 394955998 | 398856774 |
-| b5_scale_f32 | 295998576 | 295649641 | 345325768 | 345116731 |
-| b6_dot_f64 | 184695186 | 590224217 | 330424920 | 593157998 |
-| b7_mask_f32 | 541761590 | 4029176286 | 392433860 | 1686119761 |
+| b1_int | 1200234266 | 1200366512 | 413818742 | 416670325 |
+| b2_dot | 287000415 | 278915643 | 418101334 | 424063521 |
+| b3_collatz | 797822811 | 566501168 | 687499504 | 622978326 |
+| b4_axpy_f64 | 295444539 | 295399853 | 394279616 | 398896665 |
+| b5_scale_f32 | 295998782 | 295649857 | 349635748 | 350550215 |
+| b6_dot_f64 | 184695392 | 590224416 | 336197502 | 596578118 |
+| b7_mask_f32 | 541761797 | 4029176499 | 398682062 | 1696439614 |
 <!-- status:bench:end -->
 
 Методика: `taskset -c 2` (или `0-3` для многопоточных), минимум/медиана из
@@ -544,13 +555,13 @@ run 51101662075 (`641cf08`, этап 47), run 51096928621 (`459f4bb`, этап 4
    (этапы 62–67: скалярные оптимизации IR и конвейер, честный судья `opt-loop`,
    бенчмарки/perf-гейт, векторизация по спросу, фаззинг/надёжность, опциональный DX);
    этап **62** завершён 27.12.2026 (план [`docs/plans/stage-62.md`](docs/plans/stage-62.md),
-   итоги — [`docs/results.md`](docs/results.md)); следующий по рекомендуемому
-   порядку `ROADMAP-NEXT.md` — этап **64** (`62 → 63 → 64 → 65`, 66 можно ставить
-   сразу после 62; этап 62 запушен в `origin/master`, GitHub Actions `success`);
-   этап **63** завершён локально 28.12.2026 (парный компаратор `slcmp`, схема 2
-   `opt-loop` и драйвер итераций; пуш — после решения пользователя); этап **64**
-   начат 28.12.2026 — план [`docs/plans/stage-64.md`](docs/plans/stage-64.md)
-   (отдельный extended suite `x1–x9` и устойчивый к шуму perf-гейт).
+   итоги — [`docs/results.md`](docs/results.md)); этапы **63** и **64** завершены
+   локально 28.12.2026 (парный компаратор `slcmp`, схема 2 `opt-loop`, драйвер
+   итераций; extended suite `x1–x9` × 5 и устойчивый к шуму extended-гейт —
+   [`docs/plans/stage-64.md`](docs/plans/stage-64.md); пуш — после решения
+   пользователя); следующий по рекомендуемому порядку `ROADMAP-NEXT.md` — этап
+   **65** (`62 → 63 → 64 → 65`, 66 можно ставить сразу после 62; план этапа 65
+   ещё не заведён; этап 62 запушен в `origin/master`, GitHub Actions `success`).
 
 2. Дорожная карта AI-native 46–53 выполнена (этап 53 завершён 26.12.2026:
    `docs/ai/*`, компактный промпт, автоприёмка ARCH.md §18, релиз **v3.1.0**;

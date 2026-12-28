@@ -252,6 +252,13 @@ cargo build --release
 - Бенчмарки: `python3 bench/vs_c/run_all.py` (сборка вариантов, `perf stat`,
   отчёт `bench/vs_c/REPORT.md`), затем `python3 bench/vs_c/check.py` (гейт по
   `baseline.json`: инструкции/такты в допуске, вывод всех вариантов совпадает).
+  Расширенный набор — `python3 bench/vs_c/run_all.py --suite extended`
+  (`x1–x9` × 5 вариантов, отдельные `extended_results.json`/`extended_REPORT.md`,
+  дополнительные `branch-misses`/`cache-misses`/`page-faults`); гейт —
+  `check.py --suite extended --baseline PATH` только по явному существующему
+  пути. Коды 0/1/2; шумный cycles/x9 wall после retry с ratio выше порога даёт
+  `INCONCLUSIVE`/2, baseline со spread >10% отклоняется. Extended в обязательный
+  CI не входит; core `b1–b7` и `baseline.json` не изменять.
   Замеры — с привязкой к ядру (`taskset -c 0`, многопоточные — `taskset -c 0-3`)
   на свободной машине, метрика — минимум из 5–7 прогонов; сравнивать с
   `gcc -O2`/`gcc -O3 -march=sandybridge`.

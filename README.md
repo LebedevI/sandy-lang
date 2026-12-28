@@ -1058,6 +1058,22 @@ python3 bench/vs_c/run_all.py   # входы → сборка → замер →
 [`docs/results.md`](docs/results.md) и генерируемый `bench/vs_c/REPORT.md`
 (исторический отчёт 10.12.2026 — [`bench/vs_c/RESULTS.md`](bench/vs_c/RESULTS.md)).
 
+Расширенный набор (этап 64) запускается отдельно:
+
+```bash
+python3 bench/vs_c/run_all.py --suite extended
+```
+
+Он содержит 9 категорий (`x1_branch`, `x2_mem_stream`, `x3_ptr_chase`,
+`x4_sort`, `x5_fnv1a`, `x6_aes`, `x7_crc32`, `x8_abi`, `x9_syscall`) × 5
+вариантов (`sandy`, `sandy_novec`, `c_O2`, `c_O2_sb`, `c_O3`), пишет отдельные
+`bench/vs_c/extended_results.json` и `bench/vs_c/extended_REPORT.md` (gitignored),
+собирает дополнительные необязательные события `perf` (`branch-misses`,
+`cache-misses`, `page-faults`; недоступность — `null` с причиной) и принимает
+явный `--baseline PATH` для extended-гейта (`check.py --suite extended --baseline
+PATH`; репозиторный extended baseline не создаётся). Core `b1–b7` и его
+`baseline.json` не меняются; extended-набор в обязательный CI не входит.
+
 ## 4. Документация для LLM
 
 Спецификация разделена на три контракта (этап 59а, E59-01):
