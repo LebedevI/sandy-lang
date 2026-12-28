@@ -2372,8 +2372,9 @@ fn tiny_prog(code: i64) -> String {
     format!("(fn _start () void\n  (sys.exit {code}))\n")
 }
 
-// Тяжёлый baseline (~61 мс на этом CPU, > --min-wall-ms 30) и быстрый
-// эквивалентный кандидат (~12 мс): improvement ~0.8, стабильно accepted.
+// Тяжёлый baseline и быстрый эквивалентный кандидат для реального opt-loop.
+// Тесты выбора победителя используют детерминированный fake_opt_loop ниже:
+// wall-clock на общем CI-раннере может законно дать measured_noisy.
 const DRIVER_BASE_100M: &str = r#"
 (fn _start () void
   (let (i i64) 0)
@@ -2418,9 +2419,40 @@ const DRIVER_SLOW_125M: &str = r#"
   (sys.exit 42))
 "#;
 
+fn write_fake_driver_opt_loop(tmp: &Tmp) -> PathBuf {
+    let fake = tmp.join("fake-driver-opt.sh");
+    write_exec(
+        &fake,
+        r#"#!/bin/sh
+cand="$1"
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if grep -q 'sys.argc' "$cand"; then
+  body='{"schema_version":2,"kind":"optimization_loop","status":"gate_failed","reason":"pair_mismatch","exit_code":3,"full_equivalence":false,"gates":{"pair":{"ok":false,"checked_cases":3}},"measurements":null}'
+  rc=3
+elif grep -q 'i64.lt i 20000000' "$cand"; then
+  body='{"schema_version":2,"kind":"optimization_loop","status":"accepted","reason":"accepted","exit_code":0,"full_equivalence":false,"gates":{"pair":{"ok":true,"checked_cases":3}},"measurements":{"improvement":0.8,"speedup":5.0}}'
+  rc=0
+else
+  body='{"schema_version":2,"kind":"optimization_loop","status":"rejected","reason":"below_threshold","exit_code":1,"full_equivalence":false,"gates":{"pair":{"ok":true,"checked_cases":3}},"measurements":{"improvement":-0.25,"speedup":0.8}}'
+  rc=1
+fi
+printf '%s\n' "$body" > "$out"
+exit "$rc"
+"#,
+    );
+    fake
+}
+
 #[test]
 fn opt_driver_mixed_list_winner_tricky_duplicates_and_journal() {
     let tmp = Tmp::new("driver-mixed");
+    let fake_opt_loop = write_fake_driver_opt_loop(&tmp);
     let base = tmp.join("base.sl");
     let good = tmp.join("good.sl");
     let evil = tmp.join("evil.sl");
@@ -2442,6 +2474,8 @@ fn opt_driver_mixed_list_winner_tricky_duplicates_and_journal() {
     let out = run_driver(&[
         "--baseline",
         base.to_str().unwrap(),
+        "--opt-loop",
+        fake_opt_loop.to_str().unwrap(),
         "--candidates",
         good.to_str().unwrap(),
         evil.to_str().unwrap(),
@@ -2759,6 +2793,7 @@ fn opt_driver_candidate_dir_sorted_and_no_winner() {
 #[test]
 fn opt_driver_generator_dedup_and_seed() {
     let tmp = Tmp::new("driver-gen");
+    let fake_opt_loop = write_fake_driver_opt_loop(&tmp);
     let base = tmp.join("base.sl");
     let fast = tmp.join("fast.sl");
     let slower = tmp.join("slower.sl");
@@ -2783,6 +2818,8 @@ fi
     let out = run_driver(&[
         "--baseline",
         base.to_str().unwrap(),
+        "--opt-loop",
+        fake_opt_loop.to_str().unwrap(),
         "--generator",
         gen_script.to_str().unwrap(),
         "--run-dir",
