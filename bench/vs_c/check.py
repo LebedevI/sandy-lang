@@ -67,12 +67,12 @@ def perf_works(core: str) -> bool:
     return p.returncode == 0 and "instructions" in p.stderr
 
 
-def measure(core: str) -> dict:
+def measure(core: str, suite: str) -> dict:
     out = {}
-    for b in spec.BENCHES:
+    for b in spec.suite_benches(suite):
         exe = spec.exe_name(b, "sandy")
         if not (HERE / exe).exists():
-            sys.exit(f"check: нет {exe}: сначала ./build.sh")
+            sys.exit(f"check: нет {exe}: сначала ./build.sh --suite {suite}")
         out[b] = {"instr": perf(exe, "instructions", core), "cycles": perf(exe, "cycles", core)}
         print(f"{b:12s} инструкции {out[b]['instr']:>13,} такты {out[b]['cycles']:>13,}")
     return out
@@ -82,6 +82,17 @@ def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(description="Регрессионный гейт bench/vs_c")
     p.add_argument("--core", default="2", help="ядро для taskset (по умолчанию 2)")
     p.add_argument("--write-baseline", action="store_true", help="записать baseline.json")
+    p.add_argument(
+        "--suite",
+        choices=["core", "extended"],
+        default="core",
+        help="набор: core (b1–b7) или extended (x1–x9); по умолчанию core",
+    )
+    p.add_argument(
+        "--baseline",
+        default="",
+        help="путь к baseline (по умолчанию baseline.json / extended_baseline.json)",
+    )
     args = p.parse_args(argv)
 
     if not perf_works(args.core):
@@ -92,16 +103,24 @@ def main(argv: list[str]) -> int:
         )
         return 2
 
-    cur = measure(args.core)
-    base_path = HERE / "baseline.json"
+    cur = measure(args.core, args.suite)
+    default_base = "extended_baseline.json" if args.suite == "extended" else "baseline.json"
+    base_path = pathlib.Path(args.baseline) if args.baseline else HERE / default_base
     if args.write_baseline:
         base_path.write_text(json.dumps(cur, indent=1) + "\n", encoding="utf-8")
         print(f"эталон записан: {base_path}")
         return 0
 
+    if args.suite == "extended" and not base_path.exists():
+        print(
+            f"check: расширенный baseline не найден ({base_path}); "
+            "измерения не сравнивались (E64-02)"
+        )
+        return 2
+
     base = json.loads(base_path.read_text(encoding="utf-8"))
     bad = []
-    for b in spec.BENCHES:
+    for b in spec.suite_benches(args.suite):
         if b not in base:
             print(f"check: в baseline.json нет {b}; перезапишите --write-baseline")
             return 2

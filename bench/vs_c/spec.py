@@ -20,6 +20,19 @@ BENCHES = [
     "b7_mask_f32",
 ]
 
+# Расширенный набор (этап 64, E64-01): отдельные программы, входы и артефакты.
+EXTENDED_BENCHES = [
+    "x1_branch",
+    "x2_mem_stream",
+    "x3_ptr_chase",
+    "x4_sort",
+    "x5_fnv1a",
+    "x6_aes",
+    "x7_crc32",
+    "x8_abi",
+    "x9_syscall",
+]
+
 # Краткое описание для отчёта (по историческим разделам RESULTS.md).
 DESCRIPTIONS = {
     "b1_int": "скалярный целочисленный цикл: 2000 × сумма i² при i < n (n из b1_in.bin)",
@@ -29,6 +42,16 @@ DESCRIPTIONS = {
     "b5_scale_f32": "векторное масштабирование f32: 128K элементов × 3000 проходов",
     "b6_dot_f64": "скалярное произведение 64K × f64 × 3000 (--vec-reduce)",
     "b7_mask_f32": "clamp f32 по маске: 128K элементов × 3000 проходов",
+    # Расширенный набор (этап 64, E64-01).
+    "x1_branch": "целочисленные предикаты: смесь ветвлений и выбора (cmov/select)",
+    "x2_mem_stream": "последовательное чтение/запись i64-массива, пропускная способность памяти",
+    "x3_ptr_chase": "случайный обход индексов с фиксированным seed, latency зависимых загрузок",
+    "x4_sort": "итеративная heapsort i64 без рекурсии",
+    "x5_fnv1a": "FNV-1a 64-bit по байтовому потоку с wrapping-семантикой",
+    "x6_aes": "AES-128 через AES-NI (aes.enc/aes.enc_last), включая known-answer",
+    "x7_crc32": "CRC32C через sse4.crc32_u64 и CRC32C-intrinsic, включая known-answer",
+    "x8_abi": "вызовы функции с 6 целыми и 8 векторными (vec4i) аргументами",
+    "x9_syscall": "накладные расходы open/read/close на детерминированном файле",
 }
 
 VARIANTS = [
@@ -39,6 +62,27 @@ VARIANTS = [
     "c_O3",
     "c_novec",
 ]
+
+EXTENDED_VARIANTS = [
+    "sandy",
+    "sandy_novec",
+    "c_O2",
+    "c_O2_sb",
+    "c_O3",
+]
+
+SUITES = {
+    "core": (BENCHES, VARIANTS),
+    "extended": (EXTENDED_BENCHES, EXTENDED_VARIANTS),
+}
+
+
+def suite_benches(suite: str) -> list[str]:
+    return list(SUITES[suite][0])
+
+
+def suite_variants(suite: str) -> list[str]:
+    return list(SUITES[suite][1])
 
 # Какие варианты компилируются в режиме с `--bounds-check` (для справки стенда).
 DEFAULT_SANDYC = os.environ.get(
@@ -78,12 +122,16 @@ def compile_cmd(bench: str, variant: str, sandyc: str = DEFAULT_SANDYC) -> list[
         extra: list[str] = []
         if bench == "b2_dot" and variant in ("c_O2", "c_novec"):
             extra = ["-mavx"]  # intrinsics требуют включённого AVX
+        if bench == "x6_aes":
+            extra = ["-maes"]  # AES-NI intrinsics (_mm_aesenc_si128)
+        if bench == "x7_crc32":
+            extra = ["-msse4.2"]  # _mm_crc32_u64
         if variant == "c_O2":
             flags = ["-O2", *extra]
         elif variant == "c_O2_sb":
-            flags = ["-O2", "-march=sandybridge"]
+            flags = ["-O2", "-march=sandybridge", *extra]
         elif variant == "c_O3":
-            flags = ["-O3", "-march=sandybridge"]
+            flags = ["-O3", "-march=sandybridge", *extra]
         elif variant == "c_novec":
             flags = ["-O2", *extra, "-fno-tree-vectorize"]
         else:

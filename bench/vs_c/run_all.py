@@ -34,6 +34,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--core", default="2", help="ядро taskset (по умолчанию 2)")
     p.add_argument("--sandyc", default="", help="путь к sandyc (по умолчанию target/release)")
     p.add_argument("--no-perf", action="store_true", help="отключить perf stat")
+    p.add_argument(
+        "--suite",
+        choices=["core", "extended"],
+        default="core",
+        help="набор: core (b1–b7) или extended (x1–x9); по умолчанию core",
+    )
     return p.parse_args(argv)
 
 
@@ -47,15 +53,22 @@ def run_step(name: str, cmd: list[str]) -> None:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     started = time.monotonic()
+    extended = args.suite == "extended"
+    out_name = "extended_results.json" if extended else "results.json"
+    report_name = "extended_REPORT.md" if extended else "REPORT.md"
 
-    run_step("входные данные", [PY, "gen_inputs.py"])
+    run_step("входные данные", [PY, "gen_inputs.py", "--suite", args.suite])
 
-    build_cmd = ["./build.sh"] if not args.sandyc else ["./build.sh", "--sandyc", args.sandyc]
+    build_cmd = ["./build.sh", "--suite", args.suite]
+    if args.sandyc:
+        build_cmd += ["--sandyc", args.sandyc]
     run_step("сборка", build_cmd)
 
     bench_cmd = [
         PY,
         "run_bench.py",
+        "--suite",
+        args.suite,
         "--repeat",
         str(args.repeat),
         "--compile-repeat",
@@ -63,9 +76,9 @@ def main(argv: list[str]) -> int:
         "--core",
         str(args.core),
         "--out",
-        "results.json",
+        out_name,
         "--report",
-        "REPORT.md",
+        report_name,
     ]
     if args.sandyc:
         bench_cmd += ["--sandyc", args.sandyc]
@@ -73,16 +86,32 @@ def main(argv: list[str]) -> int:
         bench_cmd.append("--no-perf")
     run_step("замер", bench_cmd)
 
-    results = json.loads((HERE / "results.json").read_text(encoding="utf-8"))
+    results = json.loads((HERE / out_name).read_text(encoding="utf-8"))
     perf_ok = bool(results.get("meta", {}).get("perf_available"))
-    if perf_ok:
+    if extended:
+        if perf_ok and (HERE / "extended_baseline.json").exists():
+            run_step(
+                "регрессионный гейт",
+                [PY, "check.py", "--suite", "extended", "--core", str(args.core)],
+            )
+        else:
+            reason = (
+                "extended_baseline.json отсутствует"
+                if perf_ok
+                else "perf недоступен"
+            )
+            print(
+                f"\nrun_all: расширенный регрессионный гейт пропущен ({reason}); "
+                "сравнение с эталоном — отдельным шагом (E64-02)"
+            )
+    elif perf_ok:
         run_step("регрессионный гейт", [PY, "check.py", "--core", str(args.core)])
     else:
         print("\nrun_all: perf недоступен — регрессионный гейт check.py пропущен "
               "(метрики instructions/cycles не собраны)")
 
     elapsed = time.monotonic() - started
-    print(f"\nrun_all: готово за {elapsed:.1f} с; отчёт: {HERE / 'REPORT.md'}")
+    print(f"\nrun_all: готово за {elapsed:.1f} с; отчёт: {HERE / report_name}")
     return 0
 
 

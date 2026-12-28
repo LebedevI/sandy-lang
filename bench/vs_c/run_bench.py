@@ -46,6 +46,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Замер бенчмарков bench/vs_c")
     p.add_argument("--bench", default="", help="бенчмарки через запятую (по умолчанию все)")
     p.add_argument("--variants", default="", help="варианты через запятую (по умолчанию все)")
+    p.add_argument(
+        "--suite",
+        choices=sorted(spec.SUITES),
+        default="core",
+        help="набор бенчмарков: core (b1–b7) или extended (x1–x9); по умолчанию core",
+    )
     p.add_argument("--repeat", type=int, default=7, help="повторов исполнения (по умолчанию 7)")
     p.add_argument(
         "--compile-repeat",
@@ -56,8 +62,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--core", default="2", help="ядро для taskset (по умолчанию 2)")
     p.add_argument("--sandyc", default=spec.DEFAULT_SANDYC, help="путь к sandyc")
     p.add_argument("--no-perf", action="store_true", help="не использовать perf stat")
-    p.add_argument("--out", default=str(HERE / "results.json"), help="JSON с результатами")
-    p.add_argument("--report", default=str(HERE / "REPORT.md"), help="Markdown-отчёт")
+    p.add_argument("--out", default="", help="JSON с результатами (по умолчанию по набору)")
+    p.add_argument("--report", default="", help="Markdown-отчёт (по умолчанию по набору)")
     p.add_argument("--timeout", type=float, default=60.0, help="таймаут одного запуска, с")
     return p.parse_args(argv)
 
@@ -386,10 +392,19 @@ def fmt_stat(stats: dict | None, unit: str = "", digits: int = 1) -> str:
 
 def render_report(results: dict) -> str:
     meta = results["meta"]
+    suite = meta.get("suite", "core")
     lines: list[str] = []
-    lines.append("# SandyLang против C — отчёт стенда `bench/vs_c`")
-    lines.append("")
-    lines.append("Сгенерировано `bench/vs_c/run_bench.py` (этап 41); полные данные — в `results.json`.")
+    if suite == "extended":
+        lines.append("# SandyLang против C — расширенный отчёт стенда `bench/vs_c` (этап 64)")
+        lines.append("")
+        lines.append(
+            "Сгенерировано `bench/vs_c/run_bench.py --suite extended`; "
+            "полные данные — в `extended_results.json`."
+        )
+    else:
+        lines.append("# SandyLang против C — отчёт стенда `bench/vs_c`")
+        lines.append("")
+        lines.append("Сгенерировано `bench/vs_c/run_bench.py` (этап 41); полные данные — в `results.json`.")
     lines.append("")
     lines.append("## Условия запуска")
     lines.append("")
@@ -408,12 +423,22 @@ def render_report(results: dict) -> str:
         f"perf: {tools['perf']} ({'доступен' if meta['perf_available'] else 'недоступен'})"
     )
     checks = results["checks"]
-    lines.append(
-        f"* проверка вывода: все варианты сверены с `{checks['reference_variant']}` "
-        f"(побайтово; для `b6_dot_f64` допуск 1e-12) — "
-        f"**{'OK' if checks['output_ok'] else 'ЕСТЬ РАСХОЖДЕНИЯ'}**"
-    )
-    lines.append("* одна команда воспроизведения: `python3 bench/vs_c/run_all.py`")
+    if suite == "extended":
+        lines.append(
+            f"* проверка вывода: все варианты сверены с `{checks['reference_variant']}` "
+            f"(побайтово, без float-допусков) — "
+            f"**{'OK' if checks['output_ok'] else 'ЕСТЬ РАСХОЖДЕНИЯ'}**"
+        )
+        lines.append(
+            "* одна команда воспроизведения: `python3 bench/vs_c/run_all.py --suite extended`"
+        )
+    else:
+        lines.append(
+            f"* проверка вывода: все варианты сверены с `{checks['reference_variant']}` "
+            f"(побайтово; для `b6_dot_f64` допуск 1e-12) — "
+            f"**{'OK' if checks['output_ok'] else 'ЕСТЬ РАСХОЖДЕНИЯ'}**"
+        )
+        lines.append("* одна команда воспроизведения: `python3 bench/vs_c/run_all.py`")
     lines.append("")
     for bench, variants in results["benchmarks"].items():
         lines.append(f"## {bench} — {spec.DESCRIPTIONS.get(bench, '')}")
@@ -452,14 +477,28 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     if args.repeat < 1 or args.compile_repeat < 1:
         sys.exit("run_bench: --repeat и --compile-repeat должны быть >= 1")
-    benches = [b.strip() for b in args.bench.split(",") if b.strip()] or spec.BENCHES
-    variants = [v.strip() for v in args.variants.split(",") if v.strip()] or spec.VARIANTS
+    suite_benches = spec.suite_benches(args.suite)
+    suite_variants = spec.suite_variants(args.suite)
+    benches = [b.strip() for b in args.bench.split(",") if b.strip()] or list(suite_benches)
+    variants = (
+        [v.strip() for v in args.variants.split(",") if v.strip()] or list(suite_variants)
+    )
     for b in benches:
-        if b not in spec.BENCHES:
-            sys.exit(f"run_bench: неизвестный бенчмарк {b}; есть: {', '.join(spec.BENCHES)}")
+        if b not in suite_benches:
+            sys.exit(
+                f"run_bench: неизвестный бенчмарк {b} для suite={args.suite}; "
+                f"есть: {', '.join(suite_benches)}"
+            )
     for v in variants:
-        if v not in spec.VARIANTS:
-            sys.exit(f"run_bench: неизвестный вариант {v}; есть: {', '.join(spec.VARIANTS)}")
+        if v not in suite_variants:
+            sys.exit(
+                f"run_bench: неизвестный вариант {v} для suite={args.suite}; "
+                f"есть: {', '.join(suite_variants)}"
+            )
+    if not args.out:
+        args.out = str(HERE / ("extended_results.json" if args.suite == "extended" else "results.json"))
+    if not args.report:
+        args.report = str(HERE / ("extended_REPORT.md" if args.suite == "extended" else "REPORT.md"))
 
     sandyc = args.sandyc
     if not os.path.exists(sandyc):
@@ -491,6 +530,7 @@ def main(argv: list[str]) -> int:
         "compile_repeat": args.compile_repeat,
         "timeout_s": args.timeout,
         "perf_available": use_perf,
+        "suite": args.suite,
         "tools": tool_versions(sandyc),
         "cmdline": {
             "bench": benches,

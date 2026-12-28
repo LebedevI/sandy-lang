@@ -22,8 +22,8 @@
 - optimization_categories: 4
 - optimization_reasons: 12
 - optimization_catalog: 12
-- tests: 732 (integration: 590, unit: 142)
-- test_files: 70
+- tests: 734 (integration: 592, unit: 142)
+- test_files: 71
 - examples: 6
 - projects: 16
 - benchmarks: 7

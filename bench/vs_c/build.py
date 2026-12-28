@@ -27,9 +27,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Сборка бенчмарков bench/vs_c")
     p.add_argument("benches", nargs="*", help="бенчмарки (по умолчанию все)")
     p.add_argument(
+        "--suite",
+        choices=sorted(spec.SUITES),
+        default="core",
+        help="набор бенчмарков: core (b1–b7) или extended (x1–x9); по умолчанию core",
+    )
+    p.add_argument(
         "--variants",
-        default=",".join(spec.VARIANTS),
-        help="варианты через запятую (по умолчанию все 6)",
+        default="",
+        help="варианты через запятую (по умолчанию все варианты выбранного набора)",
     )
     p.add_argument("--sandyc", default=spec.DEFAULT_SANDYC, help="путь к sandyc")
     return p.parse_args(argv)
@@ -37,14 +43,22 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    benches = args.benches or spec.BENCHES
-    variants = [v.strip() for v in args.variants.split(",") if v.strip()]
+    suite_benches = spec.suite_benches(args.suite)
+    suite_variants = spec.suite_variants(args.suite)
+    benches = args.benches or suite_benches
+    variants = [v.strip() for v in args.variants.split(",") if v.strip()] or list(suite_variants)
     for b in benches:
-        if b not in spec.BENCHES:
-            sys.exit(f"build: неизвестный бенчмарк {b}; есть: {', '.join(spec.BENCHES)}")
+        if b not in suite_benches:
+            sys.exit(
+                f"build: неизвестный бенчмарк {b} для suite={args.suite}; "
+                f"есть: {', '.join(suite_benches)}"
+            )
     for v in variants:
-        if v not in spec.VARIANTS:
-            sys.exit(f"build: неизвестный вариант {v}; есть: {', '.join(spec.VARIANTS)}")
+        if v not in suite_variants:
+            sys.exit(
+                f"build: неизвестный вариант {v} для suite={args.suite}; "
+                f"есть: {', '.join(suite_variants)}"
+            )
 
     sandyc = args.sandyc
     if not os.path.exists(sandyc):

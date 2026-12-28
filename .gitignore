@@ -38,6 +38,9 @@
 /bench/vs_c/bench_log.txt
 /bench/vs_c/*_c_O2_sb
 /bench/vs_c/REPORT.md
+/bench/vs_c/extended_results.json
+/bench/vs_c/extended_REPORT.md
+/bench/vs_c/extended_baseline.json
 __pycache__/
 /projects/snake_10x10_ai/snake10
 /projects/snake_10x10_ai/train_evo
