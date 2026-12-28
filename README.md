@@ -9,7 +9,7 @@
 
 Текущая целевая платформа — **Linux x86-64, Sandy Bridge, AVX 1.0** без
 AVX2/FMA/BMI. Проект учебно-исследовательский; корректность компилятора
-закреплена **734 тестами**: 592 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 142 — unit-теста.
+закреплена **738 тестами**: 596 интеграционных (сборка и запуск настоящих ELF, differential-, модельные тесты и стенд), ещё 142 — unit-теста.
 
 ```lisp
 (inline fn addmul ((a i64) (b i64)) i64
@@ -110,7 +110,7 @@ echo $?    # 45 — сумма чисел от 0 до 9
 | `src/bin/slcmp.rs` | 2 205 | парный компаратор `slcmp` (этап 63, E63-01): baseline vs candidate на явных/сгенерированных входах (`--cases` JSON, `--inputs`/`--seed`), двойной прогон baseline, `--stderr-policy`, опциональный `--model` (сверка с `slref`), `--bounds-check`, отчёт схемы 1 `kind: "pair_compare"` (`full_equivalence: false`, `equivalence_basis: "tested_inputs"`), repro-пакет |
 | `mcp/sandy-mcp` | — | MCP-сервер (этап 52, вне ядра компилятора): исполняемый stdlib-скрипт Python 3, JSON-RPC 2.0 stdio (`initialize`/`ping`/`tools/list`/`tools/call`), инструменты `dump_spec`/`context`/`check`/`compile`/`verify`/`explain` поверх CLI `sandyc` без изменения JSON, корень путей `--root`, политика `--allow-exec` только на сервере, таймаут/лимиты/коды ошибок (SPEC §10.7, `docs/ai/agent-integration.md`) |
 | `docs/ai/` | — | каталог документации для AI-агента (этап 53, ARCH.md §11): `README.md` (индекс и компактный системный промпт), `language-overview.md`, генерируемые `language-spec.json`/`capabilities.json` (`scripts/ai-docs.py --write/--check`), `generation-guide.md`, `diagnostics.md`, `verification.md`, `optimization.md`, `agent-integration.md` и исполняемые `examples/` с `manifest.json` (7 корректных + 4 некорректных) |
-| `tests/` | — | e2e по этапам 2–64, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**592** интеграционных + 142 unit-тестов) |
+| `tests/` | — | e2e по этапам 2–64, аудит, регрессия примеров, модель L1–L5 (`model_l1..l5`) и стенд (**596** интеграционных + 142 unit-тестов) |
 | `SPEC.md` | — | языковой контракт и JSON-контракты — документация для LLM (цель — [`docs/spec/target-sandybridge.md`](docs/spec/target-sandybridge.md), платформа — [`docs/spec/platform-linux-x86_64.md`](docs/spec/platform-linux-x86_64.md)) |
 
 Пайплайн (единственный, E58-07): `.sl` → лексер → парсер (AST) →
@@ -867,7 +867,7 @@ nasm+ld/`--strip`, `E_TOOL_NOT_FOUND`, детерминизм. Всего 444 т
 ### Тесты и CLI
 
 ```bash
-cargo test    # 734 теста: 592 интеграционных (ELF, differential, модель L1–L5, стенд) + 142 unit
+cargo test    # 738 теста: 596 интеграционных (ELF, differential, модель L1–L5, стенд) + 142 unit
 python3 scripts/status.py --check     # сверить STATUS.md с фактами сборки (шаг scripts/ci.sh)
 cargo run -q --bin slref -- prog.sl   # эталонный интерпретатор L1–L5 (код 3 = SIGFPE)
 cargo run -q --bin slref -- prog.sl -- alpha beta   # sys.argv[1..] = alpha, beta
@@ -913,7 +913,7 @@ CLI: `sandyc <файл.sl> [-o <исполняемый>] [-S] [-v] [--check] [--
 | `--explain` | объяснение оптимизаций (только с `--llm`/`--diagnostics=json`, `SPEC.md` §10.6): схема 1 `kind: "explain"`; без файла — каталог (`scope: "catalog"`: 12 видов, 12 причин, 6 ограничений, `target`), с файлом — кандидаты (`affected`/`target_forms`/`alias`/`constraints`, `estimated_speedup: null`) и `passes[]` (11 проходов со `sites`: 10 IR-проходов и `inline` с `callee`/`kind`), `summary`; артефактов нет; несовместим с `-o`, `-S`, `--check`, `--dump-spec`, `--context`, `--dump-capabilities`, `--token-budget`, `-v`, `--bounds-check`, `--strip`, `--verify`, `--opt-report`, а без файла — с `--no-inline`/`--no-vec`/`--vec-reduce` |
 | `--opt-disable <id,...>` | отключить перечисленные IR-проходы единого конвейера (`SPEC.md` §10): стабильные ID через запятую, пробелы вокруг элементов допускаются, повтор флага объединяет множество; ID в порядке `PASS_ORDER`: `commutative_canonicalization`, `mul_add_fusion`, `left_spine_coalescing`, `select_diamond`, `loop_invariant_hoisting`, `latch_increment_deferral`, `constant_folding`, `algebraic_simplification`, `copy_propagation`, `dead_code_elimination`. Для отладки и pass-differential (`sldiff --extra-variant`); совместим с `-S`, `-o`, `--bounds-check`, `--llm`/`--diagnostics=json`, `-v`; несовместим с `--check`, `--verify`, `--opt-report`, `--explain`, `--context`, `--dump-spec`, `--dump-capabilities` (код 2, `E_CLI_USAGE` `missing_value`/`invalid_value`/`unknown_opt_pass` или `E_CLI_CONFLICT`, подробности — `SPEC.md` §10) |
 | `--allow-exec` | разрешить компиляцию и запуск ELF под лимитами (rlimit, таймаут, приватный cwd, `env_clear`, `argv[0]="prog"`); не песочница ОС; только с `--verify` |
-| лимиты `--verify` | `--compile-timeout-ms` (1..=600000, 10000), `--compile-memory-bytes` (1..=8589934592, 536870912), `--timeout-ms` (1..=600000, 5000), `--memory-bytes` (1..=8589934592, 268435456), `--max-steps` (1..=1000000000, 5000000), `--max-output-bytes` (1..=67108864, 1048576); `--repro-dir DIR` — repro при `mismatch`/`timeout`/`limit` |
+| лимиты `--verify` | `--compile-timeout-ms` (1..=600000, 10000), `--compile-memory-bytes` (1..=8589934596, 536870912), `--timeout-ms` (1..=600000, 5000), `--memory-bytes` (1..=8589934596, 268435456), `--max-steps` (1..=1000000000, 5000000), `--max-output-bytes` (1..=67108864, 1048576); `--repro-dir DIR` — repro при `mismatch`/`timeout`/`limit` |
 | `-v` | печать этапов компиляции в text-режиме |
 | `--bounds-check` | проверка границ каждого обращения к памяти; выход за буфер — `PANIC` в stderr и код 101; без флага оверхед нулевой; отключает автовекторизацию и `cmov`-выбор |
 | `--no-inline` | отключить автоинлайнинг малых функций; явные `inline fn` встраиваются всегда |
@@ -1097,7 +1097,7 @@ MCP-интеграция, генерируемые `language-spec.json`/`capabil
 с машинной сверкой фактов — всё на одном языке, одним компилятором без
 зависимостей, с детерминированной сборкой, обязательным CI, MCP-сервером
 `mcp/sandy-mcp`, каталогом `docs/ai/*` с компактным системным промптом и
-автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 734 тестами, включая 592 проверок
+автоприёмкой ARCH.md §18, релизом v3.1.0 (591 тестами на момент релиза) и 738 тестами, включая 596 проверок
 настоящих ELF-бинарников.
 
 ## Лицензия

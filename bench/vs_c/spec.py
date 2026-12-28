@@ -76,6 +76,16 @@ SUITES = {
     "extended": (EXTENDED_BENCHES, EXTENDED_VARIANTS),
 }
 
+# Дополнительные (необязательные) события perf для extended suite (этап 64,
+# E64-02). Каждое событие измеряется отдельным `perf stat`; недоступность
+# события даёт null с причиной, а не ошибку run_bench. Для core по умолчанию
+# список пуст — поведение и время прогона сохранены.
+EXTENDED_EXTRA_PERF_EVENTS = [
+    "branch-misses",
+    "cache-misses",
+    "page-faults",
+]
+
 
 def suite_benches(suite: str) -> list[str]:
     return list(SUITES[suite][0])
@@ -83,6 +93,11 @@ def suite_benches(suite: str) -> list[str]:
 
 def suite_variants(suite: str) -> list[str]:
     return list(SUITES[suite][1])
+
+
+def extra_perf_events(suite: str) -> list[str]:
+    """События perf по умолчанию для набора (core — пусто)."""
+    return list(EXTENDED_EXTRA_PERF_EVENTS) if suite == "extended" else []
 
 # Какие варианты компилируются в режиме с `--bounds-check` (для справки стенда).
 DEFAULT_SANDYC = os.environ.get(

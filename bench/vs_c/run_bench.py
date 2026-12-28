@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Замер b1–b7: SandyLang против C (gcc) — этап 41.
+"""Замер b1–b7 (core) и x1–x9 (extended): SandyLang против C (gcc).
 
 Для каждой пары (бенчмарк, вариант) измеряются раздельно:
   * время компиляции (медиана/min/max из --compile-repeat прогонов),
@@ -7,18 +7,26 @@
   * время исполнения и пиковая память (RSS = пиковый VmHWM цели из
     /proc/<pid>/status после exec; запасной вариант — ru_maxrss из wait4) —
     --repeat запусков с привязкой к ядру (`taskset -c <core>`) через fork/exec,
-  * инструкции и такты — `perf stat` по ОДНОМУ событию за запуск (на этой
-    машине при запросе нескольких событий сразу счётчики мультиплексируются
-    и занижаются в разы); если perf недоступен — поля null и явная пометка.
+  * инструкции и такты — обязательные `perf stat` по ОДНОМУ событию за запуск
+    (на этой машине при запросе нескольких событий сразу счётчики
+    мультиплексируются и занижаются в разы); при недоступном perf — поля null
+    и явная пометка; ошибка обязательного события остаётся фатальной,
+  * дополнительные события (`--extra-perf-events`, для --suite extended по
+    умолчанию branch-misses, cache-misses, page-faults; для core пусто) — тоже
+    по одному событию за запуск; недоступность, `<not supported>`, ошибка или
+    нечисловой вывод дают `null` и причину в `extra_perf_status`/`meta`, не
+    роняя замер.
 Для каждой метрики сохраняются samples, median, min, max и spread_pct
 =(max-min)/median*100. Вывод всех вариантов сверяется с эталонным (`c_O2`,
 а если его нет в выбранных — с первым): побайтово, для b6_dot_f64 — с
 относительным допуском 1e-12 (--vec-reduce меняет порядок сложения float).
 
-Пишутся results.json (полные данные + условия) и REPORT.md (таблицы).
+Пишутся results.json (core) или extended_results.json (extended) и
+соответствующий REPORT.md (таблицы).
 
     python3 run_bench.py --bench b1_int --variants sandy,c_O2 --repeat 3
     python3 run_bench.py --no-perf --out results.json --report REPORT.md
+    python3 run_bench.py --suite extended --extra-perf-events branch-misses,page-faults
 """
 from __future__ import annotations
 
@@ -62,6 +70,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--core", default="2", help="ядро для taskset (по умолчанию 2)")
     p.add_argument("--sandyc", default=spec.DEFAULT_SANDYC, help="путь к sandyc")
     p.add_argument("--no-perf", action="store_true", help="не использовать perf stat")
+    p.add_argument(
+        "--extra-perf-events",
+        default=None,
+        help=(
+            "необязательные события perf через запятую; по умолчанию для "
+            "extended: branch-misses,cache-misses,page-faults, для core: пусто"
+        ),
+    )
     p.add_argument("--out", default="", help="JSON с результатами (по умолчанию по набору)")
     p.add_argument("--report", default="", help="Markdown-отчёт (по умолчанию по набору)")
     p.add_argument("--timeout", type=float, default=60.0, help="таймаут одного запуска, с")
@@ -179,6 +195,77 @@ def perf_count(exe: str, event: str, core: str | None) -> int:
         .replace(" ", "")
     )
 
+
+
+def parse_perf_count(stderr: str, event: str) -> int | None:
+    """Число из строки `perf stat` для события; None при ошибке/нечисловом выводе."""
+    pat = re.compile(
+        r"^\s*([0-9][0-9\u202f\u00a0 ,]*)\s+"
+        + re.escape(event)
+        + r"(?::[A-Za-z0-9_]+)?\s*$"
+    )
+    for line in stderr.splitlines():
+        m = pat.match(line)
+        if not m:
+            continue
+        raw = (
+            m.group(1)
+            .replace("\u202f", "")
+            .replace("\u00a0", "")
+            .replace(",", "")
+            .replace(" ", "")
+        )
+        if raw.isdigit():
+            return int(raw)
+        return None
+    return None
+
+
+def describe_perf_error(stderr: str, rc: int | None = None) -> str:
+    text = " ".join(stderr.strip().split())
+    low = text.lower()
+    if "<not supported>" in low or "not supported" in low:
+        return f"<not supported>: {text[:240]}"
+    if rc is not None:
+        return f"perf rc={rc}: {text[:240]}"
+    return f"нечисловой/отсутствующий вывод perf: {text[:240]}"
+
+
+def perf_optional_probe(event: str, core: str | None) -> tuple[bool, str | None]:
+    """Проверка доступности необязательного события на /bin/true."""
+    if not shutil.which("perf"):
+        return False, "perf не найден"
+    cmd = ["perf", "stat", "-e", event, *pin_prefix(core), "/bin/true"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"perf: {exc}"
+    if proc.returncode != 0:
+        return False, describe_perf_error(proc.stderr, proc.returncode)
+    val = parse_perf_count(proc.stderr, event)
+    if val is None:
+        return False, describe_perf_error(proc.stderr)
+    return True, None
+
+
+def perf_optional_samples(
+    exe: str, event: str, core: str | None, repeat: int
+) -> tuple[dict | None, str | None]:
+    """Серия необязательного события; ошибка -> (None, причина), не исключение."""
+    vals: list[int] = []
+    cmd = ["perf", "stat", "-e", event, *pin_prefix(core), "./" + exe]
+    for _ in range(repeat):
+        try:
+            proc = subprocess.run(cmd, cwd=HERE, capture_output=True, text=True)
+        except OSError as exc:
+            return None, f"perf: {exc}"
+        if proc.returncode != 0:
+            return None, describe_perf_error(proc.stderr, proc.returncode)
+        val = parse_perf_count(proc.stderr, event)
+        if val is None:
+            return None, describe_perf_error(proc.stderr)
+        vals.append(val)
+    return summarize(vals), None
 
 
 def perf_available(core: str | None) -> bool:
@@ -311,6 +398,8 @@ def measure_variant(
     args: argparse.Namespace,
     core: str | None,
     use_perf: bool,
+    extra_events: list[str],
+    extra_probe: dict,
 ) -> dict:
     exe = spec.exe_name(bench, variant)
     exe_path = HERE / exe
@@ -347,6 +436,26 @@ def measure_variant(
             instr.append(perf_count(exe, "instructions", core))
             cycles.append(perf_count(exe, "cycles", core))
 
+    extra_perf: dict = {}
+    extra_perf_status: dict = {}
+    for event in extra_events:
+        if not use_perf:
+            extra_perf[event] = None
+            extra_perf_status[event] = {
+                "ok": False,
+                "reason": "perf недоступен или отключён (--no-perf)",
+            }
+        elif not extra_probe.get(event, {}).get("available", False):
+            extra_perf[event] = None
+            extra_perf_status[event] = {
+                "ok": False,
+                "reason": extra_probe.get(event, {}).get("reason") or "недоступно",
+            }
+        else:
+            stats, reason = perf_optional_samples(exe, event, core, args.repeat)
+            extra_perf[event] = stats
+            extra_perf_status[event] = {"ok": stats is not None, "reason": reason}
+
     wall_stats = summarize(wall_ms)
     rss_stats = summarize(rss_kb)
     instr_stats = summarize(instr) if instr else None
@@ -367,6 +476,8 @@ def measure_variant(
         "rss_kb": rss_stats,
         "instr": instr_stats,
         "cycles": cycles_stats,
+        "extra_perf": extra_perf,
+        "extra_perf_status": extra_perf_status,
         "ipc": ipc,
         "output_ok": True,
         "output_mode": "exact",
@@ -415,6 +526,17 @@ def render_report(results: dict) -> str:
                  f"{'taskset -c ' + str(meta['core']) if meta['taskset'] else 'нет taskset'}")
     lines.append(f"* повторов исполнения: {meta['repeat']}; повторов компиляции: "
                  f"{meta['compile_repeat']}; таймаут запуска: {meta['timeout_s']} с")
+    extra_events = meta.get("extra_perf_events", [])
+    if extra_events:
+        availability = meta.get("extra_perf_availability", {})
+        parts = []
+        for ev in extra_events:
+            info = availability.get(ev, {})
+            if info.get("available"):
+                parts.append(f"{ev}: ok")
+            else:
+                parts.append(f"{ev}: null ({info.get('reason') or 'недоступно'})")
+        lines.append("* доп. события perf (необязательные, null при ошибке): " + "; ".join(parts))
     tools = meta["tools"]
     lines.append(
         "* инструменты: "
@@ -446,16 +568,22 @@ def render_report(results: dict) -> str:
         first = next(iter(variants.values()))
         lines.append(f"Запуск: `{' '.join(first['run_cmd'])}`; вывод: `{first['output'].strip()}`")
         lines.append("")
-        lines.append(
+        extra_events = meta.get("extra_perf_events", [])
+        header = (
             "| вариант | команда компиляции | ELF, Б | компиляция, мс | время, мс | "
             "инструкции | такты | IPC | RSS, КБ | вывод |"
         )
-        lines.append("|---|---|---:|---|---|---|---|---|---:|---|")
+        sep = "|---|---|---:|---|---|---|---|---|---:|---|"
+        if extra_events:
+            header = header[:-2] + "".join(f" | {ev}" for ev in extra_events) + " |"
+            sep = sep[:-1] + "".join("---|" for _ in extra_events)
+        lines.append(header)
+        lines.append(sep)
         for variant, res in variants.items():
             cmd = " ".join(res["compile"]["cmd"])
             ipc = f"{res['ipc']:.2f}" if res["ipc"] is not None else "—"
             out_cell = res["output_mode"]
-            lines.append(
+            row = (
                 f"| `{variant}` | `{cmd}` | {res['elf_bytes']} | "
                 f"{fmt_stat(res['compile']['ms'], digits=2)} | "
                 f"{fmt_stat(res['wall_ms'], digits=3)} | "
@@ -463,10 +591,19 @@ def render_report(results: dict) -> str:
                 f"{fmt_stat(res['cycles'], digits=0)} | {ipc} | "
                 f"{fmt_stat(res['rss_kb'], digits=0)} | {out_cell} |"
             )
+            if extra_events:
+                extra_cells = []
+                for ev in extra_events:
+                    stats = (res.get("extra_perf") or {}).get(ev)
+                    extra_cells.append(fmt_stat(stats, digits=0) if stats is not None else "—")
+                row = row[:-1] + " " + " | ".join(extra_cells) + " |"
+            lines.append(row)
         lines.append("")
     lines.append("Формат метрик: медиана [min..max] ± разброс `(max-min)/median·100%`.")
-    lines.append("Инструкции и такты — `perf stat` по одному событию за запуск; при недоступном "
-                 "perf они не измеряются. Время — настенные часы вокруг запуска; RSS — "
+    lines.append("Инструкции и такты — обязательные `perf stat` по одному событию за запуск; при "
+                 "недоступном perf они не измеряются. Необязательные события perf также "
+                 "снимаются по одному за запуск; null и причина — в JSON (`extra_perf_status`, "
+                 "`meta.extra_perf_availability`). Время — настенные часы вокруг запуска; RSS — "
                  "пиковый `VmHWM` цели из `/proc/<pid>/status` (после exec), запасной "
                  "вариант — `ru_maxrss` из `wait4`.")
     lines.append("")
@@ -517,6 +654,30 @@ def main(argv: list[str]) -> int:
     else:
         print("run_bench: perf недоступен — инструкции/такты не измеряются", file=sys.stderr)
 
+    if args.extra_perf_events is None:
+        extra_events = spec.extra_perf_events(args.suite)
+    else:
+        raw_events = [e.strip() for e in args.extra_perf_events.split(",") if e.strip()]
+        seen_events: set[str] = set()
+        extra_events = []
+        for ev in raw_events:
+            if ev not in seen_events:
+                seen_events.add(ev)
+                extra_events.append(ev)
+
+    extra_probe: dict = {}
+    for ev in extra_events:
+        if not use_perf:
+            extra_probe[ev] = {
+                "available": False,
+                "reason": "perf недоступен или отключён (--no-perf)",
+            }
+        else:
+            ok, reason = perf_optional_probe(ev, core)
+            extra_probe[ev] = {"available": ok, "reason": reason}
+            if not ok:
+                print(f"run_bench: событие {ev} недоступно: {reason}", file=sys.stderr)
+
     cpu_model, cpu_flags = cpu_info()
     meta = {
         "date_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -531,11 +692,14 @@ def main(argv: list[str]) -> int:
         "timeout_s": args.timeout,
         "perf_available": use_perf,
         "suite": args.suite,
+        "extra_perf_events": extra_events,
+        "extra_perf_availability": extra_probe,
         "tools": tool_versions(sandyc),
         "cmdline": {
             "bench": benches,
             "variants": variants,
             "no_perf": args.no_perf,
+            "extra_perf_events": extra_events,
         },
     }
 
@@ -546,7 +710,7 @@ def main(argv: list[str]) -> int:
         results["benchmarks"][bench] = {}
         for variant in variants:
             print(f"[{bench}/{variant}] ...", flush=True)
-            res = measure_variant(bench, variant, args, core, use_perf)
+            res = measure_variant(bench, variant, args, core, use_perf, extra_events, extra_probe)
             results["benchmarks"][bench][variant] = res
 
         picked = results["benchmarks"][bench]
